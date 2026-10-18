@@ -24,12 +24,22 @@ class Featurevisor
     private array $datafile;
     /** @var array<string, string> */
     private array $regexCache;
+    /** @var array<string, mixed> */
+    private array $expressionCache;
+    private int $evaluationGeneration = 0;
+    private array $entityCache = [];
+    private ?array $dependencyIndex = null;
     private ModulesManager $modulesManager;
     private Emitter $emitter;
     /** @var callable|null */
     private $onDiagnostic;
     /** @var array<int, array<string, mixed>> */
     private array $moduleDiagnosticSubscriptions;
+    /** @var array<string, mixed> */
+    private array $evaluationDependencies;
+    private Closure $regexResolver;
+    private Closure $diagnosticReporter;
+    private Closure $segmentResolver;
     private bool $closed;
 
     /**
@@ -40,8 +50,8 @@ class Featurevisor
      *     stickyFeatures?: array<string, mixed>,
      *     modules?: array<array{
      *         name?: string,
-     *         before?: Closure,
-     *         after?: Closure,
+     *         beforeEvaluation?: Closure,
+     *         afterEvaluation?: Closure,
      *         bucketKey?: Closure,
      *         bucketValue?: Closure
      *    }>
@@ -68,6 +78,7 @@ class Featurevisor
         $this->closed = false;
         $this->datafile = self::EMPTY_DATAFILE;
         $this->regexCache = [];
+        $this->expressionCache = [];
         $this->modulesManager = ModulesManager::createFromOptions([
             'modules' => $options['modules'] ?? [],
             'reportDiagnostic' => function(array $diagnostic, ?array $module = null): void {
@@ -80,6 +91,51 @@ class Featurevisor
                 $this->clearModuleDiagnosticSubscriptions($module);
             },
         ]);
+        $this->regexResolver = function (string $pattern, string $flags): string {
+            return $this->getRegex($pattern, $flags);
+        };
+        $this->diagnosticReporter = function (array $diagnostic): void {
+            $this->reportDiagnostic($diagnostic);
+        };
+        $this->segmentResolver = function (string $segmentKey): ?array {
+            return $this->getSegment($segmentKey);
+        };
+        $this->evaluationDependencies = [
+            'reportDiagnostic' => $this->diagnosticReporter,
+            'diagnosticIsObserved' => function (string $level): bool {
+                return $this->diagnosticIsObserved($level);
+            },
+            'modulesManager' => $this->modulesManager,
+            'datafile' => [
+                'getFeature' => function (string $featureKey): ?array {
+                    return $this->getFeature($featureKey);
+                },
+                'allConditionsAreMatched' => function ($conditions, array $resolvedContext): bool {
+                    return $this->allConditionsAreMatched($conditions, $resolvedContext);
+                },
+                'allSegmentsAreMatched' => function ($segments, array $resolvedContext): bool {
+                    return $this->allSegmentsAreMatched($segments, $resolvedContext);
+                },
+                'getMatchedTraffic' => function (array $traffic, array $resolvedContext, array $dependencies): ?array {
+                    return $this->getMatchedTraffic($traffic, $resolvedContext, $dependencies);
+                },
+                'getMatchedAllocation' => function (array $traffic, int $bucketValue): ?array {
+                    return $this->getMatchedAllocation($traffic, $bucketValue);
+                },
+                'getMatchedForce' => function ($featureKey, array $resolvedContext, array $dependencies): array {
+                    return $this->getMatchedForce($featureKey, $resolvedContext, $dependencies);
+                },
+                'conditionsAreMatched' => function ($conditions, array $dependencies): bool {
+                    return $this->conditionsAreMatched($conditions, $dependencies);
+                },
+                'parseConditionsIfStringified' => function ($conditions) {
+                    return $this->parseConditionsIfStringified($conditions);
+                },
+                'parseSegmentsIfStringified' => function ($segments) {
+                    return $this->parseSegmentsIfStringified($segments);
+                },
+            ],
+        ];
 
         if (isset($options['datafile'])) {
             $this->setDatafile($options['datafile'], true);
@@ -94,16 +150,18 @@ class Featurevisor
 
     /**
      * @param string|array<string, mixed> $datafile
+     * @return bool Whether the datafile was accepted, even if unchanged
      */
-    public function setDatafile($datafile, bool $replace = false): void
+    public function setDatafile($datafile, bool $replace = false): bool
     {
         if ($this->closed) {
-            return;
+            return false;
         }
 
         try {
-            $incomingDatafile = is_string($datafile)
-                ? json_decode($datafile, true, 512, JSON_THROW_ON_ERROR)
+            $jsonInput = is_string($datafile);
+            $incomingDatafile = $jsonInput
+                ? self::decodeJsonDatafile($datafile)
                 : $datafile;
             if (!is_array($incomingDatafile)
                 || !is_string($incomingDatafile['schemaVersion'] ?? null)
@@ -113,13 +171,24 @@ class Featurevisor
                 || (isset($incomingDatafile['variables']) && !is_array($incomingDatafile['variables']))) {
                 throw new \InvalidArgumentException('Invalid datafile');
             }
+            $errors = [];
+            if ($incomingDatafile['schemaVersion'] === '2') {
+                [$incomingDatafile, $errors] = Internal\Normalize::datafile($incomingDatafile);
+            }
             $storedDatafile = $replace
                 ? $incomingDatafile
                 : $this->mergeDatafiles($this->datafile, $incomingDatafile);
-            $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace);
+            $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace, $this->dependencyIndex, $incomingDatafile);
 
+            if ($replace) $this->entityCache = [];
+            else foreach (['features', 'segments', 'variables'] as $kind) {
+                foreach ($incomingDatafile[$kind] ?? [] as $key => $_) unset($this->entityCache[$kind][$key]);
+            }
             $this->datafile = $storedDatafile;
+            $this->evaluationGeneration++;
             $this->regexCache = [];
+            $this->expressionCache = [];
+            foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
 
             $this->reportDiagnostic([
                 'level' => 'info',
@@ -128,6 +197,7 @@ class Featurevisor
                 'details' => $details,
             ]);
             $this->emitter->trigger('datafile_set', $details);
+            return true;
         } catch (\Throwable $e) {
             $this->reportDiagnostic([
                 'level' => 'error',
@@ -136,7 +206,17 @@ class Featurevisor
                 'originalError' => $e,
                 'details' => [],
             ]);
+            return false;
         }
+    }
+
+    /** @return array<string, mixed> */
+    private static function decodeJsonDatafile(string $datafile): array
+    {
+        $decoded = json_decode($datafile, false, 512, JSON_THROW_ON_ERROR);
+        $normalized = Internal\JsonValues::normalizeDatafileValue($decoded);
+        if (!is_array($normalized)) throw new \InvalidArgumentException('Invalid datafile');
+        return $normalized;
     }
 
     public function setStickyFeatures(array $sticky, bool $replace = false): void
@@ -152,6 +232,7 @@ class Featurevisor
         } else {
             $this->stickyFeatures = array_merge($this->stickyFeatures ?? [], $sticky);
         }
+        $this->evaluationGeneration++;
 
         $params = Events::getParamsForStickyFeaturesSetEvent($previousStickyFeatures, $this->stickyFeatures, $replace);
 
@@ -169,6 +250,7 @@ class Featurevisor
         if ($this->closed) return;
         $previous = $this->stickyVariables ?? [];
         $this->stickyVariables = $replace ? $sticky : array_merge($previous, $sticky);
+        $this->evaluationGeneration++;
         $params = Events::getParamsForStickyVariablesSetEvent($previous, $this->stickyVariables, $replace);
         $this->reportDiagnostic(['level' => 'info', 'code' => 'sticky_variables_set', 'message' => 'Sticky variables set', 'details' => $params]);
         $this->emitter->trigger('sticky_variables_set', $params);
@@ -186,19 +268,19 @@ class Featurevisor
 
     public function getSegment(string $segmentKey): ?array
     {
-        $segment = $this->datafile['segments'][$segmentKey] ?? null;
-        if (!is_array($segment)) {
-            return null;
-        }
+        return $this->readEntity('segments', $segmentKey);
+    }
 
-        $segment['conditions'] = Conditions::parseConditionsIfStringified(
-            $segment['conditions'],
-            function (array $diagnostic): void {
-                $this->reportDiagnostic($diagnostic);
-            }
-        );
-
-        return $segment;
+    private function readEntity(string $name, string $key): ?array
+    {
+        if (array_key_exists($key, $this->entityCache[$name] ?? [])) return $this->entityCache[$name][$key];
+        $raw = $this->datafile[$name][$key] ?? null;
+        if (!is_array($raw)) return null;
+        $kind = ['segments' => 'segment', 'features' => 'feature', 'variables' => 'variable'][$name];
+        [$value, $errors] = Internal\Normalize::entity($kind, $key, $raw);
+        $this->entityCache[$name][$key] = $value;
+        foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
+        return $value;
     }
 
     public function getFeatureKeys(): array
@@ -223,15 +305,12 @@ class Featurevisor
 
     public function getFeature(string $featureKey): ?array
     {
-        $feature = $this->datafile['features'][$featureKey] ?? null;
-
-        return is_array($feature) ? $feature : null;
+        return $this->readEntity('features', $featureKey);
     }
 
     private function getGlobalVariable(string $variableKey): ?array
     {
-        $variable = $this->datafile['variables'][$variableKey] ?? null;
-        return is_array($variable) ? $variable : null;
+        return $this->readEntity('variables', $variableKey);
     }
 
     public function setLogLevel(string $level): void
@@ -245,7 +324,13 @@ class Featurevisor
             return null;
         }
 
-        return $this->modulesManager->add($module);
+        $remove = $this->modulesManager->add($module);
+        if ($remove === null) return null;
+        $this->evaluationGeneration++;
+        return function () use ($remove): void {
+            $this->evaluationGeneration++;
+            $remove();
+        };
     }
 
     public function removeModule(string $name): void
@@ -254,6 +339,7 @@ class Featurevisor
             return;
         }
 
+        $this->evaluationGeneration++;
         $this->modulesManager->remove($name);
     }
 
@@ -273,8 +359,13 @@ class Featurevisor
         }
 
         $this->closed = true;
+        $this->entityCache = [];
+        $this->dependencyIndex = null;
+        $this->evaluationGeneration++;
         $this->modulesManager->closeAll();
         $this->moduleDiagnosticSubscriptions = [];
+        $this->expressionCache = [];
+        $this->regexCache = [];
         $this->emitter->clearAll();
     }
 
@@ -292,6 +383,7 @@ class Featurevisor
         } else {
             $this->context = array_merge($this->context, $context);
         }
+        $this->evaluationGeneration++;
 
         $this->emitter->trigger('context_set', [
             'context' => $this->context,
@@ -360,6 +452,9 @@ class Featurevisor
     private function reportDiagnostic(array $diagnostic, ?array $sourceModule = null): void
     {
         $diagnostic['level'] = $diagnostic['level'] ?? 'info';
+        if (!$this->diagnosticIsObserved($diagnostic['level'], $sourceModule)) {
+            return;
+        }
         if ($sourceModule && isset($sourceModule['name'])) {
             $diagnostic['module'] = $sourceModule['name'];
         }
@@ -404,6 +499,24 @@ class Featurevisor
         if ($diagnostic['level'] === 'error') {
             $this->emitter->trigger('error', ['diagnostic' => $diagnostic]);
         }
+    }
+
+    /** @param array<string, mixed>|null $sourceModule */
+    private function diagnosticIsObserved(string $level, ?array $sourceModule = null): bool
+    {
+        if ($level === 'error') {
+            return true;
+        }
+        foreach ($this->moduleDiagnosticSubscriptions as $subscription) {
+            if ($sourceModule && ($subscription['moduleId'] ?? null) === ($sourceModule['id'] ?? null)) {
+                continue;
+            }
+            if ($this->levelAllows($level, $subscription['level'])) {
+                return true;
+            }
+        }
+
+        return $this->levelAllows($level, $this->logLevel);
     }
 
     /**
@@ -493,7 +606,8 @@ class Featurevisor
         }
 
         $pcreFlags = '';
-        foreach (str_split($flags) as $flag) {
+        // Before PHP 8.2, str_split('') returns [''] rather than [].
+        foreach ($flags === '' ? [] : str_split($flags) as $flag) {
             if (strpos('imsu', $flag) !== false && strpos($pcreFlags, $flag) === false) {
                 $pcreFlags .= $flag;
             } elseif ($flag !== 'g' && $flag !== 'y') {
@@ -501,9 +615,69 @@ class Featurevisor
             }
         }
 
-        $this->regexCache[$cacheKey] = '~'.str_replace('~', '\\~', $pattern).'~'.$pcreFlags;
+        $this->regexCache[$cacheKey] = '~(*UTF)'.str_replace('~', '\\~', self::normalizePortableRegex($pattern)).'~'.$pcreFlags;
 
         return $this->regexCache[$cacheKey];
+    }
+
+    private static function normalizePortableRegex(string $pattern): string
+    {
+        $inside = ['d' => '0-9', 'D' => '\\x{0}-\\x{2F}\\x{3A}-\\x{10FFFF}', 'w' => 'A-Za-z0-9_', 'W' => '\\x{0}-\\x{2F}\\x{3A}-\\x{40}\\x{5B}-\\x{5E}\\x{60}\\x{7B}-\\x{10FFFF}'];
+        $outside = ['d' => '[0-9]', 'D' => '[^0-9]', 'w' => '(?-i:[A-Za-z0-9_])', 'W' => '(?-i:[^A-Za-z0-9_])'];
+        $result = '';
+        $inClass = false;
+        for ($index = 0, $length = strlen($pattern); $index < $length; ++$index) {
+            $char = $pattern[$index];
+            if ($char === '\\' && $index + 1 < $length) {
+                $code = $pattern[++$index];
+                $result .= ($inClass ? $inside : $outside)[$code] ?? '\\'.$code;
+                continue;
+            }
+            if ($char === '[' && !$inClass) $inClass = true;
+            elseif ($char === ']' && $inClass) $inClass = false;
+            $result .= $char;
+        }
+        return $result;
+    }
+
+    /** @param mixed $conditions @return mixed */
+    private function parseConditionsIfStringified($conditions)
+    {
+        if (!is_string($conditions) || $conditions === '*') {
+            return $conditions;
+        }
+        $cacheKey = 'json:'.$conditions;
+        if (array_key_exists($cacheKey, $this->expressionCache)) {
+            return $this->expressionCache[$cacheKey];
+        }
+
+        try {
+            $parsed = Internal\JsonValues::normalizeConditionsValue(json_decode($conditions, false, 512, JSON_THROW_ON_ERROR));
+            $this->expressionCache[$cacheKey] = $parsed;
+            return $parsed;
+        } catch (\Throwable $error) {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'conditions_parse_error',
+                'message' => 'Error parsing conditions',
+                'originalError' => $error,
+                'details' => ['conditions' => $conditions],
+            ]);
+            return $conditions;
+        }
+    }
+
+    /** @param mixed $segments @return mixed */
+    private function parseSegmentsIfStringified($segments)
+    {
+        if (!is_string($segments) || (($segments[0] ?? '') !== '{' && ($segments[0] ?? '') !== '[')) {
+            return $segments;
+        }
+        $cacheKey = 'json:'.$segments;
+        if (!array_key_exists($cacheKey, $this->expressionCache)) {
+            $this->expressionCache[$cacheKey] = json_decode($segments, true, 512, JSON_THROW_ON_ERROR);
+        }
+        return $this->expressionCache[$cacheKey];
     }
 
     /** @param mixed $conditions @param array<string, mixed> $context */
@@ -512,12 +686,8 @@ class Featurevisor
         return Conditions::allConditionsAreMatched(
             $conditions,
             $context,
-            function (string $pattern, string $flags): string {
-                return $this->getRegex($pattern, $flags);
-            },
-            function (array $diagnostic): void {
-                $this->reportDiagnostic($diagnostic);
-            }
+            $this->regexResolver,
+            $this->diagnosticReporter
         );
     }
 
@@ -527,23 +697,17 @@ class Featurevisor
         return Conditions::allSegmentsAreMatched(
             $segments,
             $context,
-            function (string $segmentKey): ?array {
-                return $this->getSegment($segmentKey);
-            },
-            function (string $pattern, string $flags): string {
-                return $this->getRegex($pattern, $flags);
-            },
-            function (array $diagnostic): void {
-                $this->reportDiagnostic($diagnostic);
-            }
+            $this->segmentResolver,
+            $this->regexResolver,
+            $this->diagnosticReporter
         );
     }
 
     /** @param array<int, array<string, mixed>> $traffic @param array<string, mixed> $context */
-    private function getMatchedTraffic(array $traffic, array $context): ?array
+    private function getMatchedTraffic(array $traffic, array $context, array $dependencies): ?array
     {
         foreach ($traffic as $trafficItem) {
-            if ($this->allSegmentsAreMatched(Conditions::parseSegmentsIfStringified($trafficItem['segments']), $context)) {
+            if (array_key_exists('conditions', $trafficItem) && $this->conditionsAreMatched($trafficItem['conditions'], $dependencies)) {
                 return $trafficItem;
             }
         }
@@ -564,7 +728,7 @@ class Featurevisor
     }
 
     /** @param string|array<string, mixed> $featureKey @param array<string, mixed> $context */
-    private function getMatchedForce($featureKey, array $context): array
+    private function getMatchedForce($featureKey, array $context, array $dependencies): array
     {
         $feature = is_string($featureKey) ? $this->getFeature($featureKey) : $featureKey;
         if (!$feature) {
@@ -572,22 +736,7 @@ class Featurevisor
         }
 
         foreach ($feature['force'] ?? [] as $index => $force) {
-            if (array_key_exists('conditions', $force) && $this->allConditionsAreMatched(
-                Conditions::parseConditionsIfStringified(
-                    $force['conditions'],
-                    function (array $diagnostic): void {
-                        $this->reportDiagnostic($diagnostic);
-                    }
-                ),
-                $context
-            )) {
-                return ['force' => $force, 'forceIndex' => $index];
-            }
-
-            if (array_key_exists('segments', $force) && $this->allSegmentsAreMatched(
-                Conditions::parseSegmentsIfStringified($force['segments']),
-                $context
-            )) {
+            if (array_key_exists('conditions', $force) && $this->conditionsAreMatched($force['conditions'], $dependencies)) {
                 return ['force' => $force, 'forceIndex' => $index];
             }
         }
@@ -600,46 +749,31 @@ class Featurevisor
      * @param array{
      *     defaultVariationValue?: mixed,
      *     defaultVariableValue?: mixed,
-     *     __featurevisorChildSticky?: array<string, mixed>
+     *     __featurevisorChildStickyFeatures?: array<string, mixed>,
+     *     __featurevisorChildStickyVariables?: array<string, mixed>
      * } $options
      * @return array
      */
     private function getEvaluationDependencies(array $context, array $options = []): array
     {
-        $sticky = array_key_exists('__featurevisorChildStickyFeatures', $options)
-            ? $options['__featurevisorChildStickyFeatures']
-            : $this->stickyFeatures;
-        $datafile = [
-            'getFeature' => function (string $featureKey): ?array {
-                return $this->getFeature($featureKey);
-            },
-            'allConditionsAreMatched' => function ($conditions, array $resolvedContext): bool {
-                return $this->allConditionsAreMatched($conditions, $resolvedContext);
-            },
-            'allSegmentsAreMatched' => function ($segments, array $resolvedContext): bool {
-                return $this->allSegmentsAreMatched($segments, $resolvedContext);
-            },
-            'getMatchedTraffic' => function (array $traffic, array $resolvedContext): ?array {
-                return $this->getMatchedTraffic($traffic, $resolvedContext);
-            },
-            'getMatchedAllocation' => function (array $traffic, int $bucketValue): ?array {
-                return $this->getMatchedAllocation($traffic, $bucketValue);
-            },
-            'getMatchedForce' => function ($featureKey, array $resolvedContext): array {
-                return $this->getMatchedForce($featureKey, $resolvedContext);
-            },
-        ];
-
-        $dependencies = [
-            'context' => $this->getContext($context),
-            'reportDiagnostic' => function (array $diagnostic): void {
-                $this->reportDiagnostic($diagnostic);
-            },
-            'modulesManager' => $this->modulesManager,
-            'datafile' => $datafile,
-            'stickyFeatures' => $sticky,
-            'sticky' => $sticky,
-        ];
+        $stickySource = $options['__featurevisorStickyFeaturesSource'] ??
+            fn(): array => $options['__featurevisorChildStickyFeatures'] ?? ($this->stickyFeatures ?? []);
+        $variableSource = $options['__featurevisorStickyVariablesSource'] ??
+            fn(): array => $options['__featurevisorChildStickyVariables'] ?? ($this->stickyVariables ?? []);
+        $dependencies = $this->evaluationDependencies;
+        $dependencies['context'] = !empty($options['__featurevisorEffectiveContext']) ? $context : $this->getContext($context);
+        $dependencies['stickyFeatures'] = $stickySource();
+        $dependencies['stickyVariables'] = $variableSource();
+        $dependencies['__featurevisorStickyFeaturesSource'] = $stickySource;
+        $dependencies['__featurevisorStickyVariablesSource'] = $variableSource;
+        $dependencies['__featurevisorChildGeneration'] = $options['__featurevisorChildGeneration'] ?? null;
+        $dependencies['__featurevisorSession'] = $options['__featurevisorSession'] ?? null;
+        $dependencies['__featurevisorPrerequisite'] = $options['__featurevisorPrerequisite'] ?? false;
+        $dependencies['__featurevisorGeneration'] = fn(): int => $this->evaluationGeneration;
+        if (!empty($options['__featurevisorPrerequisite']) && isset($options['__featurevisorSession'])) {
+            $dependencies['dependencyOf'] = $options['__featurevisorSession']->dependencyOf();
+            $dependencies['dependencyPurpose'] = $options['dependencyPurpose'] ?? 'condition';
+        }
 
         if (array_key_exists('defaultVariationValue', $options)) {
             $dependencies['defaultVariationValue'] = $options['defaultVariationValue'];
@@ -656,7 +790,8 @@ class Featurevisor
      * @param array{
      *     defaultVariationValue?: mixed,
      *     defaultVariableValue?: mixed,
-     *     __featurevisorChildSticky?: array<string, mixed>
+     *     __featurevisorChildStickyFeatures?: array<string, mixed>,
+     *     __featurevisorChildStickyVariables?: array<string, mixed>
      * } $options
      * @return array<string, mixed>
      */
@@ -684,6 +819,7 @@ class Featurevisor
 
             return ($evaluation['enabled'] ?? false) === true;
         } catch (\Throwable $error) {
+            if ($error instanceof RequirementError && !empty($options['__featurevisorPrerequisite'])) throw $error;
             $this->reportDiagnostic([
                 'level' => 'error',
                 'code' => 'evaluation_error',
@@ -737,6 +873,7 @@ class Featurevisor
 
             return null;
         } catch (\Throwable $e) {
+            if ($e instanceof RequirementError && !empty($options['__featurevisorPrerequisite'])) throw $e;
             $this->reportDiagnostic([
                 'level' => 'error',
                 'code' => 'evaluation_error',
@@ -774,84 +911,307 @@ class Featurevisor
         ]));
     }
 
-    /** @param mixed $requirements */
-    private function requiredFeaturesAreMatched($requirements, array $context, array $options): bool
+    private function conditionsAreMatched($conditions, array $dependencies): bool
     {
-        if ($requirements === null) return true;
-        $isList = is_array($requirements) && ($requirements === [] || array_keys($requirements) === range(0, count($requirements) - 1));
-        $items = $isList ? $requirements : [$requirements];
-        unset($options['defaultVariationValue'], $options['defaultVariableValue']);
-        foreach ($items as $required) {
-            $key = is_string($required) ? $required : $required['feature'];
-            $enabled = is_string($required) ? true : ($required['enabled'] ?? true);
-            $variation = is_string($required) ? null : ($required['variation'] ?? null);
-            if ($this->isEnabled($key, $context, $options) !== $enabled) return false;
-            if ($variation !== null && $this->getVariation($key, $context, $options) !== $variation) return false;
+        try { return $this->matchConditions($conditions, $dependencies); }
+        catch (Internal\ConditionsParseFailure $error) { return false; }
+    }
+
+    private static function attributeOnlyConditions($conditions): bool
+    {
+        if (!is_array($conditions)) return false;
+        if (array_key_exists('variable', $conditions) || array_key_exists('feature', $conditions)) return false;
+        if (array_key_exists('attribute', $conditions)) return true;
+        if (!Internal\Normalize::isList($conditions)) {
+            foreach (['and', 'or', 'not'] as $operator) {
+                if (array_key_exists($operator, $conditions)) {
+                    $conditions = $conditions[$operator];
+                    break;
+                }
+            }
         }
+        if (!Internal\Normalize::isList($conditions)) return false;
+        foreach ($conditions as $child) if (!self::attributeOnlyConditions($child)) return false;
         return true;
+    }
+
+    private function matchConditions($conditions, array $dependencies): bool
+    {
+        if ($conditions instanceof Internal\InvalidConditions) throw new Internal\ConditionsParseFailure();
+        if ($conditions === '*') return true;
+        if (is_string($conditions)) {
+            $segment = $this->getSegment($conditions);
+            if ($segment !== null && self::attributeOnlyConditions($segment['conditions'] ?? null)) {
+                return $this->matchConditions($segment['conditions'] ?? null, $dependencies);
+            }
+            return $segment !== null && $dependencies['__featurevisorSession']->segment(
+                $conditions, fn(): bool => $this->matchConditions($segment['conditions'] ?? null, $dependencies)
+            );
+        }
+        if (!is_array($conditions)) return false;
+        if (array_key_exists('variable', $conditions)) return $this->variableConditionIsMatched($conditions, $dependencies);
+        if (isset($conditions['feature'])) {
+            $flag = $this->evaluateDependencyFeature('flag', $conditions['feature'], $dependencies);
+            if ((($flag['enabled'] ?? false) === true) !== ($conditions['enabled'] ?? true)) return false;
+            if (!array_key_exists('variation', $conditions)) return true;
+            $variation = $this->evaluateDependencyFeature('variation', $conditions['feature'], $dependencies);
+            $actual = array_key_exists('variationValue', $variation) ? $variation['variationValue'] : ($variation['variation']['value'] ?? null);
+            return $actual === $conditions['variation'];
+        }
+        if (isset($conditions['attribute'])) return $this->allConditionsAreMatched($conditions, $dependencies['context']);
+        foreach (['and', 'or', 'not'] as $operator) {
+            if (!isset($conditions[$operator]) || !Internal\Normalize::isList($conditions[$operator])) continue;
+            $items = $conditions[$operator];
+            if ($items === []) return false;
+            if ($operator === 'or') {
+                foreach ($items as $item) if ($this->matchConditions($item, $dependencies)) return true;
+                return false;
+            }
+            $matched = true;
+            foreach ($items as $item) if (!$this->matchConditions($item, $dependencies)) { $matched = false; break; }
+            return $operator === 'not' ? !$matched : $matched;
+        }
+        if (Internal\Normalize::isList($conditions) && $conditions !== []) {
+            foreach ($conditions as $item) if (!$this->matchConditions($item, $dependencies)) return false;
+            return true;
+        }
+        return false;
+    }
+
+    private function evaluateDependencyFeature(string $type, string $key, array $dependencies, string $purpose = 'condition'): array
+    {
+        unset($dependencies['type'], $dependencies['featureKey'], $dependencies['variableKey'],
+              $dependencies['defaultVariableValue'], $dependencies['defaultVariationValue']);
+        return Evaluate::evaluateWithModules(array_merge($dependencies, [
+            'type' => $type, 'featureKey' => $key, '__featurevisorPrerequisite' => true, 'dependencyPurpose' => $purpose,
+        ]));
+    }
+
+    /** @param mixed $required @return mixed */
+    private function evaluateRequiredVariable($required, array $dependencies, string $purpose = 'condition')
+    {
+        $options = [
+            '__featurevisorStickyFeaturesSource' => $dependencies['__featurevisorStickyFeaturesSource'] ?? null,
+            '__featurevisorStickyVariablesSource' => $dependencies['__featurevisorStickyVariablesSource'] ?? null,
+            '__featurevisorChildGeneration' => $dependencies['__featurevisorChildGeneration'] ?? null,
+            '__featurevisorPreserveJsonObjects' => true,
+            '__featurevisorSession' => $dependencies['__featurevisorSession'] ?? null,
+            '__featurevisorPrerequisite' => true,
+            'dependencyPurpose' => $purpose,
+            '__featurevisorEffectiveContext' => true,
+        ];
+        $evaluate = fn() => isset($required['feature'])
+            ? $this->getVariable($required['feature'], $required['variable'], $dependencies['context'], $options)
+            : $this->getVariable($required['variable'], $dependencies['context'], $options);
+        $memoOptions = array_merge($dependencies, ['type' => 'variable', 'variableKey' => $required['variable'], 'dependencyPurpose' => $purpose]);
+        unset($memoOptions['featureKey']);
+        if (isset($required['feature'])) $memoOptions['featureKey'] = $required['feature'];
+        return $dependencies['__featurevisorSession']->memoizeGetter($memoOptions, $evaluate);
+    }
+
+    private function variableConditionIsMatched($requirements, array $dependencies): bool
+    {
+        $value = $this->evaluateRequiredVariable($requirements, $dependencies);
+        try {
+        $present = true;
+        if (array_key_exists('path', $requirements)) {
+            if (!is_array($requirements['path'])) throw new \RuntimeException('Variable requirement path must be compiled');
+            foreach ($requirements['path'] as $part) {
+                if (is_string($part) && in_array($part, ['__proto__', 'prototype', 'constructor'], true)) {
+                    throw new \RuntimeException('Unsafe variable requirement path');
+                }
+                $isNumericPart = is_int($part) || is_float($part);
+                $isIndex = $isNumericPart
+                    && is_finite((float) $part)
+                    && $part >= 0
+                    && $part <= 9007199254740991
+                    && floor((float) $part) === (float) $part;
+                if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) {
+                    throw new \RuntimeException('Invalid variable requirement path');
+                }
+                $index = $isIndex ? (int) $part : null;
+                if ($value instanceof \stdClass) {
+                    if ($index !== null || !property_exists($value, $part)) {
+                        $present = false;
+                        $value = null;
+                        break;
+                    }
+                    $value = $value->{$part};
+                    continue;
+                }
+
+                $isListValue = is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
+                if (is_string($part) && $isListValue && $part === 'length') {
+                    $value = count($value);
+                    continue;
+                }
+                $arrayStringIndex = is_string($part) && $isListValue && preg_match('/^(0|[1-9][0-9]*)$/', $part) === 1;
+                $validContainer = is_array($value) && (($isIndex && $isListValue) || (is_string($part) && !$isListValue) || $arrayStringIndex);
+                $lookup = $arrayStringIndex ? (int) $part : ($index ?? $part);
+                if (!$validContainer || !array_key_exists($lookup, $value)) {
+                    $present = false;
+                    $value = null;
+                    break;
+                }
+                $value = $value[$lookup];
+            }
+        }
+
+        return Conditions::valueIsMatched(
+            $value,
+            $requirements,
+            function (string $pattern, string $flags): string {
+                return $this->getRegex($pattern, $flags);
+            },
+            $present
+        );
+        } catch (\Throwable $error) {
+            throw $error instanceof RequirementError ? $error : new RequirementError($error->getMessage(), 0, $error);
+        }
     }
 
     private function evaluateGlobalVariable(string $variableKey, array $context = [], array $options = []): array
     {
-        $evaluationOptions = ['type' => 'variable', 'variableKey' => $variableKey, 'context' => $this->getContext($context)];
+        $evaluationOptions = ['type' => 'variable', 'variableKey' => $variableKey, 'context' => !empty($options['__featurevisorEffectiveContext']) ? $context : $this->getContext($context)];
+        $session = $options['__featurevisorSession'] ?? new EvaluationSession();
+        $options['__featurevisorSession'] = $session;
+        $stickySource = $options['__featurevisorStickyFeaturesSource'] ??
+            fn(): array => $options['__featurevisorChildStickyFeatures'] ?? ($this->stickyFeatures ?? []);
+        $variableSource = $options['__featurevisorStickyVariablesSource'] ??
+            fn(): array => $options['__featurevisorChildStickyVariables'] ?? ($this->stickyVariables ?? []);
+        $options['__featurevisorStickyFeaturesSource'] = $stickySource;
+        $options['__featurevisorStickyVariablesSource'] = $variableSource;
+        if (!empty($options['__featurevisorPrerequisite'])) {
+            $evaluationOptions['dependencyOf'] = $session->dependencyOf();
+            $evaluationOptions['dependencyPurpose'] = $options['dependencyPurpose'] ?? 'condition';
+        }
         if (array_key_exists('defaultVariableValue', $options)) $evaluationOptions['defaultVariableValue'] = $options['defaultVariableValue'];
         try {
+            return $session->run(array_merge($evaluationOptions, [
+                'stickyFeatures' => $stickySource(),
+                'stickyVariables' => $variableSource(),
+                '__featurevisorStickyFeaturesSource' => $stickySource,
+                '__featurevisorStickyVariablesSource' => $variableSource,
+                '__featurevisorGeneration' => fn(): int => $this->evaluationGeneration,
+                '__featurevisorChildGeneration' => $options['__featurevisorChildGeneration'] ?? null,
+            ]), !empty($options['__featurevisorPrerequisite']), function () use (&$evaluationOptions, $options, $session): array {
             $evaluationOptions = $this->modulesManager->runBeforeEvaluationModules($evaluationOptions);
+            $session->updateCurrent($evaluationOptions);
+            foreach (['stickyFeatures', 'stickyVariables'] as $field) {
+                if (array_key_exists($field, $evaluationOptions)) {
+                    $value = $evaluationOptions[$field];
+                    $options['__featurevisor'.ucfirst($field).'Source'] = static fn(): array => $value ?? [];
+                }
+            }
+            $options['__featurevisorEffectiveContext'] = true;
             $resolvedKey = $evaluationOptions['variableKey'];
             $resolvedContext = $evaluationOptions['context'];
             $variable = $this->getGlobalVariable($resolvedKey);
             $evaluation = ['type' => 'variable', 'variableKey' => $resolvedKey, 'reason' => Evaluation::VARIABLE_NOT_FOUND];
-            $sticky = $options['__featurevisorChildStickyVariables'] ?? ($this->stickyVariables ?? []);
+            $sticky = $options['__featurevisorStickyVariablesSource']();
 
             if (array_key_exists($resolvedKey, $sticky)) {
                 $evaluation = array_merge($evaluation, ['reason' => Evaluation::STICKY, 'variable' => $variable, 'variableValue' => $sticky[$resolvedKey]]);
             } elseif ($variable) {
-                if (!$this->requiredFeaturesAreMatched($variable['requiredFeatures'] ?? null, $resolvedContext, $options)) {
-                    $evaluation = array_merge($evaluation, ['reason' => 'required_features_unmet', 'variable' => $variable]);
-                    $valueKey = !empty($variable['useDefaultWhenDisabled']) ? 'defaultValue' : 'disabledValue';
+                $dependencies = $this->getEvaluationDependencies($resolvedContext, $options);
+                $dependencies['__featurevisorSession'] = $session;
+                $composed = array_key_exists('compose', $variable);
+                if (array_key_exists('conditions', $variable) && !$this->conditionsAreMatched($variable['conditions'], $dependencies)) {
+                    $evaluation = array_merge($evaluation, [
+                        'reason' => Evaluation::CONDITIONS_UNMET, 'variable' => $variable,
+                        'conditions' => Internal\Normalize::publicConditions($variable['conditions']),
+                    ]);
+                    $valueKey = !$composed && !empty($variable['useDefaultWhenDisabled']) ? 'defaultValue' : 'disabledValue';
                     if (array_key_exists($valueKey, $variable)) $evaluation['variableValue'] = $variable[$valueKey];
+                    elseif ($composed) $evaluation['variableValue'] = null;
                 } else {
-                    foreach ($variable['overrides'] ?? [] as $index => $override) {
-                        if (!$this->requiredFeaturesAreMatched($override['requiredFeatures'] ?? null, $resolvedContext, $options)) continue;
-                        $conditionsMatch = !isset($override['conditions']) || $this->allConditionsAreMatched(
-                            Conditions::parseConditionsIfStringified($override['conditions'], fn(array $d) => $this->reportDiagnostic($d)),
-                            $resolvedContext
-                        );
-                        $segmentsMatch = !isset($override['segments']) || $this->allSegmentsAreMatched(
-                            Conditions::parseSegmentsIfStringified($override['segments']), $resolvedContext
-                        );
-                        if ($conditionsMatch && $segmentsMatch) {
-                            $evaluation = array_merge($evaluation, [
-                                'reason' => Evaluation::VARIABLE_OVERRIDE_RULE,
-                                'variable' => $variable,
-                                'variableValue' => $override['value'] ?? null,
-                                'variableOverrideIndex' => $index,
-                            ]);
-                            if (isset($override['key'])) $evaluation['variableOverrideKey'] = $override['key'];
-                            if (isset($override['keyPath'])) $evaluation['variableOverridePath'] = $override['keyPath'];
-                            break;
+                    $source = $composed ? $this->composeVariable($variable['compose'], $dependencies) : ($variable['defaultValue'] ?? null);
+                    $program = $variable['overrideProgram'] ?? null;
+                    $overrides = $program ?? ($variable['overrides'] ?? []);
+                    $appliedPaths = [];
+                    $accumulatedValue = $source;
+                    $matchedIndex = null;
+                    $matchedOverride = null;
+                    for ($index = 0; $index < count($overrides);) {
+                        $override = $overrides[$index];
+                        $matched = !array_key_exists('conditions', $override)
+                            || $this->conditionsAreMatched($override['conditions'], $dependencies);
+                        if ($matched) {
+                            if ($program !== null) {
+                                $accumulatedValue = Mutations::apply($accumulatedValue, $override['operations'] ?? null);
+                                $appliedPaths[] = $override['keyPath'] ?? [$override['key']];
+                            }
+                            $matchedIndex = $index;
+                            $matchedOverride = $override;
+                            if ($program === null) break;
                         }
+                        $next = $program !== null
+                            ? ($matched ? ($override['onMatch'] ?? null) : ($override['onMiss'] ?? null))
+                            : $index + 1;
+                        if (!is_int($next) || $next <= $index || $next > count($overrides)) {
+                            throw new \RuntimeException('Invalid variable override program jump');
+                        }
+                        $index = $next;
                     }
-                    if ($evaluation['reason'] === Evaluation::VARIABLE_NOT_FOUND) {
-                        $evaluation = array_merge($evaluation, ['reason' => Evaluation::VARIABLE_DEFAULT, 'variable' => $variable]);
-                        if (array_key_exists('defaultValue', $variable)) $evaluation['variableValue'] = $variable['defaultValue'];
+                    if ($matchedOverride !== null) {
+                        $evaluation = array_merge($evaluation, [
+                            'reason' => Evaluation::VARIABLE_OVERRIDE_RULE,
+                            'variable' => $variable,
+                            'variableValue' => $program !== null
+                                ? $accumulatedValue
+                                : (array_key_exists('value', $matchedOverride) ? $matchedOverride['value'] : null),
+                            'variableOverrideIndex' => $matchedIndex,
+                        ]);
+                        if (isset($matchedOverride['key'])) $evaluation['variableOverrideKey'] = $matchedOverride['key'];
+                        if (isset($matchedOverride['keyPath'])) $evaluation['variableOverridePath'] = $matchedOverride['keyPath'];
+                        if ($program !== null) $evaluation['variableOverridePaths'] = $appliedPaths;
+                    } else {
+                        $evaluation = array_merge($evaluation, ['reason' => $composed ? Evaluation::VARIABLE_COMPOSED : Evaluation::VARIABLE_DEFAULT, 'variable' => $variable]);
+                        if ($composed || array_key_exists('defaultValue', $variable)) $evaluation['variableValue'] = $source;
                     }
                 }
                 if (!empty($variable['deprecated'])) {
-                    $this->reportDiagnostic(['level' => 'warn', 'code' => 'variable_deprecated', 'message' => 'Variable "'.$resolvedKey.'" is deprecated', 'details' => ['variableKey' => $resolvedKey, 'evaluation' => $evaluation]]);
+                    $this->reportDiagnostic(['level' => 'warn', 'code' => 'deprecated_variable', 'message' => 'Variable "'.$resolvedKey.'" is deprecated', 'details' => ['variableKey' => $resolvedKey, 'evaluation' => $evaluation]]);
                 }
             }
-            if (!array_key_exists('variableValue', $evaluation) && array_key_exists('defaultVariableValue', $options)) {
-                $evaluation['variableValue'] = $options['defaultVariableValue'];
+            if (!array_key_exists('variableValue', $evaluation) && array_key_exists('defaultVariableValue', $evaluationOptions)) {
+                $evaluation['variableValue'] = $evaluationOptions['defaultVariableValue'];
+            }
+            if (array_key_exists('variableValue', $evaluation)) {
+                $evaluation['variableValue'] = Helpers::copyValue($evaluation['variableValue']);
             }
             $evaluation = $this->modulesManager->runAfterEvaluationModules($evaluation, $evaluationOptions);
-            $this->reportDiagnostic(['level' => 'debug', 'code' => $evaluation['reason'], 'message' => 'Global variable evaluated', 'details' => $evaluation]);
+            if ($this->diagnosticIsObserved('debug')) {
+                $this->reportDiagnostic(['level' => 'debug', 'code' => $evaluation['reason'], 'message' => 'Global variable evaluated', 'details' => $evaluation]);
+            }
             return $evaluation;
+            });
         } catch (\Throwable $error) {
-            $evaluation = ['type' => 'variable', 'variableKey' => $variableKey, 'reason' => Evaluation::ERROR, 'error' => $error];
+            if ($error instanceof RequirementError && !empty($options['__featurevisorPrerequisite'])) throw $error;
+            $evaluation = ['type' => 'variable', 'variableKey' => $evaluationOptions['variableKey'], 'reason' => Evaluation::ERROR, 'error' => $error];
             $this->reportDiagnostic(['level' => 'error', 'code' => 'evaluation_error', 'message' => 'Global variable evaluation failed', 'originalError' => $error, 'details' => $evaluation]);
             return $evaluation;
         }
+    }
+
+    private function composeVariable($compose, array $dependencies)
+    {
+        if (is_string($compose) && $compose !== '') return $this->evaluateRequiredVariable(['variable' => $compose], $dependencies, 'composition');
+        if (!is_array($compose) || !Internal\Normalize::isList($compose) || $compose === []) throw new RequirementError('Invalid composition');
+        $result = new \stdClass();
+        foreach ($compose as $entry) {
+            $key = $entry['key'] ?? null;
+            if (!is_string($key) || $key === '' || in_array($key, ['__proto__', 'prototype', 'constructor'], true)) throw new RequirementError('Invalid composition property');
+            if (isset($entry['variable'])) $value = $this->evaluateRequiredVariable($entry, $dependencies, 'composition');
+            elseif (isset($entry['feature'])) {
+                $type = ($entry['variation'] ?? false) === true ? 'variation' : 'flag';
+                $evaluation = $this->evaluateDependencyFeature($type, $entry['feature'], $dependencies, 'composition');
+                $value = $type === 'flag' ? ($evaluation['enabled'] ?? false) === true
+                    : (array_key_exists('variationValue', $evaluation) ? $evaluation['variationValue'] : ($evaluation['variation']['value'] ?? null));
+            } else throw new RequirementError('Invalid composition source');
+            $result->{$key} = $value;
+        }
+        return $result;
     }
 
     /**
@@ -867,18 +1227,25 @@ class Featurevisor
     {
         try {
             $evaluation = $this->evaluateVariable($featureOrVariableKey, $variableKeyOrContext, $contextOrOptions, $options);
+            $getterOptions = is_string($variableKeyOrContext) ? $options : $contextOrOptions;
+            $preserveJsonObjects = !empty($getterOptions['__featurevisorPreserveJsonObjects']);
 
             if (array_key_exists('variableValue', $evaluation)) {
                 if (
                     (($evaluation['variableSchema']['type'] ?? null) === 'json' || ($evaluation['variable']['type'] ?? null) === 'json') &&
-                    is_string($evaluation['variableValue'])
+                    !isset($evaluation['variable']['compose']) && is_string($evaluation['variableValue'])
                 ) {
-                    return json_decode($evaluation['variableValue'], true, 512, JSON_THROW_ON_ERROR);
+                    $value = json_decode($evaluation['variableValue'], false, 512, JSON_THROW_ON_ERROR);
+                    return $preserveJsonObjects ? $value : Helpers::objectValueToArray($value);
                 }
-                return $evaluation['variableValue'];
+                return $preserveJsonObjects
+                    ? $evaluation['variableValue']
+                    : Helpers::objectValueToArray($evaluation['variableValue']);
             }
             return null;
         } catch (\Throwable $e) {
+            $getterOptions = is_string($variableKeyOrContext) ? $options : $contextOrOptions;
+            if ($e instanceof RequirementError && !empty($getterOptions['__featurevisorPrerequisite'])) throw $e;
             $this->reportDiagnostic([
                 'level' => 'error',
                 'code' => 'evaluation_error',
@@ -939,10 +1306,10 @@ class Featurevisor
      *     defaultVariableValue?: mixed,
      * } $options
      */
-    public function getVariableDouble(string $featureKey, string|array|null $variableKey = null, array $context = [], array $options = []): ?float
+    public function getVariableNumber(string $featureKey, string|array|null $variableKey = null, array $context = [], array $options = []): ?float
     {
         $value = $this->getVariable($featureKey, $variableKey, $context, $options);
-        return Helpers::getValueByType($value, 'double');
+        return Helpers::getValueByType($value, 'number');
     }
 
     /**
@@ -967,8 +1334,14 @@ class Featurevisor
      */
     public function getVariableObject(string $featureKey, string|array|null $variableKey = null, array $context = [], array $options = [])
     {
+        if (is_string($variableKey)) {
+            $options['__featurevisorPreserveJsonObjects'] = true;
+        } else {
+            $context['__featurevisorPreserveJsonObjects'] = true;
+        }
         $value = $this->getVariable($featureKey, $variableKey, $context, $options);
-        return Helpers::getValueByType($value, 'object');
+        $value = Helpers::getValueByType($value, 'object');
+        return Helpers::objectValueToArray($value);
     }
 
     /**
@@ -981,9 +1354,13 @@ class Featurevisor
      */
     public function getVariableJSON(string $featureKey, string|array|null $variableKey = null, array $context = [], array $options = [])
     {
+        if (is_string($variableKey)) {
+            $options['__featurevisorPreserveJsonObjects'] = true;
+        } else {
+            $context['__featurevisorPreserveJsonObjects'] = true;
+        }
         $value = $this->getVariable($featureKey, $variableKey, $context, $options);
-
-        return $value;
+        return Helpers::objectValueToArray($value);
     }
 
     /**

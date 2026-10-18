@@ -2,104 +2,103 @@
 <?php
 
 require __DIR__ . '/vendor/autoload.php';
+require __DIR__ . '/cli/TestChecks.php';
+require __DIR__ . '/cli/Options.php';
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Conditions;
+use Featurevisor\Helpers;
+use FeaturevisorCLI\TestChecks;
+use FeaturevisorCLI\Segments;
 
 /**
  * CLI Options
  */
-function parseCliOption(array $argv, string $key) {
-    $prefix = '--' . $key;
-    foreach ($argv as $arg) {
-        // Handle boolean flags without value
-        if ($arg === $prefix) {
-            return true;
-        }
-
-        // Handle flags with values
-        if (strpos($arg, $prefix . '=') === 0) {
-            return substr($arg, strlen($prefix) + 1);
-        }
-    }
-
-    return null;
-}
-
-function parseCliOptions(array $argv, string $key): array {
-    $prefix = '--' . $key . '=';
-    $values = [];
-    foreach ($argv as $arg) {
-        if (strpos($arg, $prefix) === 0) {
-            $value = substr($arg, strlen($prefix));
-            if ($value !== '' && !in_array($value, $values, true)) {
-                $values[] = $value;
-            }
-        }
-    }
-    return $values;
-}
-
-$cwd = getcwd();
-$argv = $_SERVER['argv'] ?? [];
-
-$cliOptions = [
-    '0' => $argv[1] ?? null,
-    'assertionPattern' => parseCliOption($argv, 'assertionPattern'),
-    'context' => parseCliOption($argv, 'context'),
-    'environment' => parseCliOption($argv, 'environment'),
-    'feature' => parseCliOption($argv, 'feature'),
-    'keyPattern' => parseCliOption($argv, 'keyPattern'),
-    'n' => parseCliOption($argv, 'n'),
-    'onlyFailures' => parseCliOption($argv, 'onlyFailures'),
-    'quiet' => parseCliOption($argv, 'quiet'),
-    'showDatafile' => parseCliOption($argv, 'showDatafile'),
-    'variable' => parseCliOption($argv, 'variable'),
-    'variation' => parseCliOption($argv, 'variation'),
-    'verbose' => parseCliOption($argv, 'verbose'),
-    'inflate' => parseCliOption($argv, 'inflate'),
-    // Accepted for compatibility with older SDK runners, intentionally ignored in v3.
-    'withScopes' => parseCliOption($argv, 'withScopes'),
-    'withTags' => parseCliOption($argv, 'withTags'),
-    'schemaVersion' => parseCliOption($argv, 'schemaVersion') ?? parseCliOption($argv, 'schema-version'),
-    'rootDirectoryPath' => $cwd,
-    'populateUuid' => array_reduce($argv, function($acc, $arg) {
-        if (strpos($arg, '--populateUuid=') === 0) {
-            $acc[] = substr($arg, strlen('--populateUuid='));
-        }
-        return $acc;
-    }, []),
-    'targets' => parseCliOptions($argv, 'target'),
-];
-
-if (parseCliOption($argv, 'rootDirectoryPath')) {
-    $cliOptions['rootDirectoryPath'] = parseCliOption($argv, 'rootDirectoryPath');
-} else if (parseCliOption($argv, 'projectDirectoryPath')) {
-    $cliOptions['rootDirectoryPath'] = parseCliOption($argv, 'projectDirectoryPath');
-}
+$cliOptions = parseCliArguments(['featurevisor']);
 
 /**
  * Common functions
  */
-function executeCommand(string $command): string {
-    $output = [];
-    $exitCode = 0;
-    exec($command . ' 2>&1', $output, $exitCode);
-    if ($exitCode !== 0) {
-        throw new RuntimeException("Command failed with exit code $exitCode: " . implode("\n", $output));
+/**
+ * Runs the project's own Node CLI. Node starts the local package entry directly
+ * with an argument list, so no shell quoting is involved on any platform.
+ * Without a local package, npx resolves the CLI as before, through npx.cmd on
+ * Windows.
+ */
+function nodeCommand(string $projectPath, array $arguments): array {
+    $directory = realpath($projectPath) ?: $projectPath;
+    while (true) {
+        $entry = $directory.DIRECTORY_SEPARATOR.implode(DIRECTORY_SEPARATOR, ['node_modules', '@featurevisor', 'cli', 'bin.js']);
+        if (is_file($entry)) return array_merge(['node', $entry], $arguments);
+        $parent = dirname($directory);
+        if ($parent === $directory) break;
+        $directory = $parent;
     }
-    return implode("\n", $output);
+    return array_merge([PHP_OS_FAMILY === 'Windows' ? 'npx.cmd' : 'npx', 'featurevisor'], $arguments);
+}
+
+function setArguments(?string $set): array {
+    return $set !== null ? ['--set='.$set] : [];
+}
+
+/** @param string|array $command A shell command, or an argument list run without a shell. */
+function executeCommand($command, ?string $cwd = null): string {
+    $stderrPath = tempnam(sys_get_temp_dir(), 'featurevisor-stderr-');
+    if ($stderrPath === false) {
+        throw new RuntimeException('Could not create a file for command diagnostics');
+    }
+    try {
+        $process = proc_open($command, [1 => ['pipe', 'w'], 2 => ['file', $stderrPath, 'w']], $pipes, $cwd);
+        if (!is_resource($process)) {
+            throw new RuntimeException('Could not start command');
+        }
+        try {
+            $output = stream_get_contents($pipes[1]);
+        } finally {
+            fclose($pipes[1]);
+            $exitCode = proc_close($process);
+        }
+        $stderr = file_get_contents($stderrPath);
+        if ($output === false || $stderr === false) {
+            throw new RuntimeException('Could not read command output');
+        }
+    } finally {
+        unlink($stderrPath);
+    }
+    if ($exitCode !== 0) {
+        throw new RuntimeException("Command failed with exit code $exitCode: " . trim($stderr . "\n" . $output));
+    }
+    if ($stderr !== '') fwrite(STDERR, $stderr);
+    return $output;
+}
+
+function cliProgress(string $message): void {
+    global $cliOptions;
+    if (($cliOptions['json'] ?? null) === true) {
+        fwrite(STDERR, $message.PHP_EOL);
+    } else {
+        echo $message.PHP_EOL;
+    }
+}
+
+function validateInflateOption($value): ?int {
+    if ($value === null) return null;
+    $parsed = (is_string($value) || is_int($value)) ? filter_var($value, FILTER_VALIDATE_INT) : false;
+    if ($parsed === false || $parsed < 1) {
+        throw new InvalidArgumentException('--inflate must be a positive integer');
+    }
+    return $parsed;
 }
 
 function getConfig(string $featurevisorProjectPath): array {
-    echo "Getting config..." . PHP_EOL;
-    $configOutput = executeCommand("(cd " . escapeshellarg($featurevisorProjectPath) . " && npx featurevisor config --json)");
+    cliProgress("Getting config...");
+    $configOutput = executeCommand(nodeCommand($featurevisorProjectPath, ['config', '--json']), $featurevisorProjectPath);
     return json_decode($configOutput, true);
 }
 
-function getSegments(string $featurevisorProjectPath): array {
-    echo "Getting segments..." . PHP_EOL;
-    $segmentsOutput = executeCommand("(cd " . escapeshellarg($featurevisorProjectPath) . " && npx featurevisor list --segments --json)");
+function getSegments(string $featurevisorProjectPath, ?string $set = null): array {
+    cliProgress("Getting segments...");
+    $segmentsOutput = executeCommand(nodeCommand($featurevisorProjectPath, array_merge(['list', '--segments', '--json'], setArguments($set))), $featurevisorProjectPath);
     $segments = json_decode($segmentsOutput, true);
     $segmentsByKey = [];
     foreach ($segments as $segment) {
@@ -108,9 +107,9 @@ function getSegments(string $featurevisorProjectPath): array {
     return $segmentsByKey;
 }
 
-function getTargets(string $featurevisorProjectPath): array {
-    echo "Getting targets..." . PHP_EOL;
-    $targetsOutput = executeCommand("(cd " . escapeshellarg($featurevisorProjectPath) . " && npx featurevisor list --targets --json)");
+function getTargets(string $featurevisorProjectPath, ?string $set = null): array {
+    cliProgress("Getting targets...");
+    $targetsOutput = executeCommand(nodeCommand($featurevisorProjectPath, array_merge(['list', '--targets', '--json'], setArguments($set))), $featurevisorProjectPath);
     $targets = json_decode($targetsOutput, true);
 
     if (!is_array($targets)) {
@@ -136,34 +135,41 @@ function buildSingleDatafile(
     string $featurevisorProjectPath,
     $environment,
     ?string $target = null,
-    $inflate = null
-): array {
-    $command = "(cd " . escapeshellarg($featurevisorProjectPath) . " && npx featurevisor build --json";
+    $inflate = null,
+    ?string $set = null
+): string {
+    $inflate = validateInflateOption($inflate);
+    $arguments = ['build', '--json'];
 
     if ($environment !== false && $environment !== null && $environment !== '') {
-        $command .= " --environment=" . escapeshellarg($environment);
+        $arguments[] = '--environment='.$environment;
     }
 
     if ($target) {
-        $command .= " --target=" . escapeshellarg($target);
+        $arguments[] = '--target='.$target;
     }
 
-    if ($inflate !== null && (int) $inflate > 0) {
-        $command .= " --inflate=" . escapeshellarg((string) $inflate);
+    if ($inflate !== null) {
+        $arguments[] = '--inflate='.$inflate;
     }
 
-    $command .= ")";
-    $output = executeCommand($command);
+    $output = executeCommand(nodeCommand($featurevisorProjectPath, array_merge($arguments, setArguments($set))), $featurevisorProjectPath);
 
-    $decoded = json_decode($output, true);
+    return validateDatafileJson($output);
+}
 
-    return is_array($decoded) ? $decoded : [];
+function validateDatafileJson(string $output): string {
+    $decoded = json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+    if (!is_array($decoded)) {
+        throw new RuntimeException('Featurevisor CLI returned an invalid datafile');
+    }
+    return $output;
 }
 
 function getEnvironmentList(array $config): array {
     $environments = $config['environments'] ?? false;
 
-    if ($environments === false || $environments === null) {
+    if ($environments === false) {
         return [false];
     }
 
@@ -174,49 +180,66 @@ function getEnvironmentList(array $config): array {
     return [false];
 }
 
-function getBaseDatafileKey($environment) {
-    return ($environment === false || $environment === null || $environment === '')
-        ? false
-        : (string) $environment;
+function getDatafileCacheKey($environment, ?string $target): string {
+    return json_encode([
+        ($environment === false || $environment === null) ? null : (string) $environment,
+        $target,
+    ], JSON_THROW_ON_ERROR);
+}
+
+function getBaseDatafileKey($environment): string {
+    return getDatafileCacheKey($environment, null);
 }
 
 function getTargetDatafileKey($environment, string $target): string {
-    $baseDatafileKey = getBaseDatafileKey($environment);
-    $environmentKey = $baseDatafileKey === false
-        ? 'false'
-        : (string) $baseDatafileKey;
-
-    return $environmentKey . '-target-' . $target;
+    return getDatafileCacheKey($environment, $target);
 }
 
-function getDatafileForAssertion(array $assertion, array $datafilesByKey): ?array {
+/** @return string|array<string, mixed>|null */
+function getDatafileForAssertion(array $assertion, array $datafilesByKey) {
     $baseDatafileKey = getBaseDatafileKey($assertion['environment'] ?? false);
     $target = $assertion['target'] ?? null;
 
     if (is_string($target)) {
-        $targetDatafileKey = getTargetDatafileKey($baseDatafileKey, $target);
+        $targetDatafileKey = getTargetDatafileKey($assertion['environment'] ?? null, $target);
         return $datafilesByKey[$targetDatafileKey] ?? null;
     }
 
     return $datafilesByKey[$baseDatafileKey] ?? null;
 }
 
-function buildDatafiles(string $featurevisorProjectPath, array $config, array $targets = []): array {
+/** @param mixed $value @return mixed */
+function normalizeCliValue($value) {
+    return Helpers::objectValueToArray($value);
+}
+
+/** @param string|array<string, mixed> $datafile */
+function formatDatafile($datafile): string {
+    $value = is_string($datafile)
+        ? json_decode($datafile, false, 512, JSON_THROW_ON_ERROR)
+        : $datafile;
+    return json_encode($value, JSON_PRETTY_PRINT | JSON_THROW_ON_ERROR);
+}
+
+function buildDatafiles(string $featurevisorProjectPath, array $config, array $targets = [], ?string $set = null, ?int $inflate = null): array {
     $datafilesByKey = [];
 
     $environments = getEnvironmentList($config);
 
     foreach ($environments as $environment) {
         $baseDatafileKey = getBaseDatafileKey($environment);
-        echo "Building datafile for environment: " . ($baseDatafileKey === false ? 'default' : $baseDatafileKey) . "..." . PHP_EOL;
-        $datafilesByKey[$baseDatafileKey] = buildSingleDatafile($featurevisorProjectPath, $environment);
+        $environmentLabel = ($environment === false || $environment === null || $environment === '') ? 'default' : $environment;
+        cliProgress("Building datafile for environment: " . $environmentLabel . "...");
+        $datafilesByKey[$baseDatafileKey] = buildSingleDatafile($featurevisorProjectPath, $environment, null, $inflate, $set);
 
         foreach ($targets as $target) {
-            echo "Building target datafile for environment: " . ($baseDatafileKey === false ? 'default' : $baseDatafileKey) . ", target: $target..." . PHP_EOL;
-            $datafilesByKey[getTargetDatafileKey($baseDatafileKey, $target)] = buildSingleDatafile(
+            cliProgress("Building target datafile for environment: " . $environmentLabel . ", target: $target...");
+            $datafilesByKey[getTargetDatafileKey($environment, $target)] = buildSingleDatafile(
                 $featurevisorProjectPath,
                 $environment,
-                $target
+                $target,
+                $inflate,
+                $set
             );
         }
     }
@@ -250,53 +273,202 @@ function stringEndsWith(string $value, string $suffix): bool {
     return substr($value, -strlen($suffix)) === $suffix;
 }
 
+// array_is_list() needs PHP 8.1, and the CLI supports PHP 8.0.
+function arrayIsList(array $value): bool {
+    return $value === [] || array_keys($value) === range(0, count($value) - 1);
+}
+
 /**
  * Test
  */
-function getTests(string $featurevisorProjectPath, array $cliOptions): array {
-    $testsSuffix = "";
-    if ($cliOptions['keyPattern']) {
-        $testsSuffix = " --keyPattern=" . $cliOptions['keyPattern'];
+function getTests(string $featurevisorProjectPath, array $cliOptions, ?string $set = null, bool $includeCase = true): array {
+    $arguments = ['list', '--tests', '--execution-protocol', '--json'];
+    if ($cliOptions['keyPattern'] !== null) {
+        $arguments[] = '--keyPattern='.$cliOptions['keyPattern'];
     }
-    if ($cliOptions['assertionPattern']) {
-        $testsSuffix .= " --assertionPattern=" . $cliOptions['assertionPattern'];
+    if ($cliOptions['assertionPattern'] !== null) {
+        $arguments[] = '--assertionPattern='.$cliOptions['assertionPattern'];
     }
+    if ($cliOptions['entityType']) {
+        $arguments[] = '--entityType='.$cliOptions['entityType'];
+    }
+    if ($includeCase && $cliOptions['case'] !== null) $arguments[] = '--case='.$cliOptions['case'];
 
-    $testsOutput = executeCommand("(cd " . escapeshellarg($featurevisorProjectPath) . " && npx featurevisor list --tests --applyMatrix --json" . $testsSuffix . ")");
-    return json_decode($testsOutput, true);
+    $testsOutput = executeCommand(nodeCommand($featurevisorProjectPath, array_merge($arguments, setArguments($set))), $featurevisorProjectPath);
+    return decodeTestExecutionEnvelope($testsOutput);
 }
 
-function testFeature(array $assertion, string $featureKey, $f, string $level): array {
+function decodeTestExecutionEnvelope(string $output): array {
+    $payload = json_decode($output, false, 512, JSON_THROW_ON_ERROR);
+    if (!($payload instanceof stdClass)) {
+        throw new RuntimeException('Invalid test execution protocol: expected an envelope object');
+    }
+    if (($payload->kind ?? null) !== 'featurevisor.test-execution') {
+        throw new RuntimeException('Invalid test execution protocol: kind must be "featurevisor.test-execution"');
+    }
+    $version = $payload->schemaVersion ?? null;
+    if ((!is_int($version) && !is_float($version)) || $version != 1) {
+        throw new RuntimeException('Unsupported test execution protocol schemaVersion; expected numeric 1');
+    }
+    if (!isset($payload->tests) || !is_array($payload->tests)) {
+        throw new RuntimeException('Invalid test execution protocol: tests must be an array of objects');
+    }
+    foreach ($payload->tests as $test) {
+        if (!($test instanceof stdClass)) {
+            throw new RuntimeException('Invalid test execution protocol: tests must be an array of objects');
+        }
+    }
+    $tests = decodeTestExecutionValue($payload->tests);
+    foreach ($payload->tests as $index => $test) {
+        if (property_exists($test, 'feature') && isset($test->assertions) && is_array($test->assertions)) {
+            $tests[$index]['assertions'] = array_map('decodeFeatureAssertion', $test->assertions);
+        }
+    }
+    return $tests;
+}
+
+/** @param mixed $assertion @return mixed */
+function decodeFeatureAssertion($assertion) {
+    $decoded = decodeTestExecutionValue($assertion);
+    if (!$assertion instanceof stdClass) return $decoded;
+    if (isset($assertion->children) && is_array($assertion->children)) {
+        $decoded['children'] = array_map('decodeFeatureAssertion', $assertion->children);
+    }
+    return $decoded;
+}
+
+/** @param mixed $value @return mixed */
+function decodeTestExecutionValue($value) {
+    if ($value instanceof stdClass) {
+        $result = [];
+        foreach (get_object_vars($value) as $key => $item) {
+            if ($key === 'value') {
+                $result[$key] = Helpers::copyValue($item);
+            } elseif ($key === 'context' || $key === 'stickyVariables') {
+                $result[$key] = runtimeMapToArray($item);
+            } elseif ($key === 'stickyFeatures') {
+                $result[$key] = decodeStickyFeatureStates($item);
+            } else {
+                $result[$key] = decodeTestExecutionValue($item);
+            }
+        }
+        return $result;
+    }
+    if (is_array($value)) return array_map('decodeTestExecutionValue', $value);
+    return $value;
+}
+
+/** @param mixed $value @return mixed */
+function decodeStickyFeatureStates($value) {
+    if (!$value instanceof stdClass) return decodeTestExecutionValue($value);
+    $states = [];
+    foreach (get_object_vars($value) as $feature => $state) {
+        $states[$feature] = decodeTestExecutionValue($state);
+        if ($state instanceof stdClass && property_exists($state, 'variables')) {
+            $states[$feature]['variables'] = runtimeMapToArray($state->variables);
+        }
+    }
+    return $states;
+}
+
+/** @param mixed $value @return mixed */
+function runtimeMapToArray($value) {
+    return $value instanceof stdClass ? get_object_vars($value) : $value;
+}
+
+function testsContainCase(array $tests, string $caseId): bool {
+    foreach ($tests as $test) {
+        foreach (($test['assertions'] ?? []) as $assertion) {
+            if (($assertion['_case']['id'] ?? null) === $caseId) return true;
+        }
+    }
+    return false;
+}
+
+/** @param list<?string> $sets @return list<array{set:?string,tests:array}> */
+function selectTestExecutions(string $projectPath, array $cliOptions, array $sets): array {
+    if (!$cliOptions['case'] || count($sets) === 1) {
+        return array_map(static fn(?string $set): array => [
+            'set' => $set,
+            'tests' => getTests($projectPath, $cliOptions, $set),
+        ], $sets);
+    }
+
+    foreach ($sets as $set) {
+        $tests = getTests($projectPath, $cliOptions, $set, false);
+        if (testsContainCase($tests, $cliOptions['case'])) {
+            return [['set' => $set, 'tests' => getTests($projectPath, $cliOptions, $set)]];
+        }
+    }
+
+    // Ask Node for the typed test_case_not_found failure after every set has been searched.
+    getTests($projectPath, $cliOptions, $sets[0]);
+    return [];
+}
+
+/** @param mixed $expected @param mixed $actual @return array<string,mixed> */
+function testFailure(string $type, array $path, $expected, $actual, array $details = [], ?string $message = null): array {
+    return [
+        'type' => $type,
+        'message' => $message ?? "$type expectation did not match",
+        'path' => $path,
+        'expected' => $expected,
+        'actual' => $actual,
+        'details' => count($details) === 0 ? (object) [] : $details,
+    ];
+}
+
+/** @param mixed $value */
+function displayTestValue($value): string {
+    return json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+}
+
+function testFeature(array $assertion, string $featureKey, $f, string $level, array $pathBase = ['assertions', 0], ?int $childIndex = null): array {
     $context = isset($assertion["context"]) ? $assertion["context"] : [];
-    $sticky = isset($assertion["sticky"]) ? $assertion["sticky"] : [];
+    $sticky = $assertion["stickyFeatures"] ?? [];
 
     // Update the SDK instance context and sticky values for this assertion
     $f->setContext($context, true);
     $f->setStickyFeatures($sticky, true);
+    $f->setStickyVariables($assertion['stickyVariables'] ?? [], true);
 
-    $hasError = false;
-    $errors = "";
+    $errors = [];
     $startTime = microtime(true);
+    $childDetails = $childIndex === null ? [] : ['childIndex' => $childIndex];
 
     // Test expectedToBeEnabled
-    if (isset($assertion["expectedToBeEnabled"])) {
+    if (array_key_exists("expectedToBeEnabled", $assertion)) {
         $isEnabled = $f->isEnabled($featureKey, $context);
         if ($isEnabled !== $assertion["expectedToBeEnabled"]) {
-            $hasError = true;
-            $errors .= "      ✘ expectedToBeEnabled: expected " . json_encode($assertion["expectedToBeEnabled"]) . " but received " . json_encode($isEnabled) . PHP_EOL;
+            $expected = $assertion['expectedToBeEnabled'];
+            $errors[] = testFailure(
+                'flag',
+                array_merge($pathBase, ['expectedToBeEnabled']),
+                $expected,
+                $isEnabled,
+                $childDetails,
+                'expectedToBeEnabled: expected '.displayTestValue($expected).' but received '.displayTestValue($isEnabled)
+            );
         }
     }
 
     // Test expectedVariation
-    if (isset($assertion["expectedVariation"])) {
+    if (array_key_exists("expectedVariation", $assertion)) {
         $variationOptions = [];
         if (array_key_exists("defaultVariationValue", $assertion)) {
             $variationOptions["defaultVariationValue"] = $assertion["defaultVariationValue"];
         }
         $variation = $f->getVariation($featureKey, $context, $variationOptions);
         if ($variation !== $assertion["expectedVariation"]) {
-            $hasError = true;
-            $errors .= "      ✘ expectedVariation: expected " . json_encode($assertion["expectedVariation"]) . " but received " . json_encode($variation) . PHP_EOL;
+            $expected = $assertion['expectedVariation'];
+            $errors[] = testFailure(
+                'variation',
+                array_merge($pathBase, ['expectedVariation']),
+                $expected,
+                $variation,
+                $childDetails,
+                'expectedVariation: expected '.displayTestValue($expected).' but received '.displayTestValue($variation)
+            );
         }
     }
 
@@ -314,9 +486,16 @@ function testFeature(array $assertion, string $featureKey, $f, string $level): a
                 $variableOptions["defaultVariableValue"] = $assertion["defaultVariableValues"][$variableKey];
             }
             $actualValue = $f->getVariable($featureKey, $variableKey, $context, $variableOptions);
+            $actualValue = normalizeCliValue($actualValue);
             if ($actualValue !== $expectedValue) {
-                $hasError = true;
-                $errors .= "      ✘ expectedVariables.$variableKey: expected " . json_encode($expectedValue) . " but received " . json_encode($actualValue) . PHP_EOL;
+                $errors[] = testFailure(
+                    'variable',
+                    array_merge($pathBase, ['expectedVariables', $variableKey]),
+                    $expectedValue,
+                    $actualValue,
+                    array_merge($childDetails, ['variableKey' => $variableKey]),
+                    "expectedVariables.$variableKey: expected ".displayTestValue($expectedValue).' but received '.displayTestValue($actualValue)
+                );
             }
         }
     }
@@ -328,9 +507,16 @@ function testFeature(array $assertion, string $featureKey, $f, string $level): a
         if (isset($expectedEvaluations["flag"])) {
             $actualEvaluation = $f->evaluateFlag($featureKey, $context);
             foreach ($expectedEvaluations["flag"] as $key => $expectedValue) {
-                if ($actualEvaluation[$key] !== $expectedValue) {
-                    $hasError = true;
-                    $errors .= "      ✘ expectedEvaluations.flag.$key: expected " . json_encode($expectedValue) . " but received " . json_encode($actualEvaluation[$key] ?? null) . PHP_EOL;
+                $actualValue = normalizeCliValue($actualEvaluation[$key] ?? null);
+                if ($actualValue !== $expectedValue) {
+                    $errors[] = testFailure(
+                        'evaluation',
+                        array_merge($pathBase, ['expectedEvaluations', 'flag', $key]),
+                        $expectedValue,
+                        $actualValue,
+                        array_merge($childDetails, ['evaluationType' => 'flag', 'evaluationKey' => $key]),
+                        "expectedEvaluations.flag.$key: expected ".displayTestValue($expectedValue).' but received '.displayTestValue($actualValue)
+                    );
                 }
             }
         }
@@ -342,9 +528,16 @@ function testFeature(array $assertion, string $featureKey, $f, string $level): a
             }
             $actualEvaluation = $f->evaluateVariation($featureKey, $context, $variationOptions);
             foreach ($expectedEvaluations["variation"] as $key => $expectedValue) {
-                if ($actualEvaluation[$key] !== $expectedValue) {
-                    $hasError = true;
-                    $errors .= "      ✘ expectedEvaluations.variation.$key: expected " . json_encode($expectedValue) . " but received " . json_encode($actualEvaluation[$key] ?? null) . PHP_EOL;
+                $actualValue = normalizeCliValue($actualEvaluation[$key] ?? null);
+                if ($actualValue !== $expectedValue) {
+                    $errors[] = testFailure(
+                        'evaluation',
+                        array_merge($pathBase, ['expectedEvaluations', 'variation', $key]),
+                        $expectedValue,
+                        $actualValue,
+                        array_merge($childDetails, ['evaluationType' => 'variation', 'evaluationKey' => $key]),
+                        "expectedEvaluations.variation.$key: expected ".displayTestValue($expectedValue).' but received '.displayTestValue($actualValue)
+                    );
                 }
             }
         }
@@ -357,9 +550,16 @@ function testFeature(array $assertion, string $featureKey, $f, string $level): a
                 }
                 $actualEvaluation = $f->evaluateVariable($featureKey, $variableKey, $context, $variableOptions);
                 foreach ($expectedEvaluation as $key => $expectedValue) {
-                    if ($actualEvaluation[$key] !== $expectedValue) {
-                        $hasError = true;
-                        $errors .= "      ✘ expectedEvaluations.variables.$variableKey.$key: expected " . json_encode($expectedValue) . " but received " . json_encode($actualEvaluation[$key] ?? null) . PHP_EOL;
+                    $actualValue = normalizeCliValue($actualEvaluation[$key] ?? null);
+                    if ($actualValue !== $expectedValue) {
+                        $errors[] = testFailure(
+                            'evaluation',
+                            array_merge($pathBase, ['expectedEvaluations', 'variables', $variableKey, $key]),
+                            $expectedValue,
+                            $actualValue,
+                            array_merge($childDetails, ['variableKey' => $variableKey, 'evaluationType' => 'variable', 'evaluationKey' => $key]),
+                            "expectedEvaluations.variables.$variableKey.$key: expected ".displayTestValue($expectedValue).' but received '.displayTestValue($actualValue)
+                        );
                     }
                 }
             }
@@ -370,79 +570,182 @@ function testFeature(array $assertion, string $featureKey, $f, string $level): a
 
     // children
     if (isset($assertion["children"])) {
-        foreach ($assertion["children"] as $child) {
+        foreach ($assertion["children"] as $index => $child) {
             $childF = $f->spawn($child["context"] ?? []);
             try {
-                $childResult = testFeature($child, $featureKey, $childF, $level);
+                $childResult = testFeature($child, $featureKey, $childF, $level, array_merge($pathBase, ['children', $index]), $index);
             } finally {
                 $childF->close();
             }
             $duration += $childResult['duration'];
-            $hasError = $hasError || $childResult['hasError'];
+            $errors = array_merge($errors, $childResult['errors']);
+        }
+    }
 
-            if ($childResult['hasError']) {
-                $errors .= $childResult['errors'];
+    return [
+        'hasError' => count($errors) > 0,
+        'errors' => $errors,
+        'duration' => $duration
+    ];
+}
+
+function testSegment(array $assertion, array $segment, array $pathBase = ['assertions', 0]): array {
+    $segments = ['subject' => $segment];
+    $datafile = Segments::prepare(['schemaVersion' => '4', 'revision' => 'segment-test', 'features' => [], 'segments' => []], $segments);
+    $diagnostics = [];
+    $f = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'context' => $assertion['context'] ?? [], 'logLevel' => 'fatal']);
+    try { return testSegmentWithSdk($assertion, 'subject', $f, $datafile, $diagnostics, $pathBase, $segments); }
+    finally { $f->close(); }
+}
+
+function testSegmentWithSdk(array $assertion, string $segment, $f, array $datafile, array &$diagnostics, array $pathBase, array $segments): array {
+    $start = microtime(true);
+    $errors = [];
+    foreach (array_merge([$assertion], $assertion['children'] ?? []) as $index => $current) {
+        $evaluator = $index === 0 ? $f : $f->spawn($current['context'] ?? [], [
+            'stickyFeatures' => $current['stickyFeatures'] ?? [],
+            'stickyVariables' => $current['stickyVariables'] ?? [],
+        ]);
+        $base = $index === 0 ? $pathBase : array_merge($pathBase, ['children', $index - 1]);
+        try {
+            $evaluation = $evaluator->evaluateFlag($datafile['_segmentTestKeys'][$segment]);
+            if (($evaluation['reason'] ?? null) === 'error') throw new RuntimeException('segment evaluation failed');
+            $actual = ($evaluation['enabled'] ?? false) === true;
+            if (array_key_exists('expectedToMatch', $current) && $actual !== $current['expectedToMatch']) {
+                $errors[] = testFailure('segment', array_merge($base, ['expectedToMatch']), $current['expectedToMatch'], $actual);
             }
+            if (array_key_exists('checks', $current)) {
+                $checks = TestChecks::evaluateResult($evaluator, $datafile, $current['checks'], null, $diagnostics,
+                    'checks', array_merge($base, ['checks']), $segments, $evaluator->getContext());
+                $errors = array_merge($errors, $checks['errors']);
+            }
+        } catch (Throwable $error) {
+            $errors[] = testFailure('segment', $base, 'successful evaluation', $error->getMessage(), [], $error->getMessage());
+        } finally {
+            if ($index !== 0) $evaluator->close();
         }
     }
-
-    return [
-        'hasError' => $hasError,
-        'errors' => $errors,
-        'duration' => $duration
-    ];
+    return ['hasError' => $errors !== [], 'errors' => $errors, 'duration' => (microtime(true) - $start) * 1000];
 }
 
-function testSegment(array $assertion, array $segment): array {
-    $context = isset($assertion["context"]) ? $assertion["context"] : [];
-    $conditions = $segment["conditions"];
-
-    $hasError = false;
-    $errors = "";
-    $startTime = microtime(true);
-
-    if (isset($assertion["expectedToMatch"])) {
-        $actual = Conditions::allConditionsAreMatched(
-            $conditions,
-            $context,
-            static fn(string $pattern, string $flags): string => '~'.str_replace('~', '\\~', $pattern).'~'.str_replace(['g', 'y'], '', $flags)
-        );
-        if ($actual !== $assertion["expectedToMatch"]) {
-            $hasError = true;
-            $errors .= "      ✘ expectedToMatch: expected " . json_encode($assertion["expectedToMatch"]) . " but received " . json_encode($actual) . PHP_EOL;
+function testValuesEqual($left, $right): bool {
+    if ($left instanceof stdClass) $left = get_object_vars($left);
+    if ($right instanceof stdClass) $right = get_object_vars($right);
+    if (is_array($left) && is_array($right)) {
+        if (count($left) !== count($right)) return false;
+        $leftList = $left === [] || array_keys($left) === range(0, count($left) - 1);
+        $rightList = $right === [] || array_keys($right) === range(0, count($right) - 1);
+        if ($leftList !== $rightList) return false;
+        foreach ($left as $key => $value) {
+            if (!array_key_exists($key, $right) || !testValuesEqual($value, $right[$key])) return false;
         }
+        return true;
     }
-
-    $duration = (microtime(true) - $startTime) * 1000;
-    return [
-        'hasError' => $hasError,
-        'errors' => $errors,
-        'duration' => $duration
-    ];
+    if ((is_int($left) || is_float($left)) && (is_int($right) || is_float($right))) return (float) $left === (float) $right;
+    return $left === $right;
 }
 
-function testVariable(array $assertion, string $variableKey, Featurevisor $f): array {
+function testVariableExpectation(array $assertion, ?string $variableKey, $f, $datafile, array &$diagnostics, array $pathBase, string $checkPrefix, string $checkLabel, ?int $childIndex = null, array $segments = [], array $context = []): array {
     $options = [];
     if (array_key_exists('defaultVariableValue', $assertion)) $options['defaultVariableValue'] = $assertion['defaultVariableValue'];
-    $hasError = false;
-    $errors = '';
-    $started = microtime(true);
-    $evaluation = $f->evaluateVariable($variableKey, [], $options);
-    if (array_key_exists('expectedValue', $assertion)) {
-        $actual = $evaluation['variableValue'] ?? null;
-        if ($actual !== $assertion['expectedValue']) {
-            $hasError = true;
-            $errors .= '      ✘ expectedValue: expected '.json_encode($assertion['expectedValue']).' but received '.json_encode($actual).PHP_EOL;
+    $errors = [];
+    $details = $childIndex === null ? [] : ['childIndex' => $childIndex];
+    $needsEvaluation = $variableKey !== null && (array_key_exists('expectedValue', $assertion) || isset($assertion['expectedEvaluation']));
+    $evaluation = $needsEvaluation ? $f->evaluateVariable($variableKey, [], $options) : null;
+    if ($variableKey !== null && array_key_exists('expectedValue', $assertion)) {
+        $present = is_array($evaluation) && array_key_exists('variableValue', $evaluation);
+        $actual = $present ? normalizeCliValue($evaluation['variableValue']) : ['$type' => 'missing'];
+        $expected = $assertion['expectedValue'];
+        if (!$present || !testValuesEqual($actual, $expected)) {
+            $errorDetails = array_merge($details, ['variableKey' => $variableKey]);
+            if (!$present) $errorDetails['actualMissing'] = true;
+            $errors[] = testFailure(
+                'variable',
+                array_merge($pathBase, ['expectedValue']),
+                $expected,
+                $actual,
+                $errorDetails,
+                'expectedValue: expected '.displayTestValue($expected).' but received '.displayTestValue($actual)
+            );
         }
     }
-    if (isset($assertion['expectedEvaluation'])) {
+    if ($variableKey !== null && isset($assertion['expectedEvaluation'])) {
         foreach ($assertion['expectedEvaluation'] as $key => $expected) {
-            $actual = $evaluation[$key] ?? null;
-            if ($actual !== $expected) {
-                $hasError = true;
-                $errors .= "      ✘ expectedEvaluation.$key: expected ".json_encode($expected).' but received '.json_encode($actual).PHP_EOL;
+            $present = is_array($evaluation) && array_key_exists($key, $evaluation);
+            $actual = $present ? normalizeCliValue($evaluation[$key]) : ['$type' => 'missing'];
+            if (!$present || !testValuesEqual($actual, $expected)) {
+                $errorDetails = array_merge($details, ['evaluationType' => 'variable', 'evaluationKey' => $key]);
+                if (!$present) $errorDetails['actualMissing'] = true;
+                $errors[] = testFailure(
+                    'evaluation',
+                    array_merge($pathBase, ['expectedEvaluation', $key]),
+                    $expected,
+                    $actual,
+                    $errorDetails,
+                    "expectedEvaluation.$key: expected ".displayTestValue($expected).' but received '.displayTestValue($actual)
+                );
             }
         }
+    }
+    if (array_key_exists('checks', $assertion)) {
+        $checkResult = TestChecks::evaluateResult(
+            $f,
+            $datafile,
+            $assertion['checks'],
+            $variableKey,
+            $diagnostics,
+            $checkPrefix,
+            array_merge($pathBase, [$checkLabel]),
+            $segments,
+            $context
+        );
+        $errors = array_merge($errors, $checkResult['errors']);
+    }
+    return $errors;
+}
+
+function testVariable(array $assertion, string $variableKey, Featurevisor $f, $datafile, array &$diagnostics, array $pathBase = ['assertions', 0], array $segments = []): array {
+    $started = microtime(true);
+    $rootContext = is_array($assertion['context'] ?? null) ? $assertion['context'] : [];
+    $errors = testVariableExpectation($assertion, $variableKey, $f, $datafile, $diagnostics, $pathBase, 'checks', 'checks', null, $segments, $rootContext);
+    foreach (($assertion['children'] ?? []) as $childIndex => $childAssertion) {
+        $child = $f->spawn($childAssertion['context'] ?? [], [
+            'stickyFeatures' => $childAssertion['stickyFeatures'] ?? [],
+            'stickyVariables' => $childAssertion['stickyVariables'] ?? [],
+        ]);
+        try {
+            $prefix = "children[$childIndex].";
+            $errors = array_merge($errors, testVariableExpectation(
+                $childAssertion,
+                $variableKey,
+                $child,
+                $datafile,
+                $diagnostics,
+                array_merge($pathBase, ['children', $childIndex]),
+                $prefix.'checks',
+                'checks',
+                $childIndex,
+                $segments,
+                array_merge($rootContext, is_array($childAssertion['context'] ?? null) ? $childAssertion['context'] : [])
+            ));
+        } finally {
+            $child->close();
+        }
+    }
+    return ['hasError' => count($errors) > 0, 'errors' => $errors, 'duration' => microtime(true) - $started];
+}
+
+function testScenario(array $assertion, Featurevisor $f, $datafile, array &$diagnostics, array $segments = []): array {
+    $started = microtime(true);
+    $errors = [];
+    $rootContext = is_array($assertion['context'] ?? null) ? $assertion['context'] : [];
+    if (!empty($assertion['__missingAssertions'])) {
+        $errors[] = testFailure('check', [], 'at least one assertion', [], [], 'scenario spec requires assertions');
+    } elseif (array_key_exists('checks', $assertion)) {
+        $checkResult = TestChecks::evaluateResult($f, $datafile, $assertion['checks'], null, $diagnostics, 'checks', ['checks'], $segments, $rootContext);
+        $errors = array_merge($errors, $checkResult['errors']);
+    } elseif (count($assertion['children'] ?? []) === 0) {
+        $errors[] = testFailure('check', ['checks'], 'checks or children', ['$type' => 'missing'], ['actualMissing' => true], 'scenario assertion requires checks or children');
     }
     foreach (($assertion['children'] ?? []) as $childIndex => $childAssertion) {
         $child = $f->spawn($childAssertion['context'] ?? [], [
@@ -450,169 +753,470 @@ function testVariable(array $assertion, string $variableKey, Featurevisor $f): a
             'stickyVariables' => $childAssertion['stickyVariables'] ?? [],
         ]);
         try {
-            $childOptions = [];
-            if (array_key_exists('defaultVariableValue', $childAssertion)) {
-                $childOptions['defaultVariableValue'] = $childAssertion['defaultVariableValue'];
-            }
-            $childEvaluation = $child->evaluateVariable($variableKey, [], $childOptions);
-            $prefix = "children[$childIndex].";
-            if (array_key_exists('expectedValue', $childAssertion)) {
-                $actual = $childEvaluation['variableValue'] ?? null;
-                if ($actual !== $childAssertion['expectedValue']) {
-                    $hasError = true;
-                    $errors .= "      ✘ {$prefix}expectedValue: expected ".json_encode($childAssertion['expectedValue']).' but received '.json_encode($actual).PHP_EOL;
-                }
-            }
-            foreach (($childAssertion['expectedEvaluation'] ?? []) as $key => $expected) {
-                $actual = $childEvaluation[$key] ?? null;
-                if ($actual !== $expected) {
-                    $hasError = true;
-                    $errors .= "      ✘ {$prefix}expectedEvaluation.$key: expected ".json_encode($expected).' but received '.json_encode($actual).PHP_EOL;
-                }
-            }
+            $checkResult = TestChecks::evaluateResult(
+                $child,
+                $datafile,
+                $childAssertion['checks'] ?? null,
+                null,
+                $diagnostics,
+                "children[$childIndex].checks",
+                ['children', $childIndex, 'checks'],
+                $segments,
+                array_merge($rootContext, is_array($childAssertion['context'] ?? null) ? $childAssertion['context'] : [])
+            );
+            $errors = array_merge($errors, $checkResult['errors']);
         } finally {
             $child->close();
         }
     }
-    return ['hasError' => $hasError, 'errors' => $errors, 'duration' => microtime(true) - $started];
+    return ['hasError' => count($errors) > 0, 'errors' => $errors, 'duration' => microtime(true) - $started];
 }
 
-function test(array $cliOptions) {
-    $featurevisorProjectPath = $cliOptions['rootDirectoryPath'];
+function emptyTestReport(): array {
+    return [
+        'schemaVersion' => 1,
+        'runner' => 'php',
+        'passed' => true,
+        'summary' => [
+            'specs' => ['passed' => 0, 'failed' => 0],
+            'assertions' => ['passed' => 0, 'failed' => 0],
+            'entitySpecs' => ['passed' => 0, 'failed' => 0],
+            'entityAssertions' => ['passed' => 0, 'failed' => 0],
+            'scenarioSpecs' => ['passed' => 0, 'failed' => 0],
+            'scenarioCases' => ['passed' => 0, 'failed' => 0],
+        ],
+        'results' => [],
+        'errors' => [],
+    ];
+}
 
-    $config = getConfig($featurevisorProjectPath);
-    $segmentsByKey = getSegments($featurevisorProjectPath);
-    $availableTargets = getTargets($featurevisorProjectPath);
-    $targets = count($cliOptions['targets']) > 0 ? $cliOptions['targets'] : $availableTargets;
-    $datafilesByKey = buildDatafiles($featurevisorProjectPath, $config, $targets);
+function selectedTestSets(string $projectPath, array $config, ?string $selected): array {
+    if ($selected !== null) return [$selected];
+    if (empty($config['sets'])) return [null];
+    $directory = $config['setsDirectoryPath'] ?? 'sets';
+    $absolute = strpos($directory, DIRECTORY_SEPARATOR) === 0 || preg_match('/^[A-Za-z]:[\\\\\/]/', $directory) === 1;
+    $path = $absolute ? $directory : $projectPath.DIRECTORY_SEPARATOR.$directory;
+    $entries = array_values(array_filter(scandir($path) ?: [], static function (string $entry) use ($path): bool {
+        return $entry !== '.' && $entry !== '..' && is_dir($path.DIRECTORY_SEPARATOR.$entry);
+    }));
+    sort($entries, SORT_STRING);
+    if (count($entries) === 0) throw new RuntimeException("No sets found in $directory.");
+    return $entries;
+}
 
-    echo PHP_EOL;
-
-    $level = getDiagnosticLevel($cliOptions);
-    $tests = getTests($featurevisorProjectPath, $cliOptions);
-
-    if (count($tests) === 0) {
-        echo "No tests found" . PHP_EOL;
-        return;
+function recordCoverageSelection(array $evaluation, array $assertion, ?string $set, array &$selections): void {
+    $ruleKey = is_string($evaluation['ruleKey'] ?? null) ? $evaluation['ruleKey'] : null;
+    $paths = $evaluation['variableOverridePaths'] ?? [];
+    if (count($paths) === 0 && array_key_exists('variableOverridePath', $evaluation)) $paths = [$evaluation['variableOverridePath']];
+    if (count($paths) === 0 && is_string($evaluation['variableOverrideKey'] ?? null)) $paths = [[$evaluation['variableOverrideKey']]];
+    if (count($paths) === 0 && array_key_exists('variableOverrideIndex', $evaluation)) $paths = [null];
+    if (count($paths) === 0 && $ruleKey !== null) $paths = [null];
+    foreach ($paths as $path) {
+        if ($ruleKey === null && $path === null && !array_key_exists('variableOverrideIndex', $evaluation)) continue;
+        $item = [
+            'set' => $set,
+            'environment' => is_string($assertion['environment'] ?? null) ? $assertion['environment'] : null,
+            'target' => is_string($assertion['target'] ?? null) ? $assertion['target'] : null,
+        ];
+        foreach (['featureKey', 'variableKey', 'ruleKey'] as $key) {
+            if (is_string($evaluation[$key] ?? null)) $item[$key] = $evaluation[$key];
+        }
+        if ($path !== null) $item['overridePath'] = $path;
+        if ($path === null && array_key_exists('variableOverrideIndex', $evaluation)) $item['overrideIndex'] = $evaluation['variableOverrideIndex'];
+        if (isset($evaluation['variation']['value'])) $item['variation'] = $evaluation['variation']['value'];
+        $selections[] = $item;
     }
+}
 
-    $passedTestsCount = 0;
-    $failedTestsCount = 0;
-    $passedAssertionsCount = 0;
-    $failedAssertionsCount = 0;
+function coverageSelectionKey(array $selection): string {
+    return json_encode([
+        $selection['set'],
+        $selection['environment'],
+        $selection['target'],
+        $selection['featureKey'] ?? null,
+        $selection['variableKey'] ?? null,
+        $selection['ruleKey'] ?? null,
+        $selection['variation'] ?? null,
+        $selection['overridePath'] ?? null,
+        $selection['overrideIndex'] ?? null,
+    ], JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+}
 
+function executeTestAssertion(array $test, array $assertion, array $datafiles, array $segments, array $cliOptions, ?string $set, array &$coverageSelections): array {
+    $discriminators = array_values(array_filter(['feature', 'variable', 'segment', 'scenario'], static fn(string $key): bool => array_key_exists($key, $test)));
+    $type = count($discriminators) === 1 ? $discriminators[0] : 'test';
+    $assertionIndex = (int) ($assertion['_case']['assertionIndex'] ?? 0);
+    $pathBase = $type === 'scenario' ? [] : ['assertions', $assertionIndex];
+    if (!empty($assertion['__invalidDiscriminator'])) {
+        $actual = [];
+        foreach (['feature', 'variable', 'segment', 'scenario'] as $key) $actual[$key] = array_key_exists($key, $test);
+        return [
+            'hasError' => true,
+            'errors' => [testFailure('check', [], 'exactly one discriminator', $actual, [], 'test spec requires exactly one of feature, variable, segment or scenario')],
+            'duration' => 0,
+        ];
+    }
+    $datafile = getDatafileForAssertion($assertion, $datafiles);
+    if (!$datafile && $type === 'segment' && !isset($assertion['environment']) && !isset($assertion['target'])) {
+        $datafile = ['schemaVersion' => '4', 'revision' => 'segment-test', 'segments' => [], 'features' => [], 'variables' => []];
+    }
+    if (!$datafile) {
+        $errorType = $type === 'feature' ? 'flag' : ($type === 'variable' ? 'variable' : 'check');
+        return [
+            'hasError' => true,
+            'errors' => [testFailure($errorType, $pathBase, 'datafile', ['$type' => 'missing'], ['actualMissing' => true], 'no datafile found for assertion target/environment combination')],
+            'duration' => 0,
+        ];
+    }
+    $authoredSegments = is_array($test['_segments'] ?? null) ? $test['_segments'] : [];
+    if ($type === 'segment' && !isset($authoredSegments[$test['segment']]) && isset($segments[$test['segment']])) {
+        $authoredSegments[$test['segment']] = $segments[$test['segment']];
+    }
+    $datafile = Segments::prepare($datafile, $authoredSegments);
+    try {
+        if ($type === 'segment') Segments::preflight($test['segment'], $datafile, $authoredSegments);
+        preflightTestAssertion($test, $assertion, $datafile, $authoredSegments);
+    } catch (Throwable $error) {
+        $path = $error instanceof \FeaturevisorCLI\CheckPreflightError ? array_merge($pathBase, $error->path) : $pathBase;
+        $expected = $error instanceof \FeaturevisorCLI\CheckPreflightError ? $error->expected : 'valid references';
+        return [
+            'hasError' => true,
+            'errors' => [testFailure('check', $path, $expected, $error->getMessage(), [], $error->getMessage())],
+            'duration' => 0,
+        ];
+    }
+    if ($cliOptions['showDatafile'] === true) cliProgress(formatDatafile($datafile));
+    $diagnostics = [];
+    $module = [
+        'name' => 'test-module',
+        'bucketValue' => static function ($options) use ($assertion) {
+            return isset($assertion['at']) ? $assertion['at'] * 1000 : $options['bucketValue'];
+        },
+    ];
+    if ($cliOptions['coverage'] === true) {
+        $module['afterEvaluation'] = static function (array $evaluation, array $options) use ($assertion, $set, $datafile, &$coverageSelections): array {
+            if (!in_array($evaluation['featureKey'] ?? null, $datafile['_segmentTestKeys'] ?? [], true)) recordCoverageSelection($evaluation, $assertion, $set, $coverageSelections);
+            return $evaluation;
+        };
+    }
+    $f = Featurevisor::createFeaturevisor([
+        'datafile' => $datafile,
+        'logLevel' => (array_key_exists('checks', $assertion) || count($assertion['children'] ?? []) > 0) ? 'error' : getDiagnosticLevel($cliOptions),
+        'context' => $assertion['context'] ?? [],
+        'stickyFeatures' => $assertion['stickyFeatures'] ?? [],
+        'stickyVariables' => $assertion['stickyVariables'] ?? [],
+        'onDiagnostic' => static function (array $diagnostic) use (&$diagnostics): void { $diagnostics[] = $diagnostic; },
+        'modules' => [$module],
+    ]);
+    try {
+        if ($type === 'segment') return testSegmentWithSdk($assertion, $test['segment'], $f, $datafile, $diagnostics, $pathBase, $authoredSegments);
+        if (isset($test['feature'])) return testFeature($assertion, $test['feature'], $f, getDiagnosticLevel($cliOptions), $pathBase);
+        if (isset($test['variable'])) return testVariable($assertion, $test['variable'], $f, $datafile, $diagnostics, $pathBase, $authoredSegments);
+        return testScenario($assertion, $f, $datafile, $diagnostics, $authoredSegments);
+    } finally {
+        $f->close();
+    }
+}
+
+function preflightTestAssertion(array $test, array $assertion, $datafile, array $segments): void {
+    $datafile = is_string($datafile) ? json_decode($datafile, true, 512, JSON_THROW_ON_ERROR) : $datafile;
+    if (!is_array($datafile)) throw new RuntimeException('selected datafile must be an object');
+    $children = $assertion['children'] ?? [];
+    if (!is_array($children) || !arrayIsList($children)) throw new RuntimeException('children must be an array');
+    foreach ($children as $index => $child) {
+        if (!is_array($child) || arrayIsList($child)) throw new RuntimeException("children[$index] must be an object");
+    }
+    if (isset($test['feature'])) {
+        $feature = $datafile['features'][$test['feature']] ?? null;
+        $variables = $feature['variablesSchema'] ?? [];
+        foreach (array_merge([$assertion], $children) as $current) {
+            $expectedVariables = $current['expectedVariables'] ?? [];
+            if (!is_array($expectedVariables) || arrayIsList($expectedVariables) && count($expectedVariables) > 0) {
+                throw new RuntimeException('expectedVariables must be an object');
+            }
+            foreach (array_keys($expectedVariables) as $variable) {
+                if (!array_key_exists($variable, $variables)) {
+                    throw new RuntimeException('variable "'.$variable.'" is absent from feature "'.$test['feature'].'" in the selected datafile');
+                }
+            }
+        }
+    }
+    $owner = $test['variable'] ?? null;
+    if (array_key_exists('checks', $assertion)) TestChecks::preflight($datafile, $assertion['checks'], $owner, $segments);
+    foreach ($children as $index => $child) {
+        if (array_key_exists('checks', $child) || isset($test['scenario'])) {
+            TestChecks::preflight($datafile, $child['checks'] ?? null, $owner, $segments, ['children', $index, 'checks']);
+        }
+    }
+}
+
+function testCaseReport(array $assertion, array $testResult, ?string $set, array $selectedTargets): array {
+    global $cliOptions;
+    $metadata = $assertion['_case'] ?? [];
+    $args = ['test'];
+    if (array_key_exists('id', $metadata)) $args[] = '--case='.$metadata['id'];
+    if ($cliOptions['projectDirectoryPath'] !== null) $args[] = '--projectDirectoryPath='.$cliOptions['projectDirectoryPath'];
+    if ($set !== null) $args[] = '--set='.$set;
+    foreach ($selectedTargets as $target) $args[] = '--target='.$target;
+    return [
+        'id' => $metadata['id'] ?? null,
+        'description' => $assertion['description'] ?? null,
+        'environment' => $assertion['environment'] ?? null,
+        'target' => $assertion['target'] ?? null,
+        'context' => count($assertion['context'] ?? []) === 0 ? (object) [] : $assertion['context'],
+        'matrixValues' => count($metadata['matrixValues'] ?? []) === 0 ? (object) [] : $metadata['matrixValues'],
+        'passed' => !$testResult['hasError'],
+        'errors' => $testResult['errors'],
+        'rerun' => [
+            'command' => escapeshellarg(PHP_BINARY).' '.escapeshellarg(__FILE__),
+            'args' => $args,
+        ],
+    ];
+}
+
+function runTestSet(string $projectPath, array $config, array $cliOptions, ?string $set, array $tests, array &$coverageSelections): array {
+    $segments = getSegments($projectPath, $set);
+    $availableTargets = getTargets($projectPath, $set);
+    foreach ($cliOptions['targets'] as $target) {
+        if (!in_array($target, $availableTargets, true)) {
+            throw new RuntimeException('Unknown target "'.$target.'". Available targets: '.(count($availableTargets) ? implode(', ', $availableTargets) : 'none').'.');
+        }
+    }
+    $targetsToBuild = count($cliOptions['targets']) > 0 ? $cliOptions['targets'] : $availableTargets;
+    $datafiles = buildDatafiles($projectPath, $config, $targetsToBuild, $set, $cliOptions['inflate'] ?? null);
+    $results = [];
     foreach ($tests as $test) {
-        $testKey = $test['key'];
-        $assertions = $test["assertions"];
-        if ((isset($test['feature']) || isset($test['variable'])) && count($cliOptions['targets']) > 0) {
-            $assertions = array_values(array_filter($assertions, function ($assertion) use ($cliOptions) {
+        $discriminators = array_values(array_filter(['feature', 'variable', 'segment', 'scenario'], static fn($key) => array_key_exists($key, $test)));
+        $type = $discriminators[0] ?? 'test';
+        $invalid = count($discriminators) !== 1;
+        $assertions = $test['assertions'] ?? [];
+        if ($invalid) $assertions = [['description' => 'malformed test spec', '__invalidDiscriminator' => true]];
+        elseif ($type === 'scenario' && count($assertions) === 0) $assertions = [['description' => 'malformed scenario spec', '__missingAssertions' => true]];
+        if (!$invalid && in_array($type, ['feature', 'variable', 'scenario'], true) && count($cliOptions['targets']) > 0) {
+            $assertions = array_values(array_filter($assertions, static function (array $assertion) use ($cliOptions): bool {
                 return !isset($assertion['target']) || in_array($assertion['target'], $cliOptions['targets'], true);
             }));
-            if (count($assertions) === 0) {
-                continue;
-            }
+            if (count($assertions) === 0) continue;
         }
-        $results = "";
-        $testHasError = false;
-        $testDuration = 0;
-
+        $metadata = $test['_test'] ?? [];
+        $resultSet = array_key_exists('set', $metadata) ? $metadata['set'] : $set;
+        $result = [
+            'type' => $type,
+            'key' => $test[$type] ?? ($test['key'] ?? 'malformed'),
+            'source' => $metadata['source'] ?? ($test['key'] ?? null),
+            'set' => $resultSet,
+            'passed' => true,
+            'cases' => [],
+        ];
         foreach ($assertions as $assertion) {
-            $testResult = [];
-
-            if (isset($test["feature"]) || isset($test['variable'])) {
-                $environment = $assertion["environment"] ?? null;
-                $datafile = getDatafileForAssertion($assertion, $datafilesByKey);
-
-                if (!$datafile) {
-                    $testResult = [
-                        'hasError' => true,
-                        'errors' => "      ✘ missing datafile for environment: " . json_encode($environment) . PHP_EOL,
-                        'duration' => 0
-                    ];
-                } else {
-                    if ($cliOptions['showDatafile'] === true) {
-                        echo PHP_EOL.json_encode($datafile, JSON_PRETTY_PRINT).PHP_EOL.PHP_EOL;
-                    }
-                    $f = Featurevisor::createFeaturevisor([
-                        'datafile' => $datafile,
-                        'logLevel' => $level,
-                        'context' => $assertion['context'] ?? [],
-                        'stickyFeatures' => $assertion['stickyFeatures'] ?? ($assertion['sticky'] ?? []),
-                        'stickyVariables' => $assertion['stickyVariables'] ?? [],
-                        'modules' => [
-                            [
-                                'name' => 'test-module',
-                                'bucketValue' => function ($options) use ($assertion) {
-                                    if (isset($assertion["at"])) {
-                                        return $assertion["at"] * 1000;
-                                    }
-                                    return $options["bucketValue"];
-                                }
-                            ]
-                        ]
-                    ]);
-
-                    try {
-                        $testResult = isset($test['feature'])
-                            ? testFeature($assertion, $test["feature"], $f, $level)
-                            : testVariable($assertion, $test['variable'], $f);
-                    } finally {
-                        $f->close();
-                    }
-                }
-            } else if (isset($test["segment"])) {
-                $testResult = testSegment($assertion, $segmentsByKey[$test["segment"]]);
-            }
-
-            $testDuration += $testResult['duration'];
-
-            if ($testResult['hasError']) {
-                $results .= "  ✘ " . $assertion["description"] . " (" . number_format($testResult['duration'] * 1000, 2) . "ms)" . PHP_EOL;
-                $results .= $testResult['errors'];
-                $testHasError = true;
-                $failedAssertionsCount++;
-            } else {
-                $results .= "  ✔ " . $assertion["description"] . " (" . number_format($testResult['duration'] * 1000, 2) . "ms)" . PHP_EOL;
-                $passedAssertionsCount++;
-            }
+            $testResult = executeTestAssertion($test, $assertion, $datafiles, $segments, $cliOptions, $resultSet, $coverageSelections);
+            $case = testCaseReport($assertion, $testResult, $resultSet, $cliOptions['targets']);
+            $result['cases'][] = $case;
+            if (!$case['passed']) $result['passed'] = false;
         }
+        if (count($result['cases']) === 0) continue;
+        $results[] = $result;
+    }
+    return $results;
+}
 
-        if ($cliOptions['onlyFailures'] === null || ($cliOptions['onlyFailures'] === true && $testHasError)) {
-            echo "\nTesting: $testKey" . " (" . number_format($testDuration * 1000, 2) . "ms)" . PHP_EOL;
-            echo $results;
-        }
+function getUncoveredEntities(string $projectPath, string $selector, ?string $set): array {
+    $command = nodeCommand($projectPath, array_merge(['list', "--$selector", '--without-tests', '--json'], setArguments($set)));
+    $items = json_decode(executeCommand($command, $projectPath), true, 512, JSON_THROW_ON_ERROR);
+    $keys = array_map(static fn($item): string => (string) (is_array($item) ? $item['key'] : $item), $items);
+    sort($keys, SORT_STRING);
+    return $keys;
+}
 
-        if ($testHasError) {
-            $failedTestsCount++;
-        } else {
-            $passedTestsCount++;
+function finalizeTestReport(array &$report): void {
+    $summary = emptyTestReport()['summary'];
+    foreach ($report['results'] as $result) {
+        $specBucket = $result['type'] === 'scenario' ? 'scenarioSpecs' : 'entitySpecs';
+        $caseBucket = $result['type'] === 'scenario' ? 'scenarioCases' : 'entityAssertions';
+        $specState = $result['passed'] ? 'passed' : 'failed';
+        $summary['specs'][$specState]++;
+        $summary[$specBucket][$specState]++;
+        foreach ($result['cases'] as $case) {
+            $caseState = $case['passed'] ? 'passed' : 'failed';
+            $summary['assertions'][$caseState]++;
+            $summary[$caseBucket][$caseState]++;
         }
     }
+    $report['summary'] = $summary;
+    $report['passed'] = count($report['errors']) === 0 && $summary['specs']['failed'] === 0 && $summary['assertions']['failed'] === 0;
+}
 
-    echo PHP_EOL;
-    echo "Test specs: " . $passedTestsCount . " passed, " . $failedTestsCount . " failed" . PHP_EOL;
-    echo "Assertions: " . $passedAssertionsCount . " passed, " . $failedAssertionsCount . " failed" . PHP_EOL;
-    echo PHP_EOL;
-
-    if ($failedTestsCount > 0) {
-        exit(1);
+function printTestReport(array $report, array $cliOptions): void {
+    if ($cliOptions['json'] === true) {
+        $flags = JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR;
+        if ($cliOptions['pretty'] === true) $flags |= JSON_PRETTY_PRINT;
+        echo json_encode($report, $flags).PHP_EOL;
+        return;
     }
+    if (count($report['results']) === 0 && count($report['errors']) === 0) echo "No tests found".PHP_EOL;
+    foreach ($report['results'] as $result) {
+        if ($cliOptions['onlyFailures'] === true && $result['passed']) continue;
+        echo "\nTesting: {$result['source']}".PHP_EOL;
+        foreach ($result['cases'] as $index => $case) {
+            if ($cliOptions['onlyFailures'] === true && $case['passed']) continue;
+            echo '  '.($case['passed'] ? '✔' : '✘').' '.humanCaseLabel($case, $index).PHP_EOL;
+            foreach ($case['errors'] as $error) echo '      ✘ '.humanCheckMessage($error['message']).PHP_EOL;
+            if (!$case['passed']) {
+                $args = implode(' ', array_map('escapeshellarg', $case['rerun']['args']));
+                echo "      Rerun (POSIX shell): {$case['rerun']['command']} $args".PHP_EOL;
+            }
+        }
+    }
+    foreach ($report['errors'] as $error) echo "Error: {$error['message']}".PHP_EOL;
+    $summary = $report['summary'];
+    echo PHP_EOL;
+    echo "Entity specs: {$summary['entitySpecs']['passed']} passed, {$summary['entitySpecs']['failed']} failed".PHP_EOL;
+    echo "Entity assertions: {$summary['entityAssertions']['passed']} passed, {$summary['entityAssertions']['failed']} failed".PHP_EOL;
+    echo "Scenario specs: {$summary['scenarioSpecs']['passed']} passed, {$summary['scenarioSpecs']['failed']} failed".PHP_EOL;
+    echo "Scenario cases: {$summary['scenarioCases']['passed']} passed, {$summary['scenarioCases']['failed']} failed".PHP_EOL;
+    echo "Total cases: {$summary['assertions']['passed']} passed, {$summary['assertions']['failed']} failed".PHP_EOL;
+    if (isset($report['uncovered'])) echo "\nDefinitions without associated specs (not evaluation coverage):".PHP_EOL;
+    foreach ($report['uncovered'] ?? [] as $item) {
+        if ($item['set']) echo "  Set: {$item['set']}".PHP_EOL;
+        echo '  Features: '.(count($item['features']) ? implode(', ', $item['features']) : 'none').PHP_EOL;
+        echo '  Global variables: '.(count($item['variables']) ? implode(', ', $item['variables']) : 'none').PHP_EOL;
+    }
+    if (isset($report['coverage'])) {
+        echo "\nObserved rule and override selections (not branch coverage):".PHP_EOL;
+        foreach ($report['coverage']['selections'] as $selection) echo '  '.humanCoverageSelection($selection).PHP_EOL;
+        if (count($report['coverage']['selections']) === 0) echo '  No selections observed'.PHP_EOL;
+    }
+    echo PHP_EOL;
+}
+
+function humanCaseLabel(array $case, int $index): string {
+    $label = ($case['description'] ?? null) ?: 'assertion '.($index + 1);
+    $details = ['case '.($index + 1)];
+    $matrix = (array) ($case['matrixValues'] ?? []);
+    if ($matrix !== []) {
+        $entries = [];
+        foreach ($matrix as $key => $value) $entries[] = $key.'='.json_encode($value, JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
+        $details[] = 'matrix '.implode(', ', $entries);
+    }
+    if (!empty($case['target'])) $details[] = 'target '.$case['target'];
+    return $label.' ('.implode('; ', $details).')';
+}
+
+function humanCheckMessage(string $message): string {
+    return preg_replace_callback('/\b(checks|children)\[(\d+)\]/', static function (array $match): string {
+        return ($match[1] === 'children' ? 'Child ' : 'check ').((int) $match[2] + 1);
+    }, $message);
+}
+
+function humanCoverageSelection(array $selection): string {
+    $owner = isset($selection['featureKey'])
+        ? 'feature '.$selection['featureKey'].(isset($selection['variableKey']) ? ' variable '.$selection['variableKey'] : '')
+        : 'global variable '.($selection['variableKey'] ?? '');
+    $scope = [];
+    foreach (['set', 'environment', 'target'] as $field) if (!empty($selection[$field])) $scope[] = $field.' '.$selection[$field];
+    $picks = [];
+    if (isset($selection['ruleKey'])) $picks[] = 'rule '.$selection['ruleKey'];
+    if (array_key_exists('variation', $selection)) $picks[] = 'variation '.json_encode($selection['variation'], JSON_THROW_ON_ERROR);
+    if (isset($selection['overridePath'])) $picks[] = 'override '.implode(' > ', $selection['overridePath']);
+    if (isset($selection['overrideIndex'])) $picks[] = 'override '.($selection['overrideIndex'] + 1);
+    return $owner.($scope ? ' ('.implode(', ', $scope).')' : '').': '.implode(', ', $picks);
+}
+
+function test(array $cliOptions): int {
+    $report = emptyTestReport();
+    $coverageSelections = [];
+    try {
+        $cliOptions['inflate'] = validateInflateOption($cliOptions['inflate'] ?? null);
+        $projectPath = $cliOptions['rootDirectoryPath'];
+        $config = getConfig($projectPath);
+        $requestedSets = selectedTestSets($projectPath, $config, $cliOptions['set']);
+        if ($cliOptions['uncovered'] === true) {
+            foreach ($requestedSets as $set) {
+                $report['uncovered'][] = [
+                    'set' => $set,
+                    'features' => getUncoveredEntities($projectPath, 'features', $set),
+                    'variables' => getUncoveredEntities($projectPath, 'variables', $set),
+                ];
+            }
+        }
+        $executions = selectTestExecutions($projectPath, $cliOptions, $requestedSets);
+        foreach ($executions as $execution) {
+            $report['results'] = array_merge(
+                $report['results'],
+                runTestSet($projectPath, $config, $cliOptions, $execution['set'], $execution['tests'], $coverageSelections)
+            );
+        }
+        if (count($report['results']) === 0) {
+            throw new RuntimeException('No test specs matched the requested filters');
+        }
+    } catch (Throwable $error) {
+        $report['errors'][] = ['message' => $error->getMessage()];
+    }
+    if ($cliOptions['coverage'] === true) {
+        $unique = [];
+        foreach ($coverageSelections as $selection) $unique[coverageSelectionKey($selection)] = $selection;
+        ksort($unique, SORT_STRING);
+        $report['coverage'] = ['mode' => 'observed-selections', 'selections' => array_values($unique)];
+    }
+    if ($cliOptions['uncovered'] === true) {
+        $report['uncovered'] = $report['uncovered'] ?? [];
+        usort($report['uncovered'], static fn(array $left, array $right): int => strcmp($left['set'] ?? '', $right['set'] ?? ''));
+    }
+    finalizeTestReport($report);
+    printTestReport($report, $cliOptions);
+    return $report['passed'] ? 0 : 1;
 }
 
 /**
  * Benchmark
  */
+function runRuntimeCommand(string $command, array $options): void {
+    $options['inflate'] = validateInflateOption($options['inflate'] ?? null);
+    $n = $options['n'] ?? 1000;
+    if (filter_var($n, FILTER_VALIDATE_INT) === false || (int) $n <= 0) {
+        throw new InvalidArgumentException('--n must be a positive integer');
+    }
+    $options['n'] = (int) $n;
+    if ($options['variation'] && $options['variable'] !== null) {
+        throw new InvalidArgumentException('--variation and --variable cannot be combined');
+    }
+    if ($options['feature'] === null && ($command !== 'benchmark' || $options['variable'] === null || $options['variation'])) {
+        throw new InvalidArgumentException($command === 'benchmark' ? '--feature or --variable is required' : '--feature is required');
+    }
+    if ($options['context'] !== null) {
+        $context = json_decode($options['context'], false, 512, JSON_THROW_ON_ERROR);
+        if (!$context instanceof stdClass) throw new InvalidArgumentException('--context must be a JSON object');
+    }
+    $projectPath = $options['rootDirectoryPath'];
+    $config = getConfig($projectPath);
+    $environments = $config['environments'] ?? false;
+    if (is_array($environments)) {
+        if ($options['environment'] === null) throw new InvalidArgumentException('Pass --environment=<environment> when selecting one datafile.');
+        if (!in_array($options['environment'], $environments, true)) {
+            throw new InvalidArgumentException('Unknown environment "'.$options['environment'].'". Available environments: '.implode(', ', $environments).'.');
+        }
+    } elseif ($options['environment'] !== null) {
+        throw new InvalidArgumentException('This project does not configure environments. Omit --environment.');
+    }
+    foreach (selectedTestSets($projectPath, $config, $options['set']) as $set) {
+        $options['set'] = $set;
+        if ($set) echo 'Set "'.$set.'"'.PHP_EOL;
+        if ($options['targets']) {
+            $available = getTargets($projectPath, $set);
+            foreach ($options['targets'] as $target) {
+                if (!in_array($target, $available, true)) throw new InvalidArgumentException('Unknown target "'.$target.'".');
+            }
+        }
+        if ($command === 'benchmark') benchmark($options);
+        else assessDistribution($options);
+    }
+}
+
 function benchmark(array $cliOptions) {
     $featurevisorProjectPath = $cliOptions['rootDirectoryPath'];
 
-    if ($cliOptions['environment'] === null) {
-        echo "Environment is required" . PHP_EOL;
-        return;
-    }
-
     if ($cliOptions['feature'] === null && $cliOptions['variable'] === null) {
-        echo "Feature or variable is required" . PHP_EOL;
-        return;
+        throw new InvalidArgumentException('Feature or variable is required');
     }
 
     if (count($cliOptions['targets']) > 1) {
@@ -624,14 +1228,15 @@ function benchmark(array $cliOptions) {
         return;
     }
 
-    $context = $cliOptions['context'] ? json_decode($cliOptions['context'], true) : [];
+    $context = $cliOptions['context'] ? runtimeMapToArray(json_decode($cliOptions['context'], false, 512, JSON_THROW_ON_ERROR)) : [];
 
     $level = getDiagnosticLevel($cliOptions);
     $datafile = buildSingleDatafile(
         $featurevisorProjectPath,
         $cliOptions['environment'],
         $cliOptions['targets'][0] ?? null,
-        $cliOptions['inflate']
+        $cliOptions['inflate'],
+        $cliOptions['set']
     );
 
     $f = Featurevisor::createFeaturevisor([
@@ -695,14 +1300,8 @@ function benchmark(array $cliOptions) {
 function assessDistribution(array $cliOptions) {
     $featurevisorProjectPath = $cliOptions['rootDirectoryPath'];
 
-    if ($cliOptions['environment'] === null) {
-        echo "Environment is required" . PHP_EOL;
-        return;
-    }
-
     if ($cliOptions['feature'] === null) {
-        echo "Feature is required" . PHP_EOL;
-        return;
+        throw new InvalidArgumentException('Feature is required');
     }
 
     if (count($cliOptions['targets']) > 1) {
@@ -714,10 +1313,10 @@ function assessDistribution(array $cliOptions) {
         return;
     }
 
-    $context = $cliOptions['context'] ? json_decode($cliOptions['context'], true) : [];
+    $context = $cliOptions['context'] ? runtimeMapToArray(json_decode($cliOptions['context'], false, 512, JSON_THROW_ON_ERROR)) : [];
     $populateUuid = $cliOptions['populateUuid'];
 
-    $datafile = buildSingleDatafile($featurevisorProjectPath, $cliOptions['environment'], $cliOptions['targets'][0] ?? null, $cliOptions['inflate']);
+    $datafile = buildSingleDatafile($featurevisorProjectPath, $cliOptions['environment'], $cliOptions['targets'][0] ?? null, $cliOptions['inflate'], $cliOptions['set']);
     $level = getDiagnosticLevel($cliOptions);
 
     $f = Featurevisor::createFeaturevisor([
@@ -780,13 +1379,17 @@ function assessDistribution(array $cliOptions) {
  * Main
  */
 if (!defined('FEATUREVISOR_CLI_TEST')) {
-    if ($cliOptions['0'] === 'test') {
-        test($cliOptions);
-    } else if ($cliOptions['0'] === 'benchmark') {
-        benchmark($cliOptions);
-    } else if ($cliOptions['0'] === 'assess-distribution') {
-        assessDistribution($cliOptions);
-    } else {
-        echo "Learn more at https://featurevisor.com/docs/sdks/php/" . PHP_EOL;
+    try {
+        $cliOptions = parseCliArguments($_SERVER['argv'] ?? []);
+        if ($cliOptions['help']) {
+            printCliHelp();
+            exit(0);
+        }
+        validateCliArguments($cliOptions);
+        if ($cliOptions['0'] === 'test') exit(test($cliOptions));
+        runRuntimeCommand($cliOptions['0'], $cliOptions);
+    } catch (Throwable $error) {
+        fwrite(STDERR, 'Error: '.$error->getMessage().PHP_EOL);
+        exit(1);
     }
 }

@@ -14,7 +14,7 @@ class EvaluateForced
         $context = $options['context'];
         $datafile = $options['datafile'];
 
-        $forceResult = $datafile['getMatchedForce']($feature, $context);
+        $forceResult = $datafile['getMatchedForce']($feature, $context, $options);
         $force = $forceResult['force'] ?? null;
         $forceIndex = $forceResult['forceIndex'] ?? null;
 

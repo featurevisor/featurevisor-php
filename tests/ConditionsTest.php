@@ -75,6 +75,44 @@ class ConditionsTest extends TestCase {
         self::assertFalse($this->evaluationData->allConditionsAreMatched($conditions, ['browser' => ['name' => 'Chrome']]));
     }
 
+    public function testEmptyAndNotEmptyUseShallowSupportedContents(): void {
+        $hostObject = new class {};
+        $cases = [
+            ['empty', '', true],
+            ['notEmpty', '', false],
+            ['empty', ' ', false],
+            ['notEmpty', ' ', true],
+            ['empty', [], true],
+            ['notEmpty', [null], true],
+            ['empty', (object) [], true],
+            ['notEmpty', (object) ['value' => null], true],
+            ['empty', null, false],
+            ['notEmpty', null, false],
+            ['empty', 0, false],
+            ['notEmpty', false, false],
+            ['empty', $hostObject, false],
+            ['notEmpty', $hostObject, false],
+        ];
+
+        foreach ($cases as [$operator, $value, $expected]) {
+            self::assertSame(
+                $expected,
+                $this->evaluationData->allConditionsAreMatched(
+                    [['attribute' => 'profile.value', 'operator' => $operator]],
+                    ['profile' => ['value' => $value]]
+                ),
+                $operator.' '.get_debug_type($value)
+            );
+        }
+
+        foreach (['empty', 'notEmpty'] as $operator) {
+            self::assertFalse($this->evaluationData->allConditionsAreMatched(
+                [['attribute' => 'profile.missing', 'operator' => $operator]],
+                ['profile' => []]
+            ));
+        }
+    }
+
     public function testOperatorEndsWith() {
         $conditions = [[ 'attribute' => 'name', 'operator' => 'endsWith', 'value' => 'World' ]];
         self::assertTrue($this->evaluationData->allConditionsAreMatched($conditions, ['name' => 'Hello World']));
@@ -244,6 +282,30 @@ class ConditionsTest extends TestCase {
         self::assertFalse($this->evaluationData->allConditionsAreMatched($conditions, ['date' => new DateTime('2023-05-14T00:00:00Z')]));
         self::assertFalse($this->evaluationData->allConditionsAreMatched($conditions, ['date' => '2023-05-12T00:00:00']));
         self::assertFalse($this->evaluationData->allConditionsAreMatched($conditions, ['date' => '2023-05-13T17:23:59+01:00']));
+    }
+
+    public function testHostDateMillisecondsAndWideTimezone(): void {
+        $host = new \DateTimeImmutable('1969-12-31T23:59:59.999500Z');
+        $condition = [['attribute' => 'date', 'operator' => 'before', 'value' => '1969-12-31T23:59:59.999Z']];
+        self::assertFalse($this->evaluationData->allConditionsAreMatched($condition, ['date' => $host]));
+        $condition[0]['value'] = '1970-01-01T00:00:00Z';
+        self::assertTrue($this->evaluationData->allConditionsAreMatched($condition, ['date' => $host]));
+        $wide = new \DateTimeImmutable('2024-01-01T15:00:00+15:00');
+        $condition[0]['value'] = '2024-01-01T00:00:01Z';
+        self::assertFalse($this->evaluationData->allConditionsAreMatched($condition, ['date' => $wide]));
+        self::assertFalse($this->evaluationData->allConditionsAreMatched($condition, ['date' => '2024-01-01T15:00:00+15:00']));
+    }
+
+    public function testStringDatesTruncateUpToNineFractionalDigits(): void {
+        $condition = [['attribute' => 'date', 'operator' => 'before', 'value' => '2024-01-01T00:00:00.124Z']];
+        foreach (['1239', '123999', '1239999', '123999999'] as $digits) {
+            self::assertTrue($this->evaluationData->allConditionsAreMatched($condition, ['date' => "2024-01-01T00:00:00.{$digits}Z"]));
+        }
+        self::assertFalse($this->evaluationData->allConditionsAreMatched($condition, ['date' => '2024-01-01T00:00:00.1239999999Z']));
+        $condition[0]['value'] = '1969-12-31T23:59:59.999Z';
+        self::assertFalse($this->evaluationData->allConditionsAreMatched($condition, ['date' => '1969-12-31T23:59:59.999999999Z']));
+        $condition[0]['value'] = '1970-01-01T00:00:00Z';
+        self::assertTrue($this->evaluationData->allConditionsAreMatched($condition, ['date' => '1969-12-31T23:59:59.999999999Z']));
     }
 
     public function testOperatorAfter() {

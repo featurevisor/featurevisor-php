@@ -134,22 +134,14 @@ class ModulesManager
         return $this->modules;
     }
 
-    public function runBeforeModules(array $options): array
-    {
-        foreach ($this->modules as $module) {
-            if (isset($module['before']) && is_callable($module['before'])) {
-                $options = $module['before']($options);
-            }
-        }
-
-        return $options;
-    }
-
     public function runBeforeEvaluationModules(array $options): array
     {
+        if ($this->modules === []) return $options;
+        $private = array_filter($options, static fn($key): bool => str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
         foreach ($this->modules as $module) {
             if (isset($module['beforeEvaluation']) && is_callable($module['beforeEvaluation'])) {
-                $options = $module['beforeEvaluation']($options);
+                $options = array_merge($module['beforeEvaluation'](array_diff_key($options, $private)), $private);
+                if (isset($private['__featurevisorSession'])) $private['__featurevisorSession']->updateCurrent($options);
             }
         }
         return $options;
@@ -185,19 +177,10 @@ class ModulesManager
         return $bucketValue;
     }
 
-    public function runAfterModules(array $evaluation, array $options): array
-    {
-        foreach ($this->modules as $module) {
-            if (isset($module['after']) && is_callable($module['after'])) {
-                $evaluation = $module['after']($evaluation, $options);
-            }
-        }
-
-        return $evaluation;
-    }
-
     public function runAfterEvaluationModules(array $evaluation, array $options): array
     {
+        if ($this->modules === []) return $evaluation;
+        $options = array_filter($options, static fn($key): bool => !str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
         foreach ($this->modules as $module) {
             if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) {
                 $evaluation = $module['afterEvaluation']($evaluation, $options);

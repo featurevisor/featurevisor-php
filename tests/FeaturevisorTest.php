@@ -284,7 +284,7 @@ class FeaturevisorTest extends TestCase
             'modules' => [
                 [
                     'name' => 'unit-test',
-                    'before' => function($options) use (&$intercepted, &$interceptedFeatureKey, &$interceptedVariableKey) {
+                    'beforeEvaluation' => function($options) use (&$intercepted, &$interceptedFeatureKey, &$interceptedVariableKey) {
                         $intercepted = true;
                         $interceptedFeatureKey = $options['featureKey'];
                         $interceptedVariableKey = $options['variableKey'] ?? '';
@@ -337,7 +337,7 @@ class FeaturevisorTest extends TestCase
             'modules' => [
                 [
                     'name' => 'unit-test',
-                    'after' => function($options) use (&$intercepted, &$interceptedFeatureKey, &$interceptedVariableKey) {
+                    'afterEvaluation' => function($options) use (&$intercepted, &$interceptedFeatureKey, &$interceptedVariableKey) {
                         $intercepted = true;
                         $interceptedFeatureKey = $options['featureKey'];
                         $interceptedVariableKey = $options['variableKey'] ?? '';
@@ -440,7 +440,7 @@ class FeaturevisorTest extends TestCase
                     'myKey' => [
                         'key' => 'myKey',
                         'bucketBy' => 'userId',
-                        'required' => ['requiredKey'],
+                        'requiredFeatures' => ['requiredKey'],
                         'traffic' => [
                             [
                                 'key' => '1',
@@ -479,7 +479,7 @@ class FeaturevisorTest extends TestCase
                     'myKey' => [
                         'key' => 'myKey',
                         'bucketBy' => 'userId',
-                        'required' => ['requiredKey'],
+                        'requiredFeatures' => ['requiredKey'],
                         'traffic' => [
                             [
                                 'key' => '1',
@@ -523,9 +523,9 @@ class FeaturevisorTest extends TestCase
                     'myKey' => [
                         'key' => 'myKey',
                         'bucketBy' => 'userId',
-                        'required' => [
+                        'requiredFeatures' => [
                             [
-                                'key' => 'requiredKey',
+                                'feature' => 'requiredKey',
                                 'variation' => 'control', // different variation
                             ],
                         ],
@@ -570,9 +570,9 @@ class FeaturevisorTest extends TestCase
                     'myKey' => [
                         'key' => 'myKey',
                         'bucketBy' => 'userId',
-                        'required' => [
+                        'requiredFeatures' => [
                             [
-                                'key' => 'requiredKey',
+                                'feature' => 'requiredKey',
                                 'variation' => 'treatment', // desired variation
                             ],
                         ],
@@ -702,7 +702,7 @@ class FeaturevisorTest extends TestCase
         self::assertFalse($sdk->isEnabled('test', ['userId' => 'user-123', 'country' => 'nl']));
     }
 
-    public function testShouldCheckIfEnabledForMutuallyExclusiveFeatures()
+    public function testLegacyFeatureRangesAreIgnored()
     {
         $bucketValue = 10000;
 
@@ -722,7 +722,7 @@ class FeaturevisorTest extends TestCase
                     'mutex' => [
                         'key' => 'mutex',
                         'bucketBy' => 'userId',
-                        'ranges' => [[0, 50000]],
+                        'ranges' => [[50000, 100000]],
                         'traffic' => [['key' => '1', 'segments' => '*', 'percentage' => 50000, 'allocation' => []]],
                     ],
                 ],
@@ -734,6 +734,9 @@ class FeaturevisorTest extends TestCase
         self::assertFalse($sdk->isEnabled('test', ['userId' => '123']));
 
         $bucketValue = 40000;
+        self::assertTrue($sdk->isEnabled('mutex', ['userId' => '123']));
+
+        $bucketValue = 50000;
         self::assertTrue($sdk->isEnabled('mutex', ['userId' => '123']));
 
         $bucketValue = 60000;
@@ -1076,7 +1079,7 @@ class FeaturevisorTest extends TestCase
         self::assertEquals(0, $sdk->getVariableInteger('test', 'count', $context));
 
         self::assertEquals(9.99, $sdk->getVariable('test', 'price', $context));
-        self::assertEquals(9.99, $sdk->getVariableDouble('test', 'price', $context));
+        self::assertEquals(9.99, $sdk->getVariableNumber('test', 'price', $context));
 
         self::assertEquals(['paypal', 'creditcard'], $sdk->getVariable('test', 'paymentMethods', $context));
         self::assertEquals(['paypal', 'creditcard'], $sdk->getVariableArray('test', 'paymentMethods', $context));

@@ -18,6 +18,18 @@ final class Conditions
         return false;
     }
 
+    /** @param array<mixed> $values @param mixed $needle */
+    private static function containsPrimitive(array $values, $needle): bool
+    {
+        foreach ($values as $value) {
+            if (self::primitiveEquals($value, $needle)) {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     /** @param array<mixed> $value */
     private static function isList(array $value): bool
     {
@@ -33,6 +45,11 @@ final class Conditions
         $current = $context;
 
         foreach (explode('.', $path) as $key) {
+            if ($current instanceof \stdClass) {
+                if (!property_exists($current, $key)) return null;
+                $current = $current->{$key};
+                continue;
+            }
             if (!is_array($current) || !array_key_exists($key, $current)) {
                 return null;
             }
@@ -49,6 +66,11 @@ final class Conditions
         $current = $context;
 
         foreach (explode('.', $path) as $key) {
+            if ($current instanceof \stdClass) {
+                if (!property_exists($current, $key)) return false;
+                $current = $current->{$key};
+                continue;
+            }
             if (!is_array($current) || !array_key_exists($key, $current)) {
                 return false;
             }
@@ -74,16 +96,66 @@ final class Conditions
         }
 
         $attribute = $condition['attribute'] ?? '';
+        if (strpos($attribute, '.') === false) {
+            $present = array_key_exists($attribute, $context);
+
+            return self::valueIsMatched(
+                $present ? $context[$attribute] : null,
+                $condition,
+                $getRegex,
+                $present
+            );
+        }
+
+        $current = $context;
+        foreach (explode('.', $attribute) as $key) {
+            if ($current instanceof \stdClass) {
+                if (!property_exists($current, $key)) return self::valueIsMatched(null, $condition, $getRegex, false);
+                $current = $current->{$key};
+                continue;
+            }
+            if (!is_array($current) || !array_key_exists($key, $current)) {
+                return self::valueIsMatched(null, $condition, $getRegex, false);
+            }
+            $current = $current[$key];
+        }
+
+        return self::valueIsMatched($current, $condition, $getRegex, true);
+    }
+
+    /**
+     * Shared comparisons for context conditions and evaluated variable requirements.
+     *
+     * @param mixed $contextValue
+     * @param array<string, mixed> $condition
+     */
+    public static function valueIsMatched($contextValue, array $condition, callable $getRegex, bool $present = true): bool
+    {
         $operator = $condition['operator'] ?? '';
         $value = $condition['value'] ?? null;
-        $contextValue = self::getValueFromContext($context, $attribute);
+
+        if ($operator === 'isNull') return $present && $contextValue === null;
+        if ($operator === 'notNull') return $present && $contextValue !== null;
+        if ($operator === 'empty' || $operator === 'notEmpty') {
+            if (!$present || $contextValue === null) return false;
+
+            if (is_string($contextValue) || is_array($contextValue)) {
+                $size = is_string($contextValue) ? strlen($contextValue) : count($contextValue);
+            } elseif ($contextValue instanceof \stdClass) {
+                $size = count(get_object_vars($contextValue));
+            } else {
+                return false;
+            }
+
+            return $operator === 'empty' ? $size === 0 : $size > 0;
+        }
 
         if ($operator === 'equals') {
-            return self::pathExists($context, $attribute) && self::primitiveEquals($contextValue, $value);
+            return $present && self::primitiveEquals($contextValue, $value);
         }
 
         if ($operator === 'notEquals') {
-            return !self::pathExists($context, $attribute) || !self::primitiveEquals($contextValue, $value);
+            return !$present || !self::primitiveEquals($contextValue, $value);
         }
 
         if ($operator === 'before' || $operator === 'after') {
@@ -97,16 +169,16 @@ final class Conditions
         }
 
         if (is_array($value) && (is_string($contextValue) || is_int($contextValue) || is_float($contextValue) || $contextValue === null)) {
-            if (!self::pathExists($context, $attribute)) {
+            if (!$present) {
                 return false;
             }
 
             if ($operator === 'in') {
-                return count(array_filter($value, fn ($candidate) => self::primitiveEquals($candidate, $contextValue))) > 0;
+                return self::containsPrimitive($value, $contextValue);
             }
 
             if ($operator === 'notIn') {
-                return count(array_filter($value, fn ($candidate) => self::primitiveEquals($candidate, $contextValue))) === 0;
+                return !self::containsPrimitive($value, $contextValue);
             }
         }
 
@@ -167,18 +239,29 @@ final class Conditions
         }
 
         if ($operator === 'exists') {
-            return self::pathExists($context, $attribute);
+            return $present;
         }
         if ($operator === 'notExists') {
-            return !self::pathExists($context, $attribute);
+            return !$present;
+        }
+
+        if ($operator === 'includesAny' || $operator === 'notIncludesAny') {
+            if (!is_array($contextValue) || !self::isList($contextValue) || !is_array($value) || !self::isList($value)) return false;
+            foreach ($value as $candidate) {
+                if ($candidate !== null && !is_string($candidate) && !is_int($candidate) && !is_float($candidate) && !is_bool($candidate)) return false;
+            }
+            foreach ($value as $candidate) {
+                if (self::containsPrimitive($contextValue, $candidate)) return $operator === 'includesAny';
+            }
+            return $operator === 'notIncludesAny';
         }
 
         if (is_array($contextValue) && (is_string($value) || is_int($value) || is_float($value) || is_bool($value) || $value === null)) {
             if ($operator === 'includes') {
-                return count(array_filter($contextValue, fn ($candidate) => self::primitiveEquals($candidate, $value))) > 0;
+                return self::containsPrimitive($contextValue, $value);
             }
             if ($operator === 'notIncludes') {
-                return count(array_filter($contextValue, fn ($candidate) => self::primitiveEquals($candidate, $value))) === 0;
+                return !self::containsPrimitive($contextValue, $value);
             }
         }
 
@@ -187,15 +270,32 @@ final class Conditions
 
     private static function portableDate($value): ?\DateTimeInterface
     {
-        if ($value instanceof \DateTimeInterface) {
-            return $value;
-        }
-        if (!is_string($value) || !preg_match('/T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+\-]\d{2}:\d{2})$/', $value)) {
-            return null;
-        }
-
         try {
-            return new \DateTimeImmutable($value);
+            if ($value instanceof \DateTimeInterface) {
+                $year = (int) $value->format('Y');
+                if ($year < 1 || $year > 9999 || abs($value->getOffset()) > 14 * 3600) {
+                    return null;
+                }
+                $date = \DateTimeImmutable::createFromInterface($value);
+            } elseif (is_string($value) && preg_match('/\A[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,9})?(?:Z|([+\-])([0-9]{2}):([0-9]{2}))\z/D', $value, $match)) {
+                if (substr($value, 0, 4) === '0000') return null;
+                if (isset($match[2]) && ((int) $match[2] > 14 || (int) $match[3] > 59 || ($match[2] === '14' && $match[3] !== '00'))) {
+                    return null;
+                }
+                $normalized = preg_replace('/(\.[0-9]{3})[0-9]{1,6}(?=Z|[+\-][0-9]{2}:[0-9]{2}\z)/', '$1', $value);
+                $date = new \DateTimeImmutable($normalized ?? $value);
+                if ($date->format('Y-m-d\TH:i:s') !== substr($value, 0, 19)) {
+                    return null;
+                }
+            } else {
+                return null;
+            }
+            $date = $date->setTimezone(new \DateTimeZone('UTC'));
+            $year = (int) $date->format('Y');
+            if ($year < 1 || $year > 9999) {
+                return null;
+            }
+            return $date->setTime((int) $date->format('H'), (int) $date->format('i'), (int) $date->format('s'), intdiv((int) $date->format('u'), 1000) * 1000);
         } catch (\Exception $error) {
             return null;
         }
@@ -282,7 +382,7 @@ final class Conditions
         }
 
         try {
-            return json_decode($conditions, true, 512, JSON_THROW_ON_ERROR);
+            return Internal\JsonValues::normalizeConditionsValue(json_decode($conditions, false, 512, JSON_THROW_ON_ERROR));
         } catch (\Throwable $error) {
             if ($reportDiagnostic) {
                 $reportDiagnostic([

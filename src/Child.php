@@ -9,6 +9,7 @@ class Child
     private array $stickyFeatures;
     private array $stickyVariables;
     private Emitter $emitter;
+    private int $evaluationGeneration = 0;
     /** @var array<int, callable> */
     private array $parentUnsubscribers = [];
 
@@ -51,6 +52,7 @@ class Child
     public function setContext(array $context, bool $replace = false): void
     {
         $this->context = $replace ? $context : array_merge($this->context, $context);
+        $this->evaluationGeneration++;
         $this->emitter->trigger('context_set', ['context' => $this->context, 'replaced' => $replace]);
     }
 
@@ -63,6 +65,7 @@ class Child
     {
         $previous = $this->stickyFeatures;
         $this->stickyFeatures = $replace ? $sticky : array_merge($this->stickyFeatures, $sticky);
+        $this->evaluationGeneration++;
         $params = Events::getParamsForStickyFeaturesSetEvent($previous, $this->stickyFeatures, $replace);
         $this->emitter->trigger('sticky_features_set', $params);
     }
@@ -70,6 +73,7 @@ class Child
     {
         $previous = $this->stickyVariables;
         $this->stickyVariables = $replace ? $sticky : array_merge($this->stickyVariables, $sticky);
+        $this->evaluationGeneration++;
         $this->emitter->trigger('sticky_variables_set', Events::getParamsForStickyVariablesSetEvent($previous, $this->stickyVariables, $replace));
     }
 
@@ -79,6 +83,9 @@ class Child
         return array_merge($options, [
             '__featurevisorChildStickyFeatures' => $this->stickyFeatures,
             '__featurevisorChildStickyVariables' => $this->stickyVariables,
+            '__featurevisorStickyFeaturesSource' => fn(): array => $this->stickyFeatures,
+            '__featurevisorStickyVariablesSource' => fn(): array => $this->stickyVariables,
+            '__featurevisorChildGeneration' => fn(): int => $this->evaluationGeneration,
         ]);
     }
 
@@ -97,7 +104,7 @@ class Child
     public function getVariableBoolean(string $first, string|array|null $second = null, array $third = [], array $fourth = []): ?bool { return $this->parent->getVariableBoolean(...$this->variableArguments($first, $second, $third, $fourth)); }
     public function getVariableString(string $first, string|array|null $second = null, array $third = [], array $fourth = []): ?string { return $this->parent->getVariableString(...$this->variableArguments($first, $second, $third, $fourth)); }
     public function getVariableInteger(string $first, string|array|null $second = null, array $third = [], array $fourth = []): ?int { return $this->parent->getVariableInteger(...$this->variableArguments($first, $second, $third, $fourth)); }
-    public function getVariableDouble(string $first, string|array|null $second = null, array $third = [], array $fourth = []): ?float { return $this->parent->getVariableDouble(...$this->variableArguments($first, $second, $third, $fourth)); }
+    public function getVariableNumber(string $first, string|array|null $second = null, array $third = [], array $fourth = []): ?float { return $this->parent->getVariableNumber(...$this->variableArguments($first, $second, $third, $fourth)); }
     public function getVariableArray(string $first, string|array|null $second = null, array $third = [], array $fourth = []): ?array { return $this->parent->getVariableArray(...$this->variableArguments($first, $second, $third, $fourth)); }
     public function getVariableObject(string $first, string|array|null $second = null, array $third = [], array $fourth = []) { return $this->parent->getVariableObject(...$this->variableArguments($first, $second, $third, $fourth)); }
     public function getVariableJSON(string $first, string|array|null $second = null, array $third = [], array $fourth = []) { return $this->parent->getVariableJSON(...$this->variableArguments($first, $second, $third, $fourth)); }

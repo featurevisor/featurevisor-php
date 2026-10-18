@@ -7,6 +7,8 @@ use DateTimeImmutable;
 use Featurevisor\Featurevisor;
 use Featurevisor\OpenFeatureProvider;
 use OpenFeature\OpenFeatureAPI;
+use OpenFeature\implementation\common\Metadata;
+use OpenFeature\isolated\OpenFeatureAPIFactory;
 use OpenFeature\implementation\flags\Attributes;
 use OpenFeature\implementation\flags\EvaluationContext;
 use OpenFeature\interfaces\provider\ErrorCode;
@@ -17,6 +19,172 @@ use RuntimeException;
 /** @group openfeature */
 final class OpenFeatureProviderTest extends TestCase
 {
+    public function testProviderOwnsFreshFeaturevisorMetadata(): void
+    {
+        $provider = new OpenFeatureProvider(['datafile' => $this->datafile()]);
+        try {
+            $metadata = $provider->getMetadata();
+            self::assertInstanceOf(Metadata::class, $metadata);
+            self::assertSame('Featurevisor', $metadata->getName());
+            $metadata->setName('changed by caller');
+            self::assertSame('Featurevisor', $provider->getMetadata()->getName());
+            self::assertNotSame($metadata, $provider->getMetadata());
+        } finally {
+            $provider->shutdown();
+        }
+    }
+
+    public function testIsolatedClientsResolveUpdatesErrorsAndPreserveOwnership(): void
+    {
+        foreach ([false, true] as $borrowed) {
+            $closed = 0;
+            $options = ['datafile' => $this->datafile(), 'logLevel' => 'fatal',
+                'modules' => [['close' => function () use (&$closed) { $closed++; }]]];
+            $f = $borrowed ? Featurevisor::createFeaturevisor($options) : null;
+            $provider = new OpenFeatureProvider($options, $f);
+            $api = OpenFeatureAPIFactory::createAPI();
+            $other = OpenFeatureAPIFactory::createAPI();
+            try {
+                $api->setProvider($provider);
+                $client = $api->getClient(null, null);
+                self::assertTrue($client->getBooleanValue('checkout', false));
+                self::assertFalse($other->getClient(null, null)->getBooleanValue('checkout', false));
+                self::assertSame('Hello', $client->getStringValue('checkout:title', ''));
+                self::assertSame(['nested' => true], $client->getObjectValue('checkout:json', []));
+                $missing = $client->getBooleanDetails('missing', true);
+                self::assertTrue($missing->getValue());
+                self::assertEquals(ErrorCode::FLAG_NOT_FOUND(), $missing->getError()->getResolutionErrorCode());
+                $mismatch = $client->getIntegerDetails('checkout:ratio', 9);
+                self::assertSame(9, $mismatch->getValue());
+                self::assertEquals(ErrorCode::TYPE_MISMATCH(), $mismatch->getError()->getResolutionErrorCode());
+                $updated = $this->datafile();
+                $updated['features']['checkout']['variations'][0]['variables']['title'] = 'Updated';
+                self::assertTrue($provider->getFeaturevisor()->setDatafile($updated, true));
+                self::assertSame('Updated', $client->getStringValue('checkout:title', ''));
+                self::assertFalse($provider->getFeaturevisor()->setDatafile('{'));
+                self::assertEquals(ErrorCode::PARSE_ERROR(), $client->getBooleanDetails('checkout', false)->getError()->getResolutionErrorCode());
+                self::assertTrue($provider->getFeaturevisor()->setDatafile($updated, true));
+                self::assertSame('Updated', $client->getStringValue('checkout:title', ''));
+                $provider->shutdown();
+                $provider->shutdown();
+                self::assertSame($borrowed ? 0 : 1, $closed);
+                if ($f !== null) {
+                    self::assertFalse($f->setDatafile('{'));
+                    self::assertNull($provider->resolveBooleanValue('checkout', false)->getError());
+                }
+            } finally {
+                $provider->shutdown();
+                if ($f !== null) $f->close();
+            }
+            self::assertSame(1, $closed);
+        }
+    }
+
+    public function testInitialHealthDoesNotDependOnDiagnosticFiltering(): void
+    {
+        $invalid = ['schemaVersion' => '2', 'revision' => 'x', 'features' => false, 'segments' => []];
+        foreach (['info', 'error', 'fatal'] as $level) {
+            foreach ([$invalid, json_encode($invalid), '{', 'null', [], false, array_merge($this->datafile(), ['variables' => false])] as $input) {
+                $diagnostics = [];
+                $revisions = [];
+                $closed = 0;
+                $callback = function ($d) use (&$diagnostics) { $diagnostics[] = $d['code']; };
+                $options = ['datafile' => $input, 'logLevel' => $level, 'onDiagnostic' => $callback,
+                    'modules' => [['setup' => function ($api) use (&$revisions) { $revisions[] = $api['getRevision'](); },
+                                   'close' => function () use (&$closed) { $closed++; }]]];
+                $provider = new OpenFeatureProvider($options);
+                self::assertSame(['unknown'], $revisions);
+                self::assertSame($callback, $options['onDiagnostic']);
+                self::assertEquals(ErrorCode::PARSE_ERROR(), $provider->resolveBooleanValue('checkout', false)->getError()->getResolutionErrorCode());
+                self::assertSame($level === 'fatal' ? 0 : 1, count(array_filter($diagnostics, fn ($code) => $code === 'invalid_datafile')));
+                $provider->getFeaturevisor()->setDatafile($this->datafile(), true);
+                self::assertNull($provider->resolveBooleanValue('checkout', false)->getError());
+                $provider->shutdown();
+                $provider->shutdown();
+                self::assertSame(1, $closed);
+            }
+        }
+    }
+
+    public function testClientPreservesExplicitEmptyTargetingKey(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/../conformance/openfeature-provider.json'), true, 512, JSON_THROW_ON_ERROR);
+        $api = OpenFeatureAPI::getInstance();
+        $provider = new OpenFeatureProvider(['datafile' => $fixture['datafile'], 'logLevel' => 'fatal']);
+        $api->setProvider($provider);
+        $client = $api->getClient(null, null);
+        $source = ['userId' => 'forced'];
+        self::assertTrue($client->getBooleanValue('targetOnly', false, new EvaluationContext(null, new Attributes($source))));
+        self::assertTrue($client->getBooleanValue('targetOnly', false, new EvaluationContext('', new Attributes($source))));
+        self::assertFalse($client->getBooleanValue('targetOnly', false, new EvaluationContext(null, new Attributes(['userId' => '']))));
+        self::assertFalse($client->getBooleanValue('targetOnly', false, new EvaluationContext('other', new Attributes($source))));
+        self::assertSame(['userId' => 'forced'], $source);
+        $provider->shutdown();
+        $custom = new OpenFeatureProvider(['datafile' => $fixture['datafile'], 'logLevel' => 'fatal'], null, 'accountId');
+        $api->setProvider($custom);
+        $account = ['accountId' => 'old'];
+        self::assertFalse($api->getClient(null, null)->getBooleanValue('accountTargeted', false, new EvaluationContext('', new Attributes($account))));
+        self::assertTrue($api->getClient(null, null)->getBooleanValue('accountTargeted', false, new EvaluationContext(null, new Attributes(['accountId' => '']))));
+        self::assertSame(['accountId' => 'old'], $account);
+        $custom->shutdown();
+    }
+
+    public function testSharedProviderConformance(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__ . '/../conformance/openfeature-provider.json'), true, 512, JSON_THROW_ON_ERROR);
+        self::assertSame('featurevisor.openfeature-provider', $fixture['kind']);
+        self::assertSame(1, $fixture['schemaVersion']);
+        self::assertCount(16, $fixture['cases']);
+        $provider = new OpenFeatureProvider(['datafile' => $fixture['datafile'], 'logLevel' => 'fatal']);
+        $resolvers = ['boolean' => 'resolveBooleanValue', 'string' => 'resolveStringValue', 'object' => 'resolveObjectValue'];
+        foreach ($fixture['cases'] as $case) {
+            $source = $case['context'];
+            $attributes = $source;
+            unset($attributes['targetingKey']);
+            $context = new EvaluationContext($source['targetingKey'] ?? null, new Attributes($attributes));
+            $result = $provider->{$resolvers[$case['type']]}($case['flagKey'], $case['default'], $context);
+            self::assertSame($case['expected']['value'], $result->getValue(), $case['name']);
+            if (isset($case['expected']['reason'])) self::assertSame($case['expected']['reason'], $result->getReason(), $case['name']);
+            self::assertSame($case['expected']['variant'] ?? null, $result->getVariant(), $case['name']);
+            $code = $result->getError()?->getResolutionErrorCode();
+            $method = $case['expected']['errorCode'] ?? null;
+            $expectedCode = $method !== null ? ErrorCode::$method() : null;
+            self::assertEquals($expectedCode, $code, $case['name']);
+            self::assertSame($source, $case['context'], $case['name']);
+        }
+        foreach ($fixture['targetingCases'] as $case) {
+            $source = $case['context'];
+            $attributes = $source;
+            unset($attributes['targetingKey']);
+            $context = new EvaluationContext($source['targetingKey'] ?? null, new Attributes($attributes));
+            self::assertSame($case['expectedValue'], $provider->resolveBooleanValue('targetOnly', false, $context)->getValue(), $case['name']);
+            self::assertSame($source, $case['context'], $case['name']);
+        }
+        $provider->shutdown();
+        $case = $fixture['customTargetingCase'];
+        $custom = new OpenFeatureProvider(['datafile' => $fixture['datafile'], 'logLevel' => 'fatal'], null, 'accountId');
+        $attributes = $case['context'];
+        unset($attributes['targetingKey']);
+        $context = new EvaluationContext($case['context']['targetingKey'], new Attributes($attributes));
+        self::assertSame($case['expectedValue'], $custom->resolveBooleanValue($case['flagKey'], false, $context)->getValue());
+        $custom->shutdown();
+    }
+
+    public function testBorrowedInstanceParseErrorRecoveryAndCleanup(): void
+    {
+        $f = Featurevisor::createFeaturevisor(['datafile' => $this->datafile(), 'logLevel' => 'fatal']);
+        $provider = new OpenFeatureProvider([], $f);
+        self::assertFalse($f->setDatafile('{'));
+        self::assertEquals(ErrorCode::PARSE_ERROR(), $provider->resolveBooleanValue('checkout', false)->getError()->getResolutionErrorCode());
+        self::assertTrue($f->setDatafile($this->datafile(), true));
+        self::assertNull($provider->resolveBooleanValue('checkout', false)->getError());
+        $provider->shutdown();
+        self::assertFalse($f->setDatafile('{'));
+        self::assertNull($provider->resolveBooleanValue('checkout', false)->getError());
+        $f->close();
+        self::assertFalse($f->setDatafile($this->datafile()));
+    }
+
     /** @return array<string, mixed> */
     private function datafile(): array
     {
@@ -70,6 +238,7 @@ final class OpenFeatureProviderTest extends TestCase
                 ],
                 'emptyVariation' => [
                     'bucketBy' => 'userId',
+                    'traffic' => [['key' => 'all', 'conditions' => '*', 'percentage' => 100000]],
                     'variations' => [],
                 ],
             ],
@@ -108,7 +277,7 @@ final class OpenFeatureProviderTest extends TestCase
             'logLevel' => 'fatal',
             'modules' => [[
                 'name' => 'evaluation-result',
-                'after' => static function () use ($evaluation): array {
+                'afterEvaluation' => static function () use ($evaluation): array {
                     return $evaluation;
                 },
             ]],
@@ -154,7 +323,7 @@ final class OpenFeatureProviderTest extends TestCase
         $provider = new OpenFeatureProvider(
             ['datafile' => $this->datafile(), 'logLevel' => 'fatal', 'modules' => [[
                 'name' => 'capture-context',
-                'before' => static function (array $options) use (&$contexts): array {
+                'beforeEvaluation' => static function (array $options) use (&$contexts): array {
                     $contexts[] = $options['context'];
                     return $options;
                 },
@@ -211,6 +380,26 @@ final class OpenFeatureProviderTest extends TestCase
         self::assertSame('support@example.com', $custom->resolveStringValue('$variable/supportEmail', 'fallback')->getValue());
         $this->expectException(\InvalidArgumentException::class);
         new OpenFeatureProvider(globalVariablePrefix: 'global:variable');
+    }
+
+    public function testRawJsonObjectsAreAdaptedForOpenFeatureObjectValues(): void
+    {
+        $datafile = $this->datafile();
+        $datafile['variables']['limits']['defaultValue'] = (object) [
+            '0' => 'zero',
+            'nested' => (object) [],
+        ];
+        $provider = new OpenFeatureProvider([
+            'datafile' => json_encode($datafile, JSON_THROW_ON_ERROR),
+            'logLevel' => 'fatal',
+        ]);
+
+        self::assertSame(
+            ['0' => 'zero', 'nested' => []],
+            $provider->resolveObjectValue('variable:limits', [])->getValue()
+        );
+
+        $provider->shutdown();
     }
 
     public function testReturnsDefaultsAndStandardErrorsForMissingEntitiesAndMalformedDatafiles(): void
@@ -338,12 +527,28 @@ final class OpenFeatureProviderTest extends TestCase
         $featurevisor->close();
     }
 
+    public function testRealUnmetFeatureRequirementMapsToDisabled(): void
+    {
+        $datafile = $this->datafile();
+        $datafile['features']['blockedByRequirement'] = [
+            'bucketBy' => 'userId', 'requiredFeatures' => ['missing'],
+            'traffic' => [['key' => 'all', 'segments' => '*', 'percentage' => 100000]],
+        ];
+        $f = Featurevisor::createFeaturevisor(['datafile' => $datafile]);
+        $provider = new OpenFeatureProvider([], $f);
+        $result = $provider->resolveBooleanValue('blockedByRequirement', true);
+        self::assertFalse($result->getValue());
+        self::assertSame(Reason::DISABLED, $result->getReason());
+        self::assertSame('conditions_unmet', $f->evaluateFlag('blockedByRequirement')['reason']);
+        $provider->shutdown();
+        $f->close();
+    }
+
     /** @return array<string, array{0: string, 1: string}> */
     public function reasonMappings(): array
     {
         return [
-            'required' => ['required', Reason::TARGETING_MATCH],
-            'required features unmet' => ['required_features_unmet', Reason::DISABLED],
+            'required features unmet' => ['conditions_unmet', Reason::DISABLED],
             'forced' => ['forced', Reason::TARGETING_MATCH],
             'sticky' => ['sticky', Reason::TARGETING_MATCH],
             'rule' => ['rule', Reason::TARGETING_MATCH],
@@ -353,7 +558,6 @@ final class OpenFeatureProviderTest extends TestCase
             'disabled' => ['disabled', Reason::DISABLED],
             'variation disabled' => ['variation_disabled', Reason::DISABLED],
             'variable disabled' => ['variable_disabled', Reason::DISABLED],
-            'out of range' => ['out_of_range', Reason::DEFAULT],
             'no match' => ['no_match', Reason::DEFAULT],
             'variable default' => ['variable_default', Reason::DEFAULT],
         ];

@@ -4,6 +4,30 @@ namespace Featurevisor;
 
 class Helpers
 {
+    /** @param mixed $value @return mixed */
+    public static function copyValue($value)
+    {
+        if ($value instanceof \stdClass) {
+            $copy = new \stdClass();
+            foreach (get_object_vars($value) as $key => $item) $copy->{$key} = self::copyValue($item);
+            return $copy;
+        }
+        if (is_array($value)) return array_map([self::class, 'copyValue'], $value);
+        return $value;
+    }
+
+    /** @param mixed $value @return mixed */
+    public static function objectValueToArray($value)
+    {
+        if ($value instanceof \stdClass) {
+            $result = [];
+            foreach (get_object_vars($value) as $key => $item) $result[$key] = self::objectValueToArray($item);
+            return $result;
+        }
+        if (is_array($value)) return array_map([self::class, 'objectValueToArray'], $value);
+        return $value;
+    }
+
     public static function getValueByType($value, string $fieldType)
     {
         try {
@@ -22,7 +46,7 @@ class Helpers
                         return (int) $value;
                     }
                     return null;
-                case 'double':
+                case 'number':
                     return (is_int($value) || is_float($value)) && is_finite((float) $value)
                         ? (float) $value
                         : null;

@@ -2,7 +2,7 @@
 
 namespace Featurevisor;
 
-class Events
+final class Events
 {
     public static function getParamsForStickyFeaturesSetEvent(array $previous = [], array $current = [], bool $replace = false): array
     {
@@ -14,132 +14,216 @@ class Events
         return ['variables' => array_values(array_unique(array_merge(array_keys($previous), array_keys($current)))), 'replaced' => $replace];
     }
 
-    public static function getParamsForDatafileSetEvent(array $previous, array $current, bool $replace = false): array
+    public static function getParamsForDatafileSetEvent(array $previous, array $current, bool $replace = false, ?array &$cache = null, ?array $incoming = null): array
     {
-        $previousFeatures = array_keys($previous['features'] ?? []);
-        $currentFeatures = array_keys($current['features'] ?? []);
-        $features = [];
-        foreach (array_unique(array_merge($previousFeatures, $currentFeatures)) as $key) {
-            if (self::entityChanged($previous['features'][$key] ?? null, $current['features'][$key] ?? null)) $features[] = $key;
+        if (empty($previous['features']) && empty($previous['variables']) && empty($previous['segments'])) {
+            // Every incoming entity is already announced, so no dependency traversal is needed.
+            return [
+                'revision' => $current['revision'],
+                'previousRevision' => $previous['revision'],
+                'revisionChanged' => $previous['revision'] !== $current['revision'],
+                'features' => array_keys($current['features'] ?? []),
+                'variables' => array_keys($current['variables'] ?? []),
+                'replaced' => $replace,
+            ];
         }
-        $previousVariables = array_keys($previous['variables'] ?? []);
-        $currentVariables = array_keys($current['variables'] ?? []);
-        $variables = [];
-        foreach (array_unique(array_merge($previousVariables, $currentVariables)) as $key) {
-            if (self::entityChanged($previous['variables'][$key] ?? null, $current['variables'][$key] ?? null)) $variables[] = $key;
-        }
+
+        $touched = $replace || $incoming === null ? null : $incoming;
+        $features = self::changedEntities($previous['features'] ?? [], $current['features'] ?? [], $touched['features'] ?? ($touched === null ? null : []));
+        $variables = self::changedEntities($previous['variables'] ?? [], $current['variables'] ?? [], $touched['variables'] ?? ($touched === null ? null : []));
         $changedSegments = [];
-        foreach (array_unique(array_merge(array_keys($previous['segments'] ?? []), array_keys($current['segments'] ?? []))) as $key) {
+        $segmentKeys = $touched === null
+            ? array_unique(array_merge(array_keys($previous['segments'] ?? []), array_keys($current['segments'] ?? [])))
+            : array_keys($touched['segments'] ?? []);
+        foreach ($segmentKeys as $key) {
             if (($previous['segments'][$key] ?? null) !== ($current['segments'][$key] ?? null)) $changedSegments[] = $key;
         }
 
-        $allFeatureKeys = array_unique(array_merge($previousFeatures, $currentFeatures));
-        do {
-            $before = count($features);
-            foreach ($allFeatureKeys as $key) {
-                if (in_array($key, $features, true)) continue;
-                foreach (array_filter([$previous['features'][$key] ?? null, $current['features'][$key] ?? null]) as $feature) {
-                    [$segments, $required] = self::featureDependencies($feature);
-                    if (array_intersect($segments, $changedSegments) || array_intersect($required, $features)) {
-                        $features[] = $key;
-                        break;
-                    }
-                }
+        if ($cache !== null || $features !== [] || $variables !== [] || $changedSegments !== []) {
+            if ($cache === null) {
+                $cache = ['reverse' => [], 'owners' => []];
+                self::indexDatafile($cache, $previous);
             }
-        } while ($before !== count($features));
-
-        foreach (array_unique(array_merge($previousVariables, $currentVariables)) as $key) {
-            if (in_array($key, $variables, true)) continue;
-            foreach (array_filter([$previous['variables'][$key] ?? null, $current['variables'][$key] ?? null]) as $variable) {
-                [$segments, $required] = self::globalVariableDependencies($variable);
-                if (array_intersect($segments, $changedSegments) || array_intersect($required, $features)) {
-                    $variables[] = $key;
-                    break;
-                }
-            }
+            self::addDependencyChanges($features, $variables, $changedSegments, $cache['reverse']);
+            self::updateIndex($cache, $current, $touched, $previous);
+            self::addDependencyChanges($features, $variables, $changedSegments, $cache['reverse']);
         }
 
         return [
             'revision' => $current['revision'],
             'previousRevision' => $previous['revision'],
             'revisionChanged' => $previous['revision'] !== $current['revision'],
-            'features' => array_values(array_unique($features)),
-            'variables' => array_values(array_unique($variables)),
+            'features' => $features,
+            'variables' => $variables,
             'replaced' => $replace,
         ];
     }
 
-    private static function entityChanged(?array $previous, ?array $current): bool
+    /** @param array<string,array<string,mixed>> $previous @param array<string,array<string,mixed>> $current */
+    private static function changedEntities(array $previous, array $current, ?array $incoming = null): array
     {
-        return $previous === null || $current === null || empty($previous['hash']) || empty($current['hash']) || $previous['hash'] !== $current['hash'];
+        $changed = [];
+        $keys = array_unique(array_merge(array_keys($previous), array_keys($incoming ?? $current)));
+        foreach ($keys as $key) {
+            if (!isset($previous[$key]) || !isset($current[$key]) || empty($previous[$key]['hash']) || empty($current[$key]['hash']) || $previous[$key]['hash'] !== $current[$key]['hash']) $changed[] = $key;
+        }
+        return $changed;
     }
 
-    /** @param mixed $values */
-    private static function requiredFeatureKeys($values): array
+    private static function addEdge(array &$index, string $kind, string $key, string $dependent): void
     {
-        if ($values === null) return [];
-        $isList = is_array($values) && ($values === [] || array_keys($values) === range(0, count($values) - 1));
-        $items = $isList ? $values : [$values];
-        return array_values(array_filter(array_map(fn($item) => is_string($item) ? $item : ($item['feature'] ?? ($item['key'] ?? null)), $items)));
+        $identity = json_encode([$kind, $key], JSON_THROW_ON_ERROR);
+        $index[$identity][$dependent] = true;
     }
 
-    /** @param mixed $value */
-    private static function segmentKeys($value): array
+    private static function visitConditions(array &$index, $conditions, string $dependent): void
     {
-        if ($value === null || $value === '*') return [];
-        if (is_string($value)) {
-            if (str_starts_with($value, '{') || str_starts_with($value, '[')) {
-                try { return self::segmentKeys(json_decode($value, true, 512, JSON_THROW_ON_ERROR)); } catch (\Throwable $e) { return []; }
+        if (is_string($conditions)) {
+            if (preg_match('/^\s*[\{\[\"]/', $conditions) === 1) {
+                try { self::visitConditions($index, json_decode($conditions, true, 512, JSON_THROW_ON_ERROR), $dependent); }
+                catch (\Throwable $error) {}
+            } elseif ($conditions !== '*') self::addEdge($index, 'segment', $conditions, $dependent);
+            return;
+        }
+        if (!is_array($conditions)) return;
+        if (isset($conditions['variable'])) {
+            self::addEdge($index, isset($conditions['feature']) ? 'feature' : 'variable', $conditions['feature'] ?? $conditions['variable'], $dependent);
+        } elseif (isset($conditions['feature'])) self::addEdge($index, 'feature', $conditions['feature'], $dependent);
+        elseif (!isset($conditions['attribute'])) {
+            if (Internal\Normalize::isList($conditions)) {
+                foreach ($conditions as $item) self::visitConditions($index, $item, $dependent);
+            } else foreach (['and', 'or', 'not'] as $operator) {
+                if (isset($conditions[$operator])) self::visitConditions($index, $conditions[$operator], $dependent);
             }
-            return [$value];
         }
-        if (is_array($value)) {
-            $result = [];
-            foreach (['and', 'or', 'not'] as $operator) if (isset($value[$operator])) $result = array_merge($result, self::segmentKeys($value[$operator]));
-            if ($result === []) foreach ($value as $item) $result = array_merge($result, self::segmentKeys($item));
-            return array_values(array_unique($result));
-        }
-        return [];
     }
 
-    private static function overrideDependencies(array $groups): array
+    private static function visitSelectors(array &$index, array $entry, string $dependent): void
     {
-        $segments = $required = [];
-        foreach ($groups as $overrides) foreach ($overrides as $override) {
-            $segments = array_merge($segments, self::segmentKeys($override['segments'] ?? null));
-            $required = array_merge($required, self::requiredFeatureKeys($override['requiredFeatures'] ?? null));
+        if (array_key_exists('conditions', $entry)) self::visitConditions($index, $entry['conditions'], $dependent);
+        foreach (['force', 'traffic', 'variations', 'overrides', 'overrideProgram'] as $field) {
+            foreach ($entry[$field] ?? [] as $child) self::visitSelectors($index, $child, $dependent);
         }
-        return [array_unique($segments), array_unique($required)];
+        foreach ($entry['variableOverrides'] ?? [] as $overrides) {
+            foreach ($overrides as $override) self::visitSelectors($index, $override, $dependent);
+        }
     }
 
-    private static function featureDependencies(array $feature): array
+    private static function indexDatafile(array &$cache, array $datafile, array $reused = []): void
     {
-        $segments = [];
-        $requirements = array_key_exists('requiredFeatures', $feature) ? $feature['requiredFeatures'] : ($feature['required'] ?? null);
-        $required = self::requiredFeatureKeys($requirements);
-        foreach ($feature['traffic'] ?? [] as $traffic) {
-            $segments = array_merge($segments, self::segmentKeys($traffic['segments'] ?? null));
-            [$nestedSegments, $nestedRequired] = self::overrideDependencies($traffic['variableOverrides'] ?? []);
-            $segments = array_merge($segments, $nestedSegments);
-            $required = array_merge($required, $nestedRequired);
+        foreach (['segments' => 'segment', 'features' => 'feature', 'variables' => 'variable'] as $name => $kind) {
+            foreach ($datafile[$name] ?? [] as $key => $entity) {
+                $dependent = json_encode([$kind, (string) $key], JSON_THROW_ON_ERROR);
+                if (isset($reused[$dependent])) {
+                    $edges = $reused[$dependent];
+                } else {
+                    $index = [];
+                    self::visitSelectors($index, $entity, $dependent);
+                    $compose = $entity['compose'] ?? null;
+                    if (is_string($compose)) self::addEdge($index, 'variable', $compose, $dependent);
+                    elseif (is_array($compose)) foreach ($compose as $entry) {
+                        if (isset($entry['feature'])) self::addEdge($index, 'feature', $entry['feature'], $dependent);
+                        elseif (isset($entry['variable'])) self::addEdge($index, 'variable', $entry['variable'], $dependent);
+                    }
+                    $edges = array_keys($index);
+                }
+                $cache['owners'][$dependent] = $edges;
+                foreach ($edges as $identity) $cache['reverse'][$identity][$dependent] = true;
+            }
         }
-        foreach ($feature['force'] ?? [] as $force) $segments = array_merge($segments, self::segmentKeys($force['segments'] ?? null));
-        foreach ($feature['variations'] ?? [] as $variation) {
-            [$nestedSegments, $nestedRequired] = self::overrideDependencies($variation['variableOverrides'] ?? []);
-            $segments = array_merge($segments, $nestedSegments);
-            $required = array_merge($required, $nestedRequired);
-        }
-        return [array_unique($segments), array_unique($required)];
     }
 
-    private static function globalVariableDependencies(array $variable): array
+    private static function updateIndex(array &$cache, array $current, ?array $incoming, array $previous): void
     {
-        $segments = [];
-        $required = self::requiredFeatureKeys($variable['requiredFeatures'] ?? null);
-        foreach ($variable['overrides'] ?? [] as $override) {
-            $segments = array_merge($segments, self::segmentKeys($override['segments'] ?? null));
-            $required = array_merge($required, self::requiredFeatureKeys($override['requiredFeatures'] ?? null));
+        $rebuild = $incoming === null;
+        $incoming = $incoming ?? $current;
+        $reused = [];
+        foreach (['segments' => 'segment', 'features' => 'feature', 'variables' => 'variable'] as $name => $kind) {
+            foreach ($incoming[$name] ?? [] as $key => $entity) {
+                $owner = json_encode([$kind, (string) $key], JSON_THROW_ON_ERROR);
+                // Hash equality alone cannot establish unchanged dependency edges.
+                // Numeric keys retain array_merge's existing reindexing behaviour.
+                if (($rebuild || is_string($key)) && isset($previous[$name][$key])) {
+                    try {
+                        if (self::isComparable($previous[$name][$key]) && $previous[$name][$key] === $entity) $reused[$owner] = $cache['owners'][$owner] ?? [];
+                    } catch (\Error $error) {
+                        // Recursive native metadata need not be comparable to index selectors.
+                    }
+                }
+                if (!$rebuild) self::removeOwner($cache, $owner);
+            }
         }
-        return [array_unique($segments), array_unique($required)];
+        if ($rebuild) $cache = ['reverse' => [], 'owners' => []];
+        // Reinsert even reused edges in incoming order to retain traversal order.
+        self::indexDatafile($cache, $incoming, $reused);
+    }
+
+    /**
+     * Before PHP 8.4, comparing an array that contains itself is a fatal error no catch can stop.
+     * Only the left operand needs checking. A conservative bound skips such host metadata.
+     */
+    private static function isComparable($value, int $depth = 0): bool
+    {
+        if (PHP_VERSION_ID >= 80400 || !is_array($value)) return true;
+        if ($depth > 64) return false;
+        foreach ($value as $item) {
+            if (!self::isComparable($item, $depth + 1)) return false;
+        }
+        return true;
+    }
+
+    private static function removeOwner(array &$cache, string $owner): void
+    {
+        foreach ($cache['owners'][$owner] ?? [] as $identity) {
+            unset($cache['reverse'][$identity][$owner]);
+            if (empty($cache['reverse'][$identity])) unset($cache['reverse'][$identity]);
+        }
+        unset($cache['owners'][$owner]);
+    }
+
+    private static function addDependencyChanges(array &$features, array &$variables, array $changedSegments, array $index): void
+    {
+        $queue = [];
+        $featureSet = [];
+        $variableSet = [];
+        // Only strings match the decoded identities strictly. Numeric array keys
+        // must retain their existing integer and string notification entries.
+        foreach ($features as $key) if (is_string($key)) $featureSet[$key] = true;
+        foreach ($variables as $key) if (is_string($key)) $variableSet[$key] = true;
+        $seeds = [];
+        foreach (['feature' => $features, 'variable' => $variables, 'segment' => $changedSegments] as $kind => $keys) {
+            foreach ($keys as $key) {
+                $identity = json_encode([$kind, (string) $key], JSON_THROW_ON_ERROR);
+                $queue[] = $identity;
+                $seeds[$identity] = true;
+                $key = (string) $key;
+                if ($kind === 'feature' && !isset($featureSet[$key])) {
+                    $features[] = $key;
+                    $featureSet[$key] = true;
+                }
+                if ($kind === 'variable' && !isset($variableSet[$key])) {
+                    $variables[] = $key;
+                    $variableSet[$key] = true;
+                }
+            }
+        }
+        $seen = [];
+        for ($cursor = 0; $cursor < count($queue); $cursor++) {
+            $identity = $queue[$cursor];
+            if (isset($seen[$identity])) continue;
+            $seen[$identity] = true;
+            if (!isset($seeds[$identity])) {
+                [$kind, $key] = json_decode($identity, true, 512, JSON_THROW_ON_ERROR);
+                if ($kind === 'feature' && !isset($featureSet[$key])) {
+                    $features[] = $key;
+                    $featureSet[$key] = true;
+                }
+                if ($kind === 'variable' && !isset($variableSet[$key])) {
+                    $variables[] = $key;
+                    $variableSet[$key] = true;
+                }
+            }
+            foreach ($index[$identity] ?? [] as $dependent => $_) $queue[] = $dependent;
+        }
     }
 }

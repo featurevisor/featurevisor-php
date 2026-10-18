@@ -126,10 +126,10 @@ final class JavaScriptAlignmentTest extends TestCase
         ]);
 
         $evaluation = $featurevisor->evaluateFlag('test', ['userId' => '1']);
-        self::assertSame('error', $evaluation['reason']);
-        self::assertInstanceOf(\Throwable::class, $evaluation['error']);
+        self::assertSame('no_match', $evaluation['reason']);
+        self::assertArrayNotHasKey('error', $evaluation);
         self::assertContains('conditions_parse_error', array_column($diagnostics, 'code'));
-        self::assertContains('evaluation_error', array_column($diagnostics, 'code'));
+        self::assertNotContains('evaluation_error', array_column($diagnostics, 'code'));
     }
 
     public function testTypedArrayAndObjectGettersDoNotOverlap(): void
@@ -159,7 +159,7 @@ final class JavaScriptAlignmentTest extends TestCase
             },
             'modules' => [[
                 'name' => 'counter',
-                'before' => static function (array $options) use (&$beforeCalls): array {
+                'beforeEvaluation' => static function (array $options) use (&$beforeCalls): array {
                     $beforeCalls++;
                     return $options;
                 },

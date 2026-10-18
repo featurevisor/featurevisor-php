@@ -12,7 +12,7 @@ class CompareVersions
         $n1 = self::validateAndParse($v1);
         $n2 = self::validateAndParse($v2);
 
-        // pop off the patch
+        // Separate the prerelease from the core components
         $p1 = array_pop($n1);
         $p2 = array_pop($n2);
 
@@ -21,10 +21,10 @@ class CompareVersions
         if ($r !== 0) return $r;
 
         // validate pre-release
-        if ($p1 && $p2) {
-            return self::compareSegments(explode('.', $p1), explode('.', $p2));
-        } elseif ($p1 || $p2) {
-            return $p1 ? -1 : 1;
+        if ($p1 !== null && $p2 !== null) {
+            return self::compareSegments(explode('.', $p1), explode('.', $p2), true);
+        } elseif ($p1 !== null || $p2 !== null) {
+            return $p1 !== null ? -1 : 1;
         }
 
         return 0;
@@ -32,7 +32,7 @@ class CompareVersions
 
     private static function validateAndParse(string $version): array
     {
-        if (!preg_match(self::$semver, $version, $match, PREG_UNMATCHED_AS_NULL)) {
+        if (!preg_match(self::$semver, $version, $match, PREG_UNMATCHED_AS_NULL) || $match[0] !== $version) {
             throw new \Exception("Invalid argument not valid semver ('$version' received)");
         }
 
@@ -45,33 +45,28 @@ class CompareVersions
         return $s === '*' || $s === 'x' || $s === 'X';
     }
 
-    private static function forceType($a, $b): array
+    private static function compareStrings(string $a, string $b, bool $prerelease = false): int
     {
-        return gettype($a) !== gettype($b) ? [strval($a), strval($b)] : [$a, $b];
+        if (!$prerelease && (self::isWildcard($a) || self::isWildcard($b))) return 0;
+        $an = preg_match('/\A[0-9]+\z/', $a) === 1;
+        $bn = preg_match('/\A[0-9]+\z/', $b) === 1;
+        if ($an && $bn) {
+            $a = ltrim($a, '0');
+            $b = ltrim($b, '0');
+            if (strlen($a) !== strlen($b)) return strlen($a) <=> strlen($b);
+        } elseif ($prerelease && $an !== $bn) {
+            return $an ? -1 : 1;
+        }
+        return strcmp($a, $b) <=> 0;
     }
 
-    private static function tryParse(string $v)
-    {
-        return preg_match('/^\d+$/', $v) ? intval($v) : $v;
-    }
-
-    private static function compareStrings(string $a, string $b): int
-    {
-        if (self::isWildcard($a) || self::isWildcard($b)) return 0;
-
-        list($ap, $bp) = self::forceType(self::tryParse($a), self::tryParse($b));
-
-        if ($ap > $bp) return 1;
-        if ($ap < $bp) return -1;
-        return 0;
-    }
-
-    private static function compareSegments($a, $b): int
+    private static function compareSegments($a, $b, bool $prerelease = false): int
     {
         $maxLength = max(count($a), count($b));
 
         for ($i = 0; $i < $maxLength; $i++) {
-            $r = self::compareStrings($a[$i] ?? '0', $b[$i] ?? '0');
+            if ($prerelease && ($i === count($a) || $i === count($b))) return count($a) <=> count($b);
+            $r = self::compareStrings($a[$i] ?? '0', $b[$i] ?? '0', $prerelease);
             if ($r !== 0) return $r;
         }
 

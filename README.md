@@ -1,15 +1,13 @@
 # Featurevisor PHP SDK <!-- omit in toc -->
 
-This is a port of Featurevisor [Javascript SDK](https://featurevisor.com/docs/sdks/javascript/) v3.x to PHP, providing a way to evaluate feature flags, variations, and variables in your PHP applications.
-
-This SDK is compatible with [Featurevisor](https://featurevisor.com/) v3.0 projects and v2 datafiles.
+Use the Featurevisor PHP SDK to evaluate flags, variations and variables in PHP applications.
 
 ## Table of contents <!-- omit in toc -->
 
 - [Installation](#installation)
-- [Public API](#public-api)
 - [Initialization](#initialization)
-- [Evaluation types](#evaluation-types)
+  - [Public API](#public-api)
+  - [Evaluation types](#evaluation-types)
 - [Context](#context)
   - [Setting initial context](#setting-initial-context)
   - [Setting after initialization](#setting-after-initialization)
@@ -18,9 +16,12 @@ This SDK is compatible with [Featurevisor](https://featurevisor.com/) v3.0 proje
 - [Check if enabled](#check-if-enabled)
 - [Getting variation](#getting-variation)
 - [Getting variables](#getting-variables)
+  - [Getting feature variables](#getting-feature-variables)
   - [Type specific methods](#type-specific-methods)
-- [Getting all evaluations](#getting-all-evaluations)
-- [Sticky features and variables](#sticky-features-and-variables)
+  - [Getting global variables](#getting-global-variables)
+  - [Conditions and composition](#conditions-and-composition)
+- [Getting evaluations](#getting-evaluations)
+- [Sticky](#sticky)
   - [Initialize with sticky](#initialize-with-sticky)
   - [Set sticky afterwards](#set-sticky-afterwards)
 - [Setting datafile](#setting-datafile)
@@ -28,7 +29,6 @@ This SDK is compatible with [Featurevisor](https://featurevisor.com/) v3.0 proje
   - [Replacing](#replacing)
   - [Loading datafiles on demand](#loading-datafiles-on-demand)
   - [Updating datafile](#updating-datafile)
-- [Evaluation details](#evaluation-details)
 - [Diagnostics](#diagnostics)
   - [Levels](#levels)
   - [Handler](#handler)
@@ -37,6 +37,7 @@ This SDK is compatible with [Featurevisor](https://featurevisor.com/) v3.0 proje
   - [`context_set`](#context_set)
   - [`sticky_features_set` and `sticky_variables_set`](#sticky_features_set-and-sticky_variables_set)
   - [`error`](#error)
+- [Evaluation details](#evaluation-details)
 - [Modules](#modules)
   - [Defining a module](#defining-a-module)
   - [Registering modules](#registering-modules)
@@ -54,6 +55,7 @@ This SDK is compatible with [Featurevisor](https://featurevisor.com/) v3.0 proje
   - [Test](#test)
   - [Benchmark](#benchmark)
   - [Assess distribution](#assess-distribution)
+- [GitHub repositories](#github-repositories)
 - [Development of this package](#development-of-this-package)
   - [Setting up](#setting-up)
   - [Running tests](#running-tests)
@@ -64,13 +66,52 @@ This SDK is compatible with [Featurevisor](https://featurevisor.com/) v3.0 proje
 
 ## Installation
 
+Upgrading an existing application? Follow the [PHP migration guide](https://featurevisor.com/docs/migrations/v4/php/).
+
 The Featurevisor PHP SDK requires PHP 8.0 or newer. Install it using [Composer](https://getcomposer.org/):
 
-```
-$ composer require featurevisor/featurevisor-php
+```bash
+composer require featurevisor/featurevisor-php:^4.0
 ```
 
-## Public API
+## Initialization
+
+The SDK can be initialized by passing [datafile](https://featurevisor.com/docs/building-datafiles/) content directly:
+
+```php
+<?php
+
+use Featurevisor\Featurevisor;
+
+require 'vendor/autoload.php';
+
+$datafileUrl = "https://cdn.yoursite.com/featurevisor-all.json";
+
+$datafileContent = @file_get_contents($datafileUrl);
+if ($datafileContent === false) {
+  throw new RuntimeException("Could not load datafile: " . $datafileUrl);
+}
+
+// Validate JSON before initialization, keeping the original string for the SDK.
+json_decode($datafileContent, false, 512, JSON_THROW_ON_ERROR);
+
+$f = Featurevisor::createFeaturevisor([
+  "datafile" => $datafileContent
+]);
+try {
+  echo $f->isEnabled("checkout", ["userId" => "123"]) ? "true\n" : "false\n";
+} finally {
+  $f->close();
+}
+```
+
+The HTTP stream requires `allow_url_fopen` and rejects HTTP error responses by default. The explicit check turns a failed read into an exception. Invalid JSON also throws. Handle these exceptions at your application's startup boundary. For a local datafile, pass its path to `file_get_contents` instead.
+
+Passing the raw JSON string is recommended. It preserves the distinction between JSON objects and arrays, including empty objects and objects whose only key is numeric. This lets compiled mutation and variable condition paths follow JavaScript container semantics exactly. Detailed evaluations retain preserved JSON objects as `stdClass` values. Public getters and the OpenFeature provider recursively adapt them to PHP arrays for compatibility.
+
+The SDK also accepts decoded associative arrays. Non-list associative arrays are treated as objects and lists are treated as arrays, regardless of how a partial datafile was loaded. PHP cannot distinguish `{}` from `[]`, or `{"0": "value"}` from `["value"]`, after `json_decode($json, true)`. The same limitation applies to sticky values and other runtime values supplied as PHP arrays. Pass the raw JSON datafile or use `stdClass`, such as `(object) []`, for ambiguous native object values. This avoids evaluation behaviour changing when JSON and array datafile patches are mixed.
+
+### Public API
 
 The main runtime API is `Featurevisor::createFeaturevisor()`:
 
@@ -86,40 +127,24 @@ Most applications only need this factory and the returned `Featurevisor` instanc
 
 Treat an instance as request-owned in normal PHP applications. If a long-running parallel runtime shares an instance, serialize calls that mutate or close it. Module, event, and diagnostic callbacks are responsible for synchronizing mutable state that they capture.
 
-## Initialization
+### Evaluation types
 
-The SDK can be initialized by passing [datafile](https://featurevisor.com/docs/building-datafiles/) content directly:
+Featurevisor evaluates four kinds of values:
 
-```php
-<?php
-
-use Featurevisor\Featurevisor;
-
-$datafileUrl = "https://cdn.yoursite.com/datafile.json";
-
-$datafileContent = file_get_contents($datafileUrl);
-$datafileContent = json_decode($datafileContent, true);
-
-$f = Featurevisor::createFeaturevisor([
-  "datafile" => $datafileContent
-]);
-```
-
-## Evaluation types
-
-We can evaluate 3 types of values against a particular [feature](https://featurevisor.com/docs/features/):
-
-- [**Flag**](#check-if-enabled) (`boolean`): whether the feature is enabled or not
+- [**Flag**](#check-if-enabled) (`bool`): whether the feature is enabled or not
 - [**Variation**](#getting-variation) (`string`): the variation of the feature (if any)
-- [**Variables**](#getting-variables): variable values of the feature (if any)
+- [**Feature variable**](#getting-feature-variables): a configuration value owned by a feature
+- [**Global variable**](#getting-global-variables): a configuration value evaluated independently of a feature
 
 These evaluations are run against the provided context.
 
 ## Context
 
-Contexts are [attribute](https://featurevisor.com/docs/attributes) values that we pass to SDK for evaluating [features](https://featurevisor.com/docs/features) against.
+Contexts are [attribute](https://featurevisor.com/docs/attributes) values you pass to the SDK for evaluating [features](https://featurevisor.com/docs/features) against.
 
-Think of the conditions that you define in your [segments](https://featurevisor.com/docs/segments/), which are used in your feature's [rules](https://featurevisor.com/docs/features/#rules).
+Conditions compare these attributes using the [operators](https://featurevisor.com/docs/operators/), including `empty` and `notEmpty`.
+
+Date comparisons accept portable timestamp strings and `DateTimeInterface` values. Offsets must stay within 14 hours and both local and UTC years within 0001 to 9999. Fractions are truncated to milliseconds. Invalid values make both `before` and `after` return `false`.
 
 They are plain objects:
 
@@ -131,11 +156,9 @@ $context = [
 ];
 ```
 
-Context can be passed to SDK instance in various different ways, depending on your needs:
-
 ### Setting initial context
 
-You can set context at the time of initialization:
+Set context when you create the instance:
 
 ```php
 use Featurevisor\Featurevisor;
@@ -152,7 +175,7 @@ This is useful for values that don't change too frequently and available at the 
 
 ### Setting after initialization
 
-You can also set more context after the SDK has been initialized:
+Add context later:
 
 ```php
 $f->setContext([
@@ -165,7 +188,7 @@ This will merge the new context with the existing one (if already set).
 
 ### Replacing existing context
 
-If you wish to fully replace the existing context, you can pass `true` in second argument:
+Replace the context by passing `true` as the second argument:
 
 ```php
 $f->setContext(
@@ -181,7 +204,7 @@ $f->setContext(
 
 ### Manually passing context
 
-You can optionally pass additional context manually for each and every evaluation separately, without needing to set it to the SDK instance affecting all evaluations:
+Pass context to one evaluation without changing the instance context:
 
 ```php
 $context = [
@@ -189,22 +212,20 @@ $context = [
   "country" => "nl",
 ];
 
-$isEnabled = $f->isEnabled('my_feature', $context);
-$variation = $f->getVariation('my_feature', $context);
-$featureVariable = $f->getVariable('my_feature', 'my_variable', $context);
+$isEnabled = $f->isEnabled('checkout', $context);
+$variation = $f->getVariation('checkout', $context);
+$featureVariable = $f->getVariable('checkout', 'bgColor', $context);
 $globalVariable = $f->getVariable('supportEmail', $context);
 ```
 
 When manually passing context, it will merge with existing context set to the SDK instance before evaluating the specific value.
 
-Further details for each evaluation types are described below.
-
 ## Check if enabled
 
-Once the SDK is initialized, you can check if a feature is enabled or not:
+Check whether a feature is enabled:
 
 ```php
-$featureKey = 'my_feature';
+$featureKey = 'checkout';
 
 $isEnabled = $f->isEnabled($featureKey);
 
@@ -213,7 +234,7 @@ if ($isEnabled) {
 }
 ```
 
-You can also pass additional context per evaluation:
+Pass additional context to one evaluation:
 
 ```php
 $isEnabled = $f->isEnabled($featureKey, [
@@ -223,10 +244,10 @@ $isEnabled = $f->isEnabled($featureKey, [
 
 ## Getting variation
 
-If your feature has any [variations](https://featurevisor.com/docs/features/#variations) defined, you can evaluate them as follows:
+Evaluate a feature's [variations](https://featurevisor.com/docs/features/#variations):
 
 ```php
-$featureKey = 'my_feature';
+$featureKey = 'checkout';
 
 $variation = $f->getVariation($featureKey);
 
@@ -237,7 +258,7 @@ if ($variation === "treatment") {
 }
 ```
 
-Additional context per evaluation can also be passed:
+Pass additional context to one evaluation:
 
 ```php
 $variation = $f->getVariation($featureKey, [
@@ -247,7 +268,9 @@ $variation = $f->getVariation($featureKey, [
 
 ## Getting variables
 
-Your features may also include [variables](https://featurevisor.com/docs/features/#variables), which can be evaluated as follows:
+### Getting feature variables
+
+Evaluate a feature's [variables](https://featurevisor.com/docs/features/#variables):
 
 ```php
 $variableKey = 'bgColor';
@@ -255,7 +278,7 @@ $variableKey = 'bgColor';
 $bgColorValue = $f->getVariable($featureKey, $variableKey);
 ```
 
-Additional context per evaluation can also be passed:
+Pass additional context to one evaluation:
 
 ```php
 $bgColorValue = $f->getVariable($featureKey, $variableKey, [
@@ -271,13 +294,17 @@ Next to generic `getVariable()` methods, there are also type specific methods av
 $f->getVariableBoolean($featureKey, $variableKey, $context = []);
 $f->getVariableString($featureKey, $variableKey, $context = []);
 $f->getVariableInteger($featureKey, $variableKey, $context = []);
-$f->getVariableDouble($featureKey, $variableKey, $context = []);
+$f->getVariableNumber($featureKey, $variableKey, $context = []);
 $f->getVariableArray($featureKey, $variableKey, $context = []);
 $f->getVariableObject($featureKey, $variableKey, $context = []);
 $f->getVariableJSON($featureKey, $variableKey, $context = []);
 ```
 
-Type specific methods do not coerce values. `getVariableInteger()` returns `null` for the string `"1"`, and boolean getters return `null` for non-boolean values.
+Type specific methods do not coerce values. `getVariableInteger()` returns `null` for the string `"1"`, and boolean getters return `null` for non-boolean values. Object and JSON type specific getters recursively adapt preserved JSON objects to associative PHP arrays.
+
+`getVariableNumber()` reads a variable of type `number` as a `float`, whether it holds `3` or `4.5`. Datafiles built before v4 call that type `double`, and it reads the same way. The v3 name `getVariableDouble()` was removed in v4.
+
+### Getting global variables
 
 Global variables use the same methods without a feature key:
 
@@ -287,11 +314,71 @@ $evaluation = $f->evaluateVariable('supportEmail', ['country' => 'nl']);
 $settings = $f->getVariableObject('checkoutSettings');
 ```
 
-Global variables honour sticky values, required features, and the first matching override. When an override contains both conditions and segments, both must match.
+Conditions, composition and overrides are applied for you. See [Variables](https://featurevisor.com/docs/variables/#global-variables), [Conditions](https://featurevisor.com/docs/conditions/) and [Composition](https://featurevisor.com/docs/variables/#compose-values) for authoring guidance.
 
-## Getting all evaluations
+When an override uses continuation, the SDK applies its mutations in order without changing the stored default. Supported operations are `set`, `append`, `prepend`, `appendUnique`, `removeValue`, `before`, `after`, and `remove`. Detailed evaluations expose every matched path in `variableOverridePaths`:
 
-You can get evaluations of all features available in the SDK instance:
+```php
+$evaluation = $f->evaluateVariable('paymentPolicy', ['country' => 'nl']);
+
+$value = $evaluation['variableValue'];
+$matchedPaths = $evaluation['variableOverridePaths'] ?? [];
+```
+
+Module callbacks wrap the complete accumulated evaluation once. Sticky values and caller defaults continue to bypass or follow normal evaluation precedence.
+
+Treat sticky feature and variable maps, including nested values passed to the SDK or returned by modules, as read only during evaluation. Use the SDK setters to change owned sticky state. PHP module callbacks compare sticky arrays by value: a newly built array equal to the incoming one is treated as unchanged. If a setter then changes the owner's sticky state during that evaluation, nested prerequisites read the new owner state, not the equal array returned by the module. A different valued module replacement remains authoritative.
+
+Modules should return the same result for the same input during one evaluation. Pass values that change through context.
+
+### Conditions and composition
+
+Schema version `"4"` uses one condition language for segments, feature and global variable root gates, force entries, traffic and variable overrides. Leaves compare attributes, reference a literal segment key, check a feature's enabled state and optional variation, or compare an ordinary variable getter result. Variable leaves may name their feature owner and a compiled path such as `['items', 0, 'enabled']`.
+
+Arrays imply AND. Groups use `and`, `or` and `not`. NOT negates the AND of its direct children. Empty expressions are false. Authored order, short circuiting and explicit null values are preserved.
+
+Features evaluate sticky state, force, the root gate, traffic and variable overrides in that order. Global variables evaluate sticky state, the root gate, composition sources when present, then overrides. Unmet root gates report `conditions_unmet` and expose the normalized expression in `conditions`. Variation and feature variable disabled reasons are unchanged.
+
+A compiled global variable may assemble ordinary getter results or alias one source:
+
+```php
+$datafileContent = [
+    'schemaVersion' => '4',
+    'revision' => 'composition',
+    'segments' => [],
+    'features' => [],
+    'variables' => [
+        'policy' => ['type' => 'object', 'defaultValue' => (object) ['limit' => 50]],
+        'screen' => ['type' => 'object', 'compose' => [
+            ['key' => 'policy', 'variable' => 'policy'],
+        ]],
+        'policyAlias' => ['type' => 'object', 'compose' => 'policy'],
+    ],
+];
+$f = Featurevisor::createFeaturevisor(['datafile' => $datafileContent]);
+try {
+    $screen = $f->getVariable('screen');
+    $policy = $f->getVariable('policyAlias');
+} finally {
+    $f->close();
+}
+```
+
+The list form returns a fresh outer object with literal property names. References can read global variables, feature variables, flags or variations. The string form aliases one literal global variable key without wrapping its value. False, zero, empty strings, arrays and null remain source values. JSON is decoded exactly once, including alias chains and strings resembling JSON.
+
+Compositions have no `defaultValue` or `useDefaultWhenDisabled`. Optional root conditions and `disabledValue` are supported. A missed gate skips every source and override, returning the disabled value or null. Whole sticky state also bypasses source reads. Otherwise all sources are read before the existing override program runs. Evaluations report `variable_composed`, or `variable_override_rule` when an override matches.
+
+Sources use effective context, modules and child sticky state without inheriting an outer explicit default. The SDK preserves JSON object and array containers internally, including empty and numeric property `stdClass` objects. Detailed composition evaluations retain those objects. Ordinary public getters and the provider adapt them to PHP arrays as usual. Mutations copy changed paths without changing source, sibling or sticky values.
+
+Features, segments, variables and composition share request scoped cycle detection and a combined bound of 256 dependency handoffs. Dependency errors fail the whole evaluation, never publishing a partial composition. Completed ordinary getter null and false fallbacks remain ordinary values.
+
+Schema version `"2"` selectors normalize eagerly before merging, retaining informational version metadata and leaving caller data unchanged. Schema version `"4"` entities normalize lazily on their first read. Partial updates invalidate only incoming entities. Replacement clears all normalized entity caches.
+
+Malformed stringified selector JSON fails the whole selector, including through NOT and segment aliases, without rejecting the accepted datafile. The `conditions_parse_error` error diagnostic is reported once per selector per incoming entity load. It is eager for schema version `"2"` and lazy for schema version `"4"`. Details contain exactly `conditions`, `entityType` and `entityKey`. Accepted data is stored before eager diagnostics, and lazy results are cached before diagnostic callbacks, allowing safe reentry.
+
+## Getting evaluations
+
+Evaluate all features available in the instance:
 
 ```php
 $allEvaluations = $f->getFeatureEvaluations($context = []);
@@ -299,7 +386,7 @@ $globalVariables = $f->getVariableEvaluations($context = []);
 
 print_r($allEvaluations);
 // [
-//   myFeature: [
+//   checkout: [
 //     enabled: true,
 //     variation: "control",
 //     variables: [
@@ -316,9 +403,9 @@ print_r($allEvaluations);
 
 This is handy especially when you want to pass all evaluations from a backend application to the frontend.
 
-## Sticky features and variables
+## Sticky
 
-For the lifecycle of the SDK instance in your application, you can set some features with sticky values, meaning that they will not be evaluated against the fetched [datafile](https://featurevisor.com/docs/building-datafiles/):
+Set sticky values to take precedence over feature evaluation against the [datafile](https://featurevisor.com/docs/building-datafiles/):
 
 Sticky values belong to an SDK or child instance. Evaluation options do not accept sticky overrides. Pass `stickyFeatures` or `stickyVariables` when a child needs its own state.
 
@@ -329,7 +416,7 @@ use Featurevisor\Featurevisor;
 
 $f = Featurevisor::createFeaturevisor([
   "stickyFeatures" => [
-    "myFeatureKey" => [
+    "checkout" => [
       "enabled" => true,
 
       // optional
@@ -353,12 +440,12 @@ Once initialized with sticky features, the SDK will look for values there first 
 
 ### Set sticky afterwards
 
-You can also set sticky features after the SDK is initialized:
+Set sticky features after initialization:
 
 ```php
 $f->setStickyFeatures(
   [
-    "myFeatureKey" => [
+    "checkout" => [
       "enabled" => true,
       "variation" => 'treatment',
       "variables" => [
@@ -383,50 +470,40 @@ You may also initialize the SDK without passing `datafile`, and set it later on:
 $f->setDatafile($datafileContent);
 ```
 
+`setDatafile` returns `true` when the datafile is accepted, including unchanged content. It returns `false` when the datafile is rejected or the instance is closed. Rejected datafiles leave the last accepted datafile in place. Diagnostics and events keep their existing behaviour.
+
 ### Merging by default
 
 By default, `setDatafile($datafileContent)` merges the incoming datafile with the SDK instance's existing datafile:
 
-- incoming `features` and `segments` override matching keys
-- existing `features` and `segments` that are missing from the incoming datafile are kept
+- incoming `features`, `segments`, and global `variables` override matching keys
+- existing `features`, `segments`, and global `variables` that are missing from the incoming datafile are kept
 - `revision`, `schemaVersion`, and `featurevisorVersion` are taken from the incoming datafile
 
-This means you can call `setDatafile` more than once with different datafiles, and the SDK instance accumulates their features and segments together.
+Call `setDatafile` with different datafiles to merge their features, segments, and global variables.
 
 ### Replacing
 
 To replace the stored datafile completely, pass `true` as the second argument:
 
 ```php
-$f->setDatafile($datafileContent, true);
+$f->setDatafile($datafileContent, true); // replace
 ```
 
 ### Loading datafiles on demand
 
-Because merging is the default, a single SDK instance can start with a small datafile and load more datafiles later as your application needs them, instead of downloading every feature upfront.
-
-This pairs well with [targets](https://featurevisor.com/docs/targets/), where each target produces a smaller datafile for a specific part of your application:
+Merge datafiles for different [targets](https://featurevisor.com/docs/targets/) into the same instance. Here, the two datafile values have already been loaded and validated by your application from the same published release:
 
 ```php
-$f = Featurevisor::createFeaturevisor([]);
-
-function loadDatafile($f, string $target): void {
-  $url = "https://cdn.yoursite.com/production/featurevisor-$target.json";
-  $datafile = json_decode(file_get_contents($url), true);
-
-  // merges into whatever was loaded before
-  $f->setDatafile($datafile);
-}
-
-loadDatafile($f, 'products');
-
-// later, when the user reaches checkout
-loadDatafile($f, 'checkout');
+$f->setDatafile($productsDatafile);
+$f->setDatafile($checkoutDatafile);
 ```
+
+Use immutable release URLs, check HTTP responses and keep shared dependencies consistent. See [Loading datafiles on demand](https://featurevisor.com/docs/use-cases/on-demand-datafiles/) for the complete loading and refresh flow.
 
 ### Updating datafile
 
-You can set the datafile as many times as you want in your application, which will result in emitting a [`datafile_set`](#datafile-set) event that you can listen and react to accordingly.
+Each accepted datafile update emits a [`datafile_set`](#datafile-set) event. Subscribe to react to updates.
 
 The triggers for setting the datafile again can be:
 
@@ -470,12 +547,11 @@ Every diagnostic has `level`, `code`, `message`, and an object-shaped `details` 
 
 Diagnostic handlers are isolated from SDK behaviour. An exception in a handler does not stop other handlers or evaluations.
 
-
 ## Events
 
-Featurevisor SDK implements a simple event emitter that allows you to listen to events that happen in the runtime.
+Subscribe to SDK events to respond to context, sticky state and datafile changes.
 
-You can listen to these events that can occur at various stages in your application:
+Subscribe to instance lifecycle events:
 
 ### `datafile_set`
 
@@ -543,7 +619,7 @@ The `error` event is emitted for diagnostics whose level is `error`.
 
 ## Evaluation details
 
-Besides logging with debug level enabled, you can also get more details about how the feature variations and variables are evaluated in the runtime against given context:
+Inspect how variations and variables are evaluated against a context:
 
 ```php
 // flag
@@ -580,9 +656,16 @@ And optionally these properties depending on whether you are evaluating a featur
 - `variableSchema`: the variable schema
 - `variableOverrideKey`: the matched override key
 - `variableOverridePath`: the full path of a matched nested override
+- `variableOverridePaths`: all matched paths in an accumulating global variable program
 - `variableOverrideIndex`: the flattened override index
+- `conditions`: the normalized root expression when its gate prevents evaluation
+- `variable`: the global variable definition when available
 
 ## Modules
+
+The before evaluation and after evaluation phases each use the module membership at the start of that phase. Where an evaluation uses bucketing, the bucket key and bucket value phases each use their own starting membership. Adding or removing a module during a phase does not change the iteration already in progress. The next phase uses the membership then installed. A module added before the after phase can receive after callbacks for evaluations already in progress, even if it did not receive their before callbacks. A module removed before the after phase receives no after callback.
+
+Module options expose `dependencyOf` on prerequisite reads. It identifies the immediate requesting evaluation with `type`, optional `featureKey` and optional `variableKey`. Application calls have no requester marker.
 
 Modules allow you to intercept the evaluation process, report diagnostics, and customize behaviour further as per your needs.
 
@@ -669,13 +752,13 @@ $myCustomModule = [
 ];
 ```
 
-For feature evaluations, all `before` callbacks run in registration order, followed by all `beforeEvaluation` callbacks. After evaluation and caller defaults, all `afterEvaluation` callbacks run, followed by all `after` callbacks. Global variable evaluations use only `beforeEvaluation` and `afterEvaluation`. Required feature checks run through the complete module pipeline, and transformed defaults are preserved.
+All `beforeEvaluation` callbacks run in registration order. After evaluation and caller defaults, all `afterEvaluation` callbacks run in registration order. Condition and composition dependencies use the same module pipeline. A global accumulation program still invokes each callback only once for its final result.
 
-`before` and `after` remain available as deprecated feature-only compatibility callbacks. Use `beforeEvaluation` and `afterEvaluation` for new modules so the same callbacks can handle feature and global variable evaluations.
+Internal reads carry `dependencyOf` identifying the immediate requester and `dependencyPurpose` set to `condition` or `composition`. Direct application calls carry neither. Memoization separates purposes, requesters, context and state changes. Condition snapshots are owned. Composition memoization follows ordinary getter ownership without an additional deep copy. Tracking callbacks should normally skip condition reads, while composition reads consume real values. Private request state is never exposed to callbacks.
 
 ### Registering modules
 
-You can register modules at the time of SDK initialization:
+Register modules when you create the instance:
 
 ```php
 use Featurevisor\Featurevisor;
@@ -715,12 +798,12 @@ $childF = $f->spawn([
 ]);
 ```
 
-Now you can pass the child instance where your individual request is being handled, and you can continue to evaluate features targeting that specific user alone:
+Pass the child instance to the request handler to evaluate features for that user:
 
 ```php
-$isEnabled = $childF->isEnabled('my_feature');
-$variation = $childF->getVariation('my_feature');
-$variableValue = $childF->getVariable('my_feature', 'my_variable');
+$isEnabled = $childF->isEnabled('checkout');
+$variation = $childF->getVariation('checkout');
+$variableValue = $childF->getVariable('checkout', 'bgColor');
 $globalVariableValue = $childF->getVariable('supportEmail');
 ```
 
@@ -738,7 +821,7 @@ Similar to parent SDK, child instances also support several additional methods:
 - `getVariableBoolean`
 - `getVariableString`
 - `getVariableInteger`
-- `getVariableDouble`
+- `getVariableNumber`
 - `getVariableArray`
 - `getVariableObject`
 - `getVariableJSON`
@@ -755,70 +838,14 @@ Both primary and child instances support a `.close()` method. The primary instan
 $f->close();
 ```
 
-## CLI usage
-
-This package also provides a CLI tool for running your Featurevisor project's test specs and benchmarking against this PHP SDK:
-
-All three commands accept repeatable `--target=<target>` options. `test` builds only the selected Target datafiles and runs untargeted assertions plus assertions for those targets. `benchmark` and `assess-distribution` run independently against every selected Target datafile. Without `--target`, existing project-wide behaviour is preserved. Project definitions, test specs, Target discovery, and datafile generation continue to come from the Node.js CLI.
-
-### Test
-
-Learn more about testing [here](https://featurevisor.com/docs/testing/).
-
-```
-$ vendor/bin/featurevisor test --projectDirectoryPath="/absolute/path/to/your/featurevisor/project"
-```
-
-Additional options that are available:
-
-```
-$ vendor/bin/featurevisor test \
-    --projectDirectoryPath="/absolute/path/to/your/featurevisor/project" \
-    --quiet|verbose \
-    --onlyFailures \
-    --keyPattern="myFeatureKey" \
-    --assertionPattern="#1"
-```
-
-If assertions include `target`, the runner builds and selects the corresponding Target datafile automatically via `npx featurevisor build --target=<target> --environment=<env> --json`.
-
-### Benchmark
-
-Learn more about benchmarking [here](https://featurevisor.com/docs/cli/#benchmarking).
-
-```
-$ vendor/bin/featurevisor benchmark \
-    --projectDirectoryPath="/absolute/path/to/your/featurevisor/project" \
-    --environment="production" \
-    --feature="myFeatureKey" \
-    --context='{"country": "nl"}' \
-    --n=1000
-```
-
-### Assess distribution
-
-Learn more about assessing distribution [here](https://featurevisor.com/docs/cli/#assess-distribution).
-
-```
-$ vendor/bin/featurevisor assess-distribution \
-    --projectDirectoryPath="/absolute/path/to/your/featurevisor/project" \
-    --environment=production \
-    --feature=foo \
-    --variation \
-    --context='{"country": "nl"}' \
-    --populateUuid=userId \
-    --populateUuid=deviceId \
-    --n=1000
-```
-
 ## OpenFeature
 
-The provider targets OpenFeature PHP SDK `2.x`. OpenFeature remains optional and is not installed or loaded by the base Featurevisor SDK.
+The provider is compatible with OpenFeature PHP SDK `2.x`, tested with `2.0.0` and `2.3.0`. OpenFeature remains optional and is not installed or loaded by the base Featurevisor SDK.
 
 ### Installation
 
 ```bash
-composer require featurevisor/featurevisor-php open-feature/sdk:^2.2
+composer require featurevisor/featurevisor-php:^4.0 open-feature/sdk:^2.3
 ```
 
 ### Provider setup
@@ -895,15 +922,17 @@ $provider = new OpenFeatureProvider(
 
 OpenFeature context attributes are copied without mutating the incoming context. Nested arrays are preserved. Dates are normalized to UTC ISO strings with millisecond precision, matching the JavaScript provider.
 
+The provider distinguishes an absent targeting key from an explicitly empty one when called directly. The upstream OpenFeature PHP client merges contexts using only nonempty targeting keys, so it drops an empty key before the provider receives it. To override an existing targeting field with an empty string through that client, set the configured field itself as an attribute, such as `['userId' => '']`. Clear any inherited nonempty targeting key at its source first, since it would overwrite that attribute again. A narrower empty key may not clear it.
+
 ### Resolution details
 
 The provider maps Featurevisor evaluation results to OpenFeature details:
 
 | Featurevisor result | OpenFeature result |
 | --- | --- |
-| Required feature rule, forced, sticky, or rule match | `TARGETING_MATCH` |
+| Composed variable, forced, sticky or rule match | `TARGETING_MATCH` |
 | Traffic allocation | `SPLIT` |
-| Unmet global variable requirements, disabled variation, or disabled variable | `DISABLED` |
+| Unmet root conditions, disabled variation or disabled variable | `DISABLED` |
 | No match or variable default | `DEFAULT` |
 | Missing feature, variable, or variations | `ERROR` with `FLAG_NOT_FOUND` |
 | Wrong resolver type | `ERROR` with `TYPE_MISMATCH` |
@@ -929,7 +958,7 @@ $provider = new OpenFeatureProvider(
 
 ### Using an existing Featurevisor instance
 
-You can reuse an existing Featurevisor instance:
+Reuse an existing Featurevisor instance:
 
 ```php
 $featurevisor = Featurevisor::createFeaturevisor(['datafile' => $datafileContent]);
@@ -938,13 +967,97 @@ $provider = new OpenFeatureProvider(featurevisor: $featurevisor);
 
 The caller owns an instance passed this way. Calling `$provider->shutdown()` does not close it. Call `$featurevisor->close()` when every consumer is finished with it. When the provider creates the instance from options, the provider owns and closes it. If both are supplied, `$featurevisor` takes precedence over `$options`. Shutdown is safe to call more than once.
 
+An invalid initial datafile returns `PARSE_ERROR` during evaluation, independently of `logLevel`. The upstream PHP provider interface has no registration lifecycle to fail. A valid datafile update clears the error. Shutdown removes provider subscriptions and closes only an owned instance.
+
 See the [OpenFeature provider guide](https://featurevisor.com/docs/sdks/openfeature/) for resolution reasons, errors, lifecycle, and providers for other languages.
 
-## Example application
+## CLI usage
 
-See a complete application using this SDK at [featurevisor-example-php](https://github.com/featurevisor/featurevisor-example-php).
+Install the package with Composer:
+
+```bash
+composer require featurevisor/featurevisor-php:^4.0
+```
+
+Run the commands below from the directory containing `vendor`.
+
+The native test runner requires `@featurevisor/cli` 4.0.0 or later and Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
+
+```bash
+npm install --save-dev @featurevisor/cli@^4.0.0
+```
+
+Project parsing and datafile generation use `npx featurevisor`. Evaluations run through this PHP SDK. The SDK runtime has no Node.js dependency. All three commands accept repeated `--target=<target>` options.
+
+Use the Node.js CLI directly for authoring commands such as `init`, `lint`, `build` and `list`. Native commands delegate project parsing, test expansion and datafile generation to Node.js, then evaluate the results with this SDK.
+
+Options use kebab case, such as `--project-directory-path`. The camelCase forms from earlier releases still work, and `--root-directory-path` is an alias for `--project-directory-path`. Pass values as `--name=value` or `--name value`. Repeat `--target` to select several targets in order. Run `<command> --help` to list every option.
+
+`--n` and `-n` accept both value forms. Repeat `--populate-uuid` for multiple context attributes. Quote JSON and paths containing spaces.
+
+### Test
+
+```bash
+vendor/bin/featurevisor test \
+  --project-directory-path=/path/to/featurevisor-project \
+  --only-failures
+```
+
+See [Testing](https://featurevisor.com/docs/testing/) for authoring specs and [Checks](https://featurevisor.com/docs/testing/#checks) for check syntax and operators.
+
+Useful test options:
+
+- `--key-pattern=<pattern>` and `--assertion-pattern=<pattern>` filter tests.
+- `--entity-type=scenario` selects scenarios. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
+- `--case=<id>` reruns one expanded case. Copy the opaque ID or rerun command from a failure report.
+- `--json --pretty` produces an indented JSON report.
+- `--coverage` reports observed rule and override selections. `--uncovered` lists features and global variables without associated specs.
+- `--only-failures`, `--quiet`, `--verbose` and `--show-datafile` control diagnostic output.
+
+Bootstrap, argument and project discovery failures may produce no JSON report. Check the exit status and standard error as well as any report. Reruns retain the PHP executable and CLI script. Without a project path, rerun from the same project directory.
+
+Printed rerun commands use POSIX shell quoting. JSON reports also include raw argument arrays.
+
+### Benchmark
+
+The examples below use a project without environments. Add `--environment=<name>` if your project configures environments. In a sets project, omit `--set` to run every set or pass `--set=<name>`. Repeat `--target=<key>` to evaluate specific target datafiles. The Node.js CLI validates these options and builds the datafiles. PHP evaluates them. Replace `checkout` with a feature defined in your project.
+
+```bash
+vendor/bin/featurevisor benchmark \
+  --project-directory-path=/path/to/featurevisor-project \
+  --feature=checkout \
+  --context='{"country":"nl"}' \
+  --n=1000
+```
+
+Use `--variation` for a variation or `--variable=<key>` for a feature variable. Omit `--feature` to benchmark a global variable. Do not combine `--variation` with `--variable`. See [Benchmarking](https://featurevisor.com/docs/cli/#benchmarking).
+
+### Assess distribution
+
+```bash
+vendor/bin/featurevisor assess-distribution \
+  --project-directory-path=/path/to/featurevisor-project \
+  --feature=checkout \
+  --populate-uuid=userId \
+  --n=1000
+```
+
+The PHP CLI also accepts `--variation` or `--variable=<key>` to assess a variation or feature variable instead of the enabled state. These selectors are specific to this runner and are not supported by the Node.js `assess-distribution` command. Repeat `--populate-uuid=<key>` to generate UUID values for multiple context attributes. See [Assess distribution](https://featurevisor.com/docs/cli/#assess-distribution).
+
+## GitHub repositories
+
+- SDK: [featurevisor/featurevisor-php](https://github.com/featurevisor/featurevisor-php)
+- Example application: [featurevisor/featurevisor-example-php](https://github.com/featurevisor/featurevisor-example-php)
 
 <!-- FEATUREVISOR_DOCS_END -->
+
+<a id="getting-all-evaluations"></a>
+
+The aggregate evaluation reference has moved to [Getting evaluations](#getting-evaluations).
+
+<a id="sticky-features-and-variables"></a>
+
+The sticky state reference has moved to [Sticky](#sticky).
 
 ## Development of this package
 
@@ -962,6 +1075,10 @@ $ composer install
 $ composer test
 ```
 
+The native tests cover runtime conformance and project integration.
+
+Run `vendor/bin/phpunit tests/ReadmeInitializationTest.php` to execute the actual initialization snippet against a local HTTP fixture. This check also runs in the ordinary SDK suite and CI.
+
 Run the complete local release check with:
 
 ```
@@ -978,8 +1095,10 @@ $ make test-example-1
 
 ### Releasing
 
+The next breaking release is `4.0.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
+
 - Manually create a new release on [GitHub](https://github.com/featurevisor/featurevisor-php/releases)
-- Tag it with a prefix of `v`, like `v3.0.0`
+- Tag it with a prefix of `v`, like `vX.Y.Z`
 - The Packagist workflow notifies [Packagist](https://packagist.org/packages/featurevisor/featurevisor-php) after the tag is pushed
 
 ## License

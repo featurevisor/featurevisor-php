@@ -9,11 +9,30 @@ class Evaluate
     public static function evaluateWithModules(array $opts): array
     {
         try {
+            $session = $opts['__featurevisorSession'] ?? new EvaluationSession();
+            $opts['__featurevisorSession'] = $session;
+            if (!empty($opts['__featurevisorPrerequisite'])) {
+                if (isset($opts['__featurevisorStickyFeaturesSource'])) $opts['stickyFeatures'] = $opts['__featurevisorStickyFeaturesSource']();
+                if (isset($opts['__featurevisorStickyVariablesSource'])) $opts['stickyVariables'] = $opts['__featurevisorStickyVariablesSource']();
+                $opts['dependencyOf'] = $session->dependencyOf();
+                $opts['dependencyPurpose'] = $opts['dependencyPurpose'] ?? 'condition';
+            }
+            return $session->run($opts, !empty($opts['__featurevisorPrerequisite']), function () use ($opts, $session): array {
             $modulesManager = $opts['modulesManager'];
 
-            // run before modules
-            $options = $modulesManager->runBeforeModules($opts);
-            $options = $modulesManager->runBeforeEvaluationModules($options);
+            $options = $modulesManager->runBeforeEvaluationModules($opts);
+            $options['__featurevisorSession'] = $session;
+            $session->updateCurrent($options);
+            foreach (['stickyFeatures', 'stickyVariables'] as $field) {
+                $sourceKey = '__featurevisor'.ucfirst($field).'Source';
+                // Existing PHP value semantics treat an equal array as unchanged.
+                if (($options[$field] ?? null) !== ($opts[$field] ?? null)) {
+                    $value = $options[$field];
+                    $options[$sourceKey] = static fn(): array => $value;
+                } elseif (isset($options[$sourceKey])) {
+                    $options[$field] = $options[$sourceKey]();
+                }
+            }
 
             // evaluate
             $evaluation = self::evaluate($options);
@@ -37,12 +56,16 @@ class Evaluate
                 $evaluation['variableValue'] = $options['defaultVariableValue'];
             }
 
-            // run after modules
+            if ($evaluation['type'] === 'variable' && array_key_exists('variableValue', $evaluation)) {
+                $evaluation['variableValue'] = Helpers::copyValue($evaluation['variableValue']);
+            }
+
             $evaluation = $modulesManager->runAfterEvaluationModules($evaluation, $options);
-            $evaluation = $modulesManager->runAfterModules($evaluation, $options);
 
             return $evaluation;
+            });
         } catch (\Throwable $e) {
+            if ($e instanceof RequirementError && !empty($opts['__featurevisorPrerequisite'])) throw $e;
             $type = $opts['type'];
             $featureKey = $opts['featureKey'];
             $variableKey = $opts['variableKey'] ?? null;
@@ -60,50 +83,15 @@ class Evaluate
         }
     }
 
-    private static function evaluateRequired(array $options, array $feature): ?array
+    private static function evaluateConditions(array $options, array $feature): ?array
     {
-        $type = $options['type'];
-        $featureKey = $options['featureKey'];
-        $requirements = $feature['requiredFeatures'] ?? ($feature['required'] ?? null);
-        if ($type === 'flag' && $requirements && !self::requiredFeaturesAreMatched($requirements, $options)) {
-                $evaluation = [
-                    'type' => $type,
-                    'featureKey' => $featureKey,
-                    'reason' => Evaluation::REQUIRED,
-                    'required' => $feature['required'] ?? null,
-                    'requiredFeatures' => $feature['requiredFeatures'] ?? null,
-                    'enabled' => false
-                ];
-
-                Diagnostics::reportEvaluation($options, $evaluation, 'required features not enabled');
-
-                return $evaluation;
-        }
-
-        return null;
-    }
-
-    /** @param mixed $requirements */
-    public static function requiredFeaturesAreMatched($requirements, array $options): bool
-    {
-        if ($requirements === null) return true;
-        $isList = is_array($requirements) && ($requirements === [] || array_keys($requirements) === range(0, count($requirements) - 1));
-        $items = $isList ? $requirements : [$requirements];
-        $cleanOptions = $options;
-        unset($cleanOptions['type'], $cleanOptions['featureKey'], $cleanOptions['variableKey'], $cleanOptions['defaultVariationValue'], $cleanOptions['defaultVariableValue']);
-        foreach ($items as $required) {
-            $key = is_string($required) ? $required : ($required['feature'] ?? $required['key']);
-            $expectedEnabled = is_string($required) ? true : ($required['enabled'] ?? true);
-            $expectedVariation = is_string($required) ? null : ($required['variation'] ?? null);
-            $flag = self::evaluateWithModules(array_merge($cleanOptions, ['type' => 'flag', 'featureKey' => $key]));
-            if ((($flag['enabled'] ?? false) === true) !== $expectedEnabled) return false;
-            if ($expectedVariation !== null) {
-                $variation = self::evaluateWithModules(array_merge($cleanOptions, ['type' => 'variation', 'featureKey' => $key]));
-                $actual = $variation['variationValue'] ?? ($variation['variation']['value'] ?? null);
-                if ($actual !== $expectedVariation) return false;
-            }
-        }
-        return true;
+        if ($options['type'] !== 'flag' || !array_key_exists('conditions', $feature)
+            || $options['datafile']['conditionsAreMatched']($feature['conditions'], $options)) return null;
+        $evaluation = ['type' => 'flag', 'featureKey' => $options['featureKey'], 'enabled' => false,
+            'reason' => Evaluation::CONDITIONS_UNMET,
+            'conditions' => Internal\Normalize::publicConditions($feature['conditions'])];
+        Diagnostics::reportEvaluation($options, $evaluation, 'root conditions did not match');
+        return $evaluation;
     }
 
     public static function evaluate(array $options): array
@@ -154,7 +142,7 @@ class Evaluate
             }
 
             // required
-            $requiredEvaluation = self::evaluateRequired($options, $feature);
+            $requiredEvaluation = self::evaluateConditions($options, $feature);
             if ($requiredEvaluation) {
                 return $requiredEvaluation;
             }
@@ -182,6 +170,7 @@ class Evaluate
 
             return $evaluation;
         } catch (\Throwable $e) {
+            if ($e instanceof RequirementError) throw $e;
             $evaluation = [
                 'type' => $type,
                 'featureKey' => $featureKey,

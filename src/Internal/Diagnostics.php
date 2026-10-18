@@ -15,6 +15,10 @@ final class Diagnostics
         string $level = 'debug',
         ?string $code = null
     ): void {
+        $isObserved = $options['diagnosticIsObserved'] ?? null;
+        if ($level !== 'error' && is_callable($isObserved) && !$isObserved($level)) {
+            return;
+        }
         $reportDiagnostic = $options['reportDiagnostic'] ?? null;
         if (!is_callable($reportDiagnostic)) {
             return;
