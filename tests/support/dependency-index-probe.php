@@ -11,7 +11,7 @@ function json_decode($json, $associative = null, $depth = 512, $flags = 0)
 require dirname(__DIR__, 2) . '/vendor/autoload.php';
 
 $GLOBALS['selectorParses'] = 0;
-$count = (int) $argv[1];
+$count = (int) $_SERVER['argv'][1];
 $datafile = ['schemaVersion' => '4', 'revision' => '1', 'features' => [], 'segments' => [], 'variables' => []];
 for ($i = 0; $i < $count; $i++) {
     $datafile['features']['f' . $i] = ['hash' => 'f', 'conditions' => '{"variable":"source","operator":"equals","value":1}'];

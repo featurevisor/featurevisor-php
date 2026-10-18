@@ -145,7 +145,7 @@ final class Events
                 // Numeric keys retain array_merge's existing reindexing behaviour.
                 if (($rebuild || is_string($key)) && isset($previous[$name][$key])) {
                     try {
-                        if ($previous[$name][$key] === $entity) $reused[$owner] = $cache['owners'][$owner] ?? [];
+                        if (self::isComparable($previous[$name][$key]) && $previous[$name][$key] === $entity) $reused[$owner] = $cache['owners'][$owner] ?? [];
                     } catch (\Error $error) {
                         // Recursive native metadata need not be comparable to index selectors.
                     }
@@ -156,6 +156,20 @@ final class Events
         if ($rebuild) $cache = ['reverse' => [], 'owners' => []];
         // Reinsert even reused edges in incoming order to retain traversal order.
         self::indexDatafile($cache, $incoming, $reused);
+    }
+
+    /**
+     * Before PHP 8.4, comparing an array that contains itself is a fatal error no catch can stop.
+     * Only the left operand needs checking. A conservative bound skips such host metadata.
+     */
+    private static function isComparable($value, int $depth = 0): bool
+    {
+        if (PHP_VERSION_ID >= 80400 || !is_array($value)) return true;
+        if ($depth > 64) return false;
+        foreach ($value as $item) {
+            if (!self::isComparable($item, $depth + 1)) return false;
+        }
+        return true;
     }
 
     private static function removeOwner(array &$cache, string $owner): void

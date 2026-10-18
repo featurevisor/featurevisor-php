@@ -606,7 +606,8 @@ class Featurevisor
         }
 
         $pcreFlags = '';
-        foreach (str_split($flags) as $flag) {
+        // Before PHP 8.2, str_split('') returns [''] rather than [].
+        foreach ($flags === '' ? [] : str_split($flags) as $flag) {
             if (strpos('imsu', $flag) !== false && strpos($pcreFlags, $flag) === false) {
                 $pcreFlags .= $flag;
             } elseif ($flag !== 'g' && $flag !== 'y') {

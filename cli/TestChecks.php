@@ -783,7 +783,7 @@ final class TestChecks
     private static function regexFlags($flags, bool $allowNull = true): string
     {
         if ($flags === null && $allowNull) $flags = '';
-        if (!is_string($flags) || !preg_match('/^[gims]*$/', $flags) || count(array_unique(str_split($flags))) !== strlen($flags)) throw new RuntimeException('regexFlags must contain unique characters from g, i, m and s');
+        if (!is_string($flags) || !preg_match('/^[gims]*$/', $flags) || strlen(count_chars($flags, 3)) !== strlen($flags)) throw new RuntimeException('regexFlags must contain unique characters from g, i, m and s');
         return $flags;
     }
 
