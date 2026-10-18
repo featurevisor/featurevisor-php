@@ -169,7 +169,7 @@ function validateDatafileJson(string $output): string {
 function getEnvironmentList(array $config): array {
     $environments = $config['environments'] ?? false;
 
-    if ($environments === false || $environments === null) {
+    if ($environments === false) {
         return [false];
     }
 
@@ -271,6 +271,11 @@ function stringEndsWith(string $value, string $suffix): bool {
     }
 
     return substr($value, -strlen($suffix)) === $suffix;
+}
+
+// array_is_list() needs PHP 8.1, and the CLI supports PHP 8.0.
+function arrayIsList(array $value): bool {
+    return $value === [] || array_keys($value) === range(0, count($value) - 1);
 }
 
 /**
@@ -623,7 +628,6 @@ function testSegmentWithSdk(array $assertion, string $segment, $f, array $datafi
     return ['hasError' => $errors !== [], 'errors' => $errors, 'duration' => (microtime(true) - $start) * 1000];
 }
 
-/** @param mixed $datafile @return list<array<string,mixed>> */
 function testValuesEqual($left, $right): bool {
     if ($left instanceof stdClass) $left = get_object_vars($left);
     if ($right instanceof stdClass) $right = get_object_vars($right);
@@ -918,16 +922,16 @@ function preflightTestAssertion(array $test, array $assertion, $datafile, array 
     $datafile = is_string($datafile) ? json_decode($datafile, true, 512, JSON_THROW_ON_ERROR) : $datafile;
     if (!is_array($datafile)) throw new RuntimeException('selected datafile must be an object');
     $children = $assertion['children'] ?? [];
-    if (!is_array($children) || !array_is_list($children)) throw new RuntimeException('children must be an array');
+    if (!is_array($children) || !arrayIsList($children)) throw new RuntimeException('children must be an array');
     foreach ($children as $index => $child) {
-        if (!is_array($child) || array_is_list($child)) throw new RuntimeException("children[$index] must be an object");
+        if (!is_array($child) || arrayIsList($child)) throw new RuntimeException("children[$index] must be an object");
     }
     if (isset($test['feature'])) {
         $feature = $datafile['features'][$test['feature']] ?? null;
         $variables = $feature['variablesSchema'] ?? [];
         foreach (array_merge([$assertion], $children) as $current) {
             $expectedVariables = $current['expectedVariables'] ?? [];
-            if (!is_array($expectedVariables) || array_is_list($expectedVariables) && count($expectedVariables) > 0) {
+            if (!is_array($expectedVariables) || arrayIsList($expectedVariables) && count($expectedVariables) > 0) {
                 throw new RuntimeException('expectedVariables must be an object');
             }
             foreach (array_keys($expectedVariables) as $variable) {
