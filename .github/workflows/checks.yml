@@ -137,7 +137,7 @@ jobs:
           composer config minimum-stability dev
           composer config prefer-stable true
           composer config repositories.featurevisor "{\"type\":\"path\",\"url\":\"$GITHUB_WORKSPACE\",\"options\":{\"symlink\":false}}"
-          composer require featurevisor/featurevisor-php:@dev open-feature/sdk:^2.2 --no-interaction --prefer-dist --no-progress
+          composer require featurevisor/featurevisor-php:@dev open-feature/sdk:^2.3 --no-interaction --prefer-dist --no-progress
           php -r 'require "vendor/autoload.php"; $p = new Featurevisor\OpenFeatureProvider(["logLevel" => "fatal"]); if ($p->getMetadata()->getName() !== "Featurevisor") { exit(1); } $p->shutdown();'
 
   example-project:
@@ -167,7 +167,7 @@ jobs:
       - name: Set up Featurevisor example-1 project
         run: |
           mkdir example-1
-          (cd example-1 && npx --yes @featurevisor/cli@3 init --example=1)
+          (cd example-1 && npx --yes @featurevisor/cli@latest init --example=1)
           (cd example-1 && npm install)
           (cd example-1 && npx featurevisor build)
           (cd example-1 && npx featurevisor test --onlyFailures)

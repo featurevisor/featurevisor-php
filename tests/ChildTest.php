@@ -190,7 +190,7 @@ class ChildTest extends TestCase {
         self::assertEquals(0, $childF->getVariableInteger('test', 'count'));
 
         self::assertEquals(9.99, $childF->getVariable('test', 'price'));
-        self::assertEquals(9.99, $childF->getVariableDouble('test', 'price'));
+        self::assertEquals(9.99, $childF->getVariableNumber('test', 'price'));
 
         self::assertEquals(['paypal', 'creditcard'], $childF->getVariable('test', 'paymentMethods'));
         self::assertEquals(['paypal', 'creditcard'], $childF->getVariableArray('test', 'paymentMethods'));

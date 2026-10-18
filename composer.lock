@@ -4,7 +4,7 @@
         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
         "This file is @generated automatically"
     ],
-    "content-hash": "5d2d50293138c70b49be2aaf0541d9bc",
+    "content-hash": "dee899d87c175cacc33ed7f01600f689",
     "packages": [],
     "packages-dev": [
         {
@@ -259,16 +259,16 @@
         },
         {
             "name": "open-feature/sdk",
-            "version": "2.2.0",
+            "version": "2.3.0",
             "source": {
                 "type": "git",
                 "url": "https://github.com/open-feature/php-sdk.git",
-                "reference": "40638875cb9050aec75126d7f714290eb034ca24"
+                "reference": "eacce4e1465e098223d46dd71029928d9a52f57e"
             },
             "dist": {
                 "type": "zip",
-                "url": "https://api.github.com/repos/open-feature/php-sdk/zipball/40638875cb9050aec75126d7f714290eb034ca24",
-                "reference": "40638875cb9050aec75126d7f714290eb034ca24",
+                "url": "https://api.github.com/repos/open-feature/php-sdk/zipball/eacce4e1465e098223d46dd71029928d9a52f57e",
+                "reference": "eacce4e1465e098223d46dd71029928d9a52f57e",
                 "shasum": ""
             },
             "require": {
@@ -332,9 +332,9 @@
             ],
             "support": {
                 "issues": "https://github.com/open-feature/php-sdk/issues",
-                "source": "https://github.com/open-feature/php-sdk/tree/2.2.0"
+                "source": "https://github.com/open-feature/php-sdk/tree/2.3.0"
             },
-            "time": "2026-06-08T13:01:00+00:00"
+            "time": "2026-07-26T03:45:46+00:00"
         },
         {
             "name": "phar-io/manifest",

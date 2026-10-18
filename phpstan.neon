@@ -6,6 +6,7 @@ parameters:
 	paths:
 		- src
 		- tests
+		- cli
 	ignoreErrors:
 		-
 			message: '#^Call to function is_array\(\) with mixed will always evaluate to false\.$#'

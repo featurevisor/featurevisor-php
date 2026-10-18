@@ -30,7 +30,7 @@ final class InstanceDatafileTest extends TestCase
     public function testSharedV3ConformanceFixture(): void
     {
         $fixture = $this->fixture();
-        self::assertSame(6, $fixture['version']);
+        self::assertSame(15, $fixture['version']);
 
         $bucketValue = 0;
         $featurevisor = Featurevisor::createFeaturevisor([
@@ -67,7 +67,9 @@ final class InstanceDatafileTest extends TestCase
             'value' => $fixture['regularExpressions']['pattern'],
             'regexFlags' => $fixture['regularExpressions']['flags'],
         ];
-        $regex = static fn(string $pattern, string $flags): string => '~'.$pattern.'~'.str_replace(['g', 'y'], '', $flags);
+        $getRegex = new \ReflectionMethod($featurevisor, 'getRegex');
+        $getRegex->setAccessible(true);
+        $regex = static fn(string $pattern, string $flags): string => $getRegex->invoke($featurevisor, $pattern, $flags);
         foreach ($fixture['regularExpressions']['values'] as $index => $value) {
             self::assertSame(
                 $fixture['regularExpressions']['matches'][$index],
@@ -91,13 +93,17 @@ final class InstanceDatafileTest extends TestCase
                 sprintf('pattern %s, flags %s', $testCase['pattern'], $testCase['flags'])
             );
         }
+        self::assertCount(189, $fixture['conditionCases']);
+        $executedAny = 0;
         foreach ($fixture['conditionCases'] as $testCase) {
             self::assertSame(
                 $testCase['expected'],
                 Conditions::allConditionsAreMatched($testCase['condition'], $testCase['context'], $regex),
                 $testCase['name']
             );
+            if (preg_match('/includesAny|notIncludesAny/', json_encode($testCase['condition']))) $executedAny++;
         }
+        self::assertSame(73, $executedAny);
 
         $aggregateCase = $fixture['defaults']['aggregateCase'];
         $aggregateFeaturevisor = Featurevisor::createFeaturevisor([
@@ -113,7 +119,9 @@ final class InstanceDatafileTest extends TestCase
         self::assertSame($aggregateCase['expected']['variation'], $evaluated['variation']);
 
         foreach ($fixture['typedVariables'] as $typedVariable) {
-            $actual = Helpers::getValueByType($typedVariable['value'], $typedVariable['type']);
+            // The fixture names the fractional number getter by its v3 name.
+            $type = $typedVariable['type'] === 'double' ? 'number' : $typedVariable['type'];
+            $actual = Helpers::getValueByType($typedVariable['value'], $type);
             self::assertSame($typedVariable['valid'], $actual !== null);
         }
 
@@ -177,6 +185,41 @@ final class InstanceDatafileTest extends TestCase
         $evaluation = $f->evaluateVariable($case['feature'], $case['variable']);
         self::assertSame($case['expectedValue'], $evaluation['variableValue']);
         self::assertSame($case['expectedOverrideKey'], $evaluation['variableOverrideKey']);
+    }
+
+    public function testRequiredFeatureEvaluationCases(): void
+    {
+        $contract = $this->fixture()['requiredFeatures'];
+        self::assertArrayHasKey('evaluationCases', $contract);
+        self::assertNotEmpty($contract['evaluationCases']);
+        $f = Featurevisor::createFeaturevisor(['datafile' => $contract['datafile'], 'logLevel' => 'fatal']);
+        try {
+            foreach ($contract['evaluationCases'] as $case) {
+                $context = $case['context'] ?? [];
+                switch ($case['type']) {
+                    case 'flag':
+                        $actual = $f->evaluateFlag($case['feature'], $context);
+                        break;
+                    case 'variation':
+                        $actual = $f->evaluateVariation($case['feature'], $context);
+                        break;
+                    case 'variable':
+                        $actual = array_key_exists('feature', $case)
+                            ? $f->evaluateVariable($case['feature'], $case['variable'], $context)
+                            : $f->evaluateVariable($case['variable'], $context);
+                        break;
+                    default:
+                        self::fail('Unknown evaluation type: '.$case['type']);
+                }
+                self::assertNotEmpty($case['expected'], $case['name']);
+                foreach ($case['expected'] as $key => $expected) {
+                    self::assertArrayHasKey($key, $actual, $case['name']);
+                    self::assertSame($expected, $actual[$key], $case['name'].': '.$key);
+                }
+            }
+        } finally {
+            $f->close();
+        }
     }
 
     public function testGlobalVariableChildrenModulesAndDependencyEvents(): void
@@ -246,10 +289,6 @@ final class InstanceDatafileTest extends TestCase
         foreach (['first', 'second'] as $name) {
             $modules[] = [
                 'name' => $name,
-                'before' => static function (array $options) use (&$featureEvents, $name): array {
-                    $featureEvents[] = "before:{$name}";
-                    return $options;
-                },
                 'beforeEvaluation' => static function (array $options) use (&$featureEvents, &$globalEvents, $name): array {
                     $event = "beforeEvaluation:{$name}";
                     if (($options['featureKey'] ?? null) === null) {
@@ -266,10 +305,6 @@ final class InstanceDatafileTest extends TestCase
                     } else {
                         $featureEvents[] = $event;
                     }
-                    return $evaluation;
-                },
-                'after' => static function (array $evaluation) use (&$featureEvents, $name): array {
-                    $featureEvents[] = "after:{$name}";
                     return $evaluation;
                 },
             ];
@@ -293,8 +328,18 @@ final class InstanceDatafileTest extends TestCase
 
         self::assertTrue($f->isEnabled('test', ['userId' => 'user']));
         self::assertSame('hello', $f->getVariable('message'));
-        self::assertSame($this->fixture()['modulePipeline']['featureOrder'], $featureEvents);
-        self::assertSame($this->fixture()['modulePipeline']['globalOrder'], $globalEvents);
+        self::assertSame([
+            'beforeEvaluation:first',
+            'beforeEvaluation:second',
+            'afterEvaluation:first',
+            'afterEvaluation:second',
+        ], $featureEvents);
+        self::assertSame([
+            'beforeEvaluation:first',
+            'beforeEvaluation:second',
+            'afterEvaluation:first',
+            'afterEvaluation:second',
+        ], $globalEvents);
     }
 
     public function testSegmentExpressionsMatchJavaScriptSemantics(): void

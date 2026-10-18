@@ -7,16 +7,15 @@ class Evaluation
     // Evaluation reasons
     public const FEATURE_NOT_FOUND = 'feature_not_found';
     public const DISABLED = 'disabled';
-    public const REQUIRED = 'required';
-    public const OUT_OF_RANGE = 'out_of_range';
     public const NO_VARIATIONS = 'no_variations';
     public const VARIATION_DISABLED = 'variation_disabled';
     public const VARIABLE_NOT_FOUND = 'variable_not_found';
     public const VARIABLE_DEFAULT = 'variable_default';
     public const VARIABLE_DISABLED = 'variable_disabled';
-    public const VARIABLE_OVERRIDE = 'variable_override';
     public const VARIABLE_OVERRIDE_VARIATION = 'variable_override_variation';
     public const VARIABLE_OVERRIDE_RULE = 'variable_override_rule';
+    public const CONDITIONS_UNMET = 'conditions_unmet';
+    public const VARIABLE_COMPOSED = 'variable_composed';
     public const NO_MATCH = 'no_match';
     public const FORCED = 'forced';
     public const STICKY = 'sticky';
@@ -40,8 +39,8 @@ class Evaluation
     public ?array $traffic = null;
     public ?int $forceIndex = null;
     public ?array $force = null;
-    public ?array $required = null;
-    public ?array $sticky = null;
+    public $conditions = null;
+    public ?array $stickyFeature = null;
     public ?array $variation = null;
     public $variationValue = null;
     public ?string $variableKey = null;
@@ -62,8 +61,8 @@ class Evaluation
             'traffic' => $this->traffic,
             'forceIndex' => $this->forceIndex,
             'force' => $this->force,
-            'required' => $this->required,
-            'sticky' => $this->sticky,
+            'conditions' => $this->conditions,
+            'stickyFeature' => $this->stickyFeature,
             'variation' => $this->variation,
             'variationValue' => $this->variationValue,
             'variableKey' => $this->variableKey,

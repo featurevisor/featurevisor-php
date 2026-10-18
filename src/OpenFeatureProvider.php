@@ -7,19 +7,19 @@ namespace Featurevisor;
 use DateTimeImmutable;
 use DateTimeInterface;
 use DateTimeZone;
+use OpenFeature\implementation\common\Metadata;
 use OpenFeature\implementation\provider\AbstractProvider;
 use OpenFeature\implementation\provider\ResolutionDetails;
 use OpenFeature\implementation\provider\ResolutionError;
+use OpenFeature\interfaces\common\Metadata as MetadataInterface;
 use OpenFeature\interfaces\flags\EvaluationContext;
 use OpenFeature\interfaces\provider\ErrorCode;
 use OpenFeature\interfaces\provider\Reason;
 use OpenFeature\interfaces\provider\ResolutionDetails as ResolutionDetailsInterface;
 
-/** OpenFeature provider backed by the Featurevisor v3 SDK. Requires PHP 8 and open-feature/sdk. */
+/** OpenFeature provider backed by Featurevisor. Requires PHP 8 and open-feature/sdk. */
 final class OpenFeatureProvider extends AbstractProvider
 {
-    protected static string $NAME = 'Featurevisor';
-
     private Featurevisor $featurevisor;
     private string $targetingKeyField;
     private string $keySeparator;
@@ -29,6 +29,8 @@ final class OpenFeatureProvider extends AbstractProvider
     private $onTrack;
     /** @var callable */
     private $datafileUnsubscribe;
+    /** @var callable */
+    private $errorUnsubscribe;
     private ?string $datafileError = null;
     private bool $ownsFeaturevisor;
     private bool $closed = false;
@@ -55,38 +57,37 @@ final class OpenFeatureProvider extends AbstractProvider
         }
         $this->onTrack = $onTrack;
         $this->ownsFeaturevisor = $featurevisor === null;
+        $datafile = null;
         if ($featurevisor !== null) {
             $this->featurevisor = $featurevisor;
         } else {
-            if (isset($options['datafile']) && is_string($options['datafile'])) {
-                try {
-                    json_decode($options['datafile'], true, 512, JSON_THROW_ON_ERROR);
-                } catch (\Throwable $error) {
-                    $this->datafileError = 'Could not parse datafile';
-                }
-            }
-            $originalHandler = $options['onDiagnostic'] ?? null;
-            $options['onDiagnostic'] = function (array $diagnostic) use ($originalHandler): void {
-                if (($diagnostic['code'] ?? null) === 'invalid_datafile') {
-                    $this->datafileError = (string) $diagnostic['message'];
-                }
-                if (($diagnostic['code'] ?? null) === 'datafile_set') {
-                    $this->datafileError = null;
-                }
-                if ($originalHandler !== null) {
-                    $originalHandler($diagnostic);
-                }
-            };
+            $datafile = $options['datafile'] ?? null;
+            unset($options['datafile']);
+            $options['onDiagnostic'] = $options['onDiagnostic'] ?? static function (array $diagnostic): void {};
             $this->featurevisor = Featurevisor::createFeaturevisor($options);
         }
         $this->datafileUnsubscribe = $this->featurevisor->on('datafile_set', function (): void {
             $this->datafileError = null;
         });
+        $this->errorUnsubscribe = $this->featurevisor->on('error', function (array $event): void {
+            $diagnostic = $event['diagnostic'] ?? [];
+            if (($diagnostic['code'] ?? null) === 'invalid_datafile') {
+                $this->datafileError = (string) $diagnostic['message'];
+            }
+        });
+        if ($this->ownsFeaturevisor && $datafile !== null) {
+            $this->featurevisor->setDatafile($datafile, true);
+        }
     }
 
     public function getFeaturevisor(): Featurevisor
     {
         return $this->featurevisor;
+    }
+
+    public function getMetadata(): MetadataInterface
+    {
+        return new Metadata('Featurevisor');
     }
 
     public function shutdown(): void
@@ -97,6 +98,7 @@ final class OpenFeatureProvider extends AbstractProvider
 
         $this->closed = true;
         ($this->datafileUnsubscribe)();
+        ($this->errorUnsubscribe)();
         if ($this->ownsFeaturevisor) {
             $this->featurevisor->close();
         }
@@ -150,8 +152,8 @@ final class OpenFeatureProvider extends AbstractProvider
         if ($featureKey === $this->globalVariablePrefix && $selector !== null && $selector !== '') {
             $evaluation = $this->featurevisor->evaluateVariable($selector, $context);
             $value = $evaluation['variableValue'] ?? null;
-            if (($evaluation['variable']['type'] ?? null) === 'json' && is_string($value)) {
-                $parsed = json_decode($value, true);
+            if (($evaluation['variable']['type'] ?? null) === 'json' && !isset($evaluation['variable']['compose']) && is_string($value)) {
+                $parsed = json_decode($value, false);
                 if (json_last_error() === JSON_ERROR_NONE) $value = $parsed;
             }
         } elseif ($selector === null || $selector === '') {
@@ -167,7 +169,7 @@ final class OpenFeatureProvider extends AbstractProvider
             $evaluation = $this->featurevisor->evaluateVariable($featureKey, $selector, $context);
             $value = $evaluation['variableValue'] ?? null;
             if (($evaluation['variableSchema']['type'] ?? null) === 'json' && is_string($value)) {
-                $parsed = json_decode($value, true);
+                $parsed = json_decode($value, false);
                 if (json_last_error() === JSON_ERROR_NONE) {
                     $value = $parsed;
                 }
@@ -177,6 +179,9 @@ final class OpenFeatureProvider extends AbstractProvider
         $errorCode = $this->errorCode($evaluation['reason']);
         if ($errorCode !== null) {
             return $this->error($defaultValue, $errorCode, $this->errorMessage($evaluation));
+        }
+        if ($expectedType === 'object') {
+            $value = Helpers::objectValueToArray($value);
         }
         if ($value === null) {
             $value = $defaultValue;
@@ -200,7 +205,7 @@ final class OpenFeatureProvider extends AbstractProvider
     private function context(?EvaluationContext $context): array
     {
         $result = $context !== null ? $this->normalize($context->getAttributes()->toArray()) : [];
-        if ($context !== null && $context->getTargetingKey() !== null && $context->getTargetingKey() !== '') {
+        if ($context !== null && $context->getTargetingKey() !== null) {
             $result[$this->targetingKeyField] = $context->getTargetingKey();
         }
         return $result;
@@ -209,9 +214,9 @@ final class OpenFeatureProvider extends AbstractProvider
     private function reason(string $reason): string
     {
         if (in_array($reason, ['feature_not_found', 'variable_not_found', 'no_variations', 'error'], true)) return Reason::ERROR;
-        if (in_array($reason, ['required', 'forced', 'sticky', 'rule', 'variable_override_variation', 'variable_override_rule'], true)) return Reason::TARGETING_MATCH;
+        if (in_array($reason, ['forced', 'sticky', 'rule', 'variable_override_variation', 'variable_override_rule', 'variable_composed'], true)) return Reason::TARGETING_MATCH;
         if ($reason === 'allocated') return Reason::SPLIT;
-        if (in_array($reason, ['disabled', 'required_features_unmet', 'variation_disabled', 'variable_disabled'], true)) return Reason::DISABLED;
+        if (in_array($reason, ['disabled', 'conditions_unmet', 'variation_disabled', 'variable_disabled'], true)) return Reason::DISABLED;
         return Reason::DEFAULT;
     }
 

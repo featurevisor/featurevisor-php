@@ -1,0 +1,34 @@
+<?php
+
+use Featurevisor\ModulesManager;
+use PHPUnit\Framework\TestCase;
+
+final class EmptyModulesHotPathTest extends TestCase
+{
+    public function testEmptyManagerPreservesOptionsAndLaterModulesStillHidePrivateState(): void
+    {
+        $manager = new ModulesManager();
+        $options = ['type' => 'flag', 'featureKey' => 'root', '__featurevisorPrivate' => new stdClass()];
+        $evaluation = ['type' => 'flag', 'enabled' => true];
+        self::assertSame($options, $manager->runBeforeEvaluationModules($options));
+        self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));
+        $seen = [];
+        $remove = $manager->add([
+            'beforeEvaluation' => static function (array $visible) use (&$seen): array {
+                $seen[] = $visible;
+                return $visible;
+            },
+            'afterEvaluation' => static function (array $result, array $visible) use (&$seen): array {
+                $seen[] = $visible;
+                return $result;
+            },
+        ]);
+        self::assertSame($options, $manager->runBeforeEvaluationModules($options));
+        self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));
+        self::assertCount(2, $seen);
+        foreach ($seen as $visible) self::assertArrayNotHasKey('__featurevisorPrivate', $visible);
+        $remove();
+        self::assertSame($options, $manager->runBeforeEvaluationModules($options));
+        self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));
+    }
+}

@@ -8,18 +8,8 @@ class EvaluateByBucketing
 {
     private static function overrideMatches(array $override, array $options, array $datafile, array $context): bool
     {
-        if (!Evaluate::requiredFeaturesAreMatched($override['requiredFeatures'] ?? null, $options)) return false;
-        $conditionsMatch = true;
-        $segmentsMatch = true;
-        if (isset($override['conditions'])) {
-            $conditions = Conditions::parseConditionsIfStringified($override['conditions'], $options['reportDiagnostic'] ?? null);
-            $conditionsMatch = $datafile['allConditionsAreMatched']($conditions, $context);
-        }
-        if (isset($override['segments'])) {
-            $segments = Conditions::parseSegmentsIfStringified($override['segments']);
-            $segmentsMatch = $datafile['allSegmentsAreMatched']($segments, $context);
-        }
-        return $conditionsMatch && $segmentsMatch;
+        return array_key_exists('conditions', $override)
+            && $datafile['conditionsAreMatched']($override['conditions'], $options);
     }
 
     public static function evaluate(array $options, array $feature, ?array $variableSchema = null, ?array $force = null): array
@@ -66,13 +56,13 @@ class EvaluateByBucketing
         $matchedAllocation = null;
 
         if ($type !== 'flag') {
-            $matchedTraffic = $datafile['getMatchedTraffic']($feature['traffic'], $context);
+            $matchedTraffic = $datafile['getMatchedTraffic']($feature['traffic'], $context, $options);
 
             if ($matchedTraffic) {
                 $matchedAllocation = $datafile['getMatchedAllocation']($matchedTraffic, $bucketValue);
             }
         } else {
-            $matchedTraffic = $datafile['getMatchedTraffic']($feature['traffic'], $context);
+            $matchedTraffic = $datafile['getMatchedTraffic']($feature['traffic'], $context, $options);
         }
 
         $result = [
@@ -103,49 +93,6 @@ class EvaluateByBucketing
 
             // flag
             if ($type === 'flag') {
-                // flag: check if mutually exclusive
-                if (isset($feature['ranges']) && count($feature['ranges']) > 0) {
-                    $matchedRange = null;
-                    foreach ($feature['ranges'] as $range) {
-                        if ($bucketValue >= $range[0] && $bucketValue < $range[1]) {
-                            $matchedRange = $range;
-                            break;
-                        }
-                    }
-
-                    // matched
-                    if ($matchedRange) {
-                        $result['evaluation'] = [
-                            'type' => $type,
-                            'featureKey' => $featureKey,
-                            'reason' => Evaluation::ALLOCATED,
-                            'bucketKey' => $bucketKey,
-                            'bucketValue' => $bucketValue,
-                            'ruleKey' => $matchedTraffic['key'],
-                            'traffic' => $matchedTraffic,
-                            'enabled' => isset($matchedTraffic['enabled']) ? $matchedTraffic['enabled'] : true
-                        ];
-
-                        Diagnostics::reportEvaluation($options, $result['evaluation'], 'matched');
-
-                        return $result;
-                    }
-
-                    // no match
-                    $result['evaluation'] = [
-                        'type' => $type,
-                        'featureKey' => $featureKey,
-                        'reason' => Evaluation::OUT_OF_RANGE,
-                        'bucketKey' => $bucketKey,
-                        'bucketValue' => $bucketValue,
-                        'enabled' => false
-                    ];
-
-                    Diagnostics::reportEvaluation($options, $result['evaluation'], 'not matched');
-
-                    return $result;
-                }
-
                 // flag: override from rule
                 if (isset($matchedTraffic['enabled'])) {
                     $result['evaluation'] = [

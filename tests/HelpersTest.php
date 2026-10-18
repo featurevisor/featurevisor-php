@@ -20,7 +20,9 @@ class HelpersTest extends TestCase
         self::assertSame(['1', '2'], Helpers::getValueByType(['1', '2'], 'array'));
         self::assertNull(Helpers::getValueByType('1', 'integer'));
         self::assertNull(Helpers::getValueByType(1.1, 'integer'));
-        self::assertNull(Helpers::getValueByType('1.1', 'double'));
+        self::assertNull(Helpers::getValueByType('1.1', 'number'));
+        self::assertSame(1.1, Helpers::getValueByType(1.1, 'number'));
+        self::assertSame(2.0, Helpers::getValueByType(2, 'number'));
         self::assertNull(Helpers::getValueByType('true', 'boolean'));
         self::assertSame(['x' => 1], Helpers::getValueByType(['x' => 1], 'json'));
     }

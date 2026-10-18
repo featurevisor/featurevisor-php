@@ -11,7 +11,7 @@ class EvaluateSticky
         $type = $options['type'];
         $featureKey = $options['featureKey'];
         $variableKey = $options['variableKey'] ?? null;
-        $sticky = $options['sticky'] ?? null;
+        $sticky = $options['stickyFeatures'] ?? null;
         if ($sticky && array_key_exists($featureKey, $sticky)) {
             $evaluation = null;
 
@@ -21,7 +21,7 @@ class EvaluateSticky
                     'type' => $type,
                     'featureKey' => $featureKey,
                     'reason' => Evaluation::STICKY,
-                    'sticky' => $sticky[$featureKey],
+                    'stickyFeature' => $sticky[$featureKey],
                     'enabled' => $sticky[$featureKey]['enabled']
                 ];
 
