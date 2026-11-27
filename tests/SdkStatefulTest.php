@@ -11,6 +11,8 @@ final class SdkStatefulTest extends TestCase
     private function normalizeEvents(array $events): array
     {
         foreach ($events as &$event) {
+            // Changed sections are pinned by the sections conformance fixture.
+            unset($event['details']['sections']);
             foreach (['features', 'variables'] as $key) {
                 if (isset($event['details'][$key])) sort($event['details'][$key], SORT_STRING);
             }

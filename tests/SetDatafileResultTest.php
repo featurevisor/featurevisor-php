@@ -42,13 +42,13 @@ final class SetDatafileResultTest extends TestCase
                 self::assertSame([
                     'revision' => '2', 'previousRevision' => '1', 'revisionChanged' => true,
                     'features' => $replace ? ['original', 'next'] : ['next'],
-                    'variables' => $replace ? ['original', 'next'] : ['next'], 'replaced' => $replace,
+                    'variables' => $replace ? ['original', 'next'] : ['next'], 'replaced' => $replace, 'sections' => [],
                 ], $events[0]);
                 self::assertTrue($sdk->setDatafile($input, $replace));
                 self::assertCount(2, $events);
                 self::assertSame([
                     'revision' => '2', 'previousRevision' => '2', 'revisionChanged' => false,
-                    'features' => [], 'variables' => [], 'replaced' => $replace,
+                    'features' => [], 'variables' => [], 'replaced' => $replace, 'sections' => [],
                 ], $events[1]);
                 $child->close();
                 $sdk->close();

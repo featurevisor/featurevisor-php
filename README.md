@@ -51,6 +51,10 @@ Use the Featurevisor PHP SDK to evaluate flags, variations and variables in PHP 
   - [Resolution details](#resolution-details)
   - [Tracking](#tracking)
   - [Using an existing Featurevisor instance](#using-an-existing-featurevisor-instance)
+- [Schemas](#schemas)
+  - [Handles](#handles)
+  - [Messages](#messages)
+  - [Checks in code](#checks-in-code)
 - [CLI usage](#cli-usage)
   - [Test](#test)
   - [Benchmark](#benchmark)
@@ -781,6 +785,8 @@ $removeModule = $f->addModule($myCustomModule);
 $f->removeModule('my-custom-module');
 ```
 
+The API `setup` receives also reads a datafile's sections, the top level keys besides Featurevisor's own whose values are objects, such as `schemas`. `getEntry` returns an entry as the datafile holds it, with JSON objects as `stdClass` when the datafile was JSON text, so treat it as read only, and `getEntryKeys` lists a section's keys. `matchConditions` answers a package's own conditions with the instance's engine, segments and feature leaves included, and `readers` answer leaves only the package knows, such as `input`, returning `Conditions::missingValue()` for no value. Feature and variable leaves reach modules as dependencies, with `dependencyOf` naming the package's entry by `type` and `key`. This is how [schemas](#schemas) read their schemas.
+
 ## Child instance
 
 A child snapshots the parent keys that exist when it is spawned. Child values win for those keys. Parent keys introduced later are still inherited. Calling `close()` removes both child-owned listeners and subscriptions delegated to the parent.
@@ -970,6 +976,84 @@ The caller owns an instance passed this way. Calling `$provider->shutdown()` doe
 An invalid initial datafile returns `PARSE_ERROR` during evaluation, independently of `logLevel`. The upstream PHP provider interface has no registration lifecycle to fail. A valid datafile update clears the error. Shutdown removes provider subscriptions and closes only an owned instance.
 
 See the [OpenFeature provider guide](https://featurevisor.com/docs/sdks/openfeature/) for resolution reasons, errors, lifecycle, and providers for other languages.
+
+## Schemas
+
+Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/) a datafile carries, such as a sign up form's request, with the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript. They ship in this package, under `Featurevisor\Schemas`, so there is nothing else to install.
+
+Create one instance per Featurevisor instance, and validate by a schema's key:
+
+```php
+use Featurevisor\Schemas\Schemas;
+
+$schemas = Schemas::create($f);
+
+$result = $schemas->validate('signUp', $request->all());
+
+if (!$result->isValid()) {
+  return response()->json($result->flatten(), 422);
+}
+```
+
+A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays.
+
+`parse` returns the value when it passes, and throws `Featurevisor\Schemas\ValidationException` with the issues when it does not. `flatten` on a result or an exception groups the messages by field name, such as `displayName` or `items.0.name`, and serializes to JSON as `formErrors` and `fieldErrors`. Each issue has its `message`, `path`, `code`, `params` and `schema`.
+
+Every call reads the current datafile, so a new datafile takes effect at the next validation. A context given to a call, such as `$schemas->validate('signUp', $data, ['country' => 'nl'])`, is merged over the instance's, for rules that change by segment.
+
+### Handles
+
+`$schemas['signUp']` returns a schema's handle, and `at` a field's, such as `address.city` or `items[].name`. A handle describes what its rules imply for rendering a form:
+
+```php
+$signUp = $schemas['signUp'];
+
+$signUp->fieldKeys();                     // ['accountType', 'displayName', 'taxId'], in the schema's order
+$signUp->at('displayName')->constraints(); // required, minLength and maxLength
+$signUp->at('accountType')->options();     // personal and business, with their titles
+$signUp->at('accountType')->kind();        // 'select'
+```
+
+`constraints()->attributes()` gives them as HTML attributes, such as `required` and `maxlength`, for a template. `withInput($values)` returns the same handle for the values a form has so far, so its members describe the rules every matching mutation sets, such as a VAT number that becomes required for a business account.
+
+### Messages
+
+Issues are worded by the form's messages, then the schema's, then the application's, then a default in English:
+
+```php
+use Featurevisor\Schemas\Issue;
+
+$schemas = Schemas::create(
+  $f,
+  messages: ['required' => '{title} is required'],
+  translate: fn (Issue $issue) => __('schemas.'.$issue->code, $issue->params),
+);
+```
+
+A message can also be a callable of the params and the `MessageInfo`. A translator returning `null` keeps the chosen message. A form's messages by field go to `$schemas->get('signUp', messages: ['password' => ['minLength' => 'Use {minLength} characters or more']])`.
+
+### Checks in code
+
+Refinements check what rules cannot express, and option sources check a value against choices from the application. Both run after the rules, only where the rules found nothing:
+
+```php
+use Featurevisor\Schemas\OptionSource;
+use Featurevisor\Schemas\Refinement;
+
+$signUp = $schemas->get(
+  'signUp',
+  refine: [
+    new Refinement(key: 'usernameFree', path: 'username', check: fn ($value) => !User::where('username', $value)->exists()),
+  ],
+  optionSources: [
+    new OptionSource(key: 'cities', path: 'city', lookup: fn ($value) => City::find($value)?->only('title')),
+  ],
+);
+```
+
+Checks run in order. A lookup that finds nothing reports `enum`, and a check that throws reports `refineError`. `search($query)` on the field's handle returns the source's suggestions.
+
+A handle can be kept for the life of a worker, as in Octane, RoadRunner or FrankenPHP. `close()` on the instance stops its subscriptions and removes its module from the Featurevisor instance.
 
 ## CLI usage
 

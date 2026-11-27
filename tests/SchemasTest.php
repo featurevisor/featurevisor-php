@@ -1,0 +1,289 @@
+<?php
+
+namespace Featurevisor\Tests;
+
+use Featurevisor\Featurevisor;
+use Featurevisor\Schemas\CheckInfo;
+use Featurevisor\Schemas\OptionSource;
+use Featurevisor\Schemas\Refinement;
+use Featurevisor\Schemas\Schemas;
+use Featurevisor\Schemas\ValidationException;
+use PHPUnit\Framework\TestCase;
+
+final class SchemasTest extends TestCase
+{
+    private const SCHEMAS = <<<'JSON'
+    {
+      "signUp": {"hash": "s1", "type": "object",
+        "properties": {
+          "username": {"type": "string", "minLength": 3, "annotations": {"title": "Username"}},
+          "password": {"type": "string", "minLength": 8},
+          "confirm": {"type": "string"},
+          "city": {"type": "string"},
+          "country": {"type": "string", "enum": ["nl", "de"]},
+          "code": {"type": "string", "pattern": "^[A-Z]{2}$"},
+          "tags": {"type": "array", "items": {"type": "string"}}
+        },
+        "required": ["username", "password"]},
+      "spaced": {"hash": "p1", "type": "string", "pattern": "^a\\sb$"},
+      "braces": {"hash": "b1", "type": "string", "pattern": "^a{$"},
+      "dots": {"hash": "d1", "type": "string", "pattern": "^a.b$"},
+      "hexless": {"hash": "h1", "type": "string", "pattern": "^\\h$"},
+      "slashed": {"hash": "l1", "type": "string", "pattern": "^a/b$"},
+      "broken": {"hash": "x1", "type": "string", "pattern": "(?<=a+)b"}
+    }
+    JSON;
+
+    private const VALID = ['username' => 'ada', 'password' => 'long enough', 'confirm' => 'long enough'];
+
+    /** @var array<int, string> */
+    private array $diagnostics = [];
+
+    private static function datafile(string $revision, string $schemas): string
+    {
+        return '{"schemaVersion":"4","revision":"'.$revision.'","segments":{},"features":{},"variables":{},"schemas":'.$schemas.'}';
+    }
+
+    /** @param string|array<string, mixed> $datafile */
+    private function instance($datafile = null): Featurevisor
+    {
+        return Featurevisor::createFeaturevisor([
+            'datafile' => $datafile ?? self::datafile('1', self::SCHEMAS),
+            'logLevel' => 'warn',
+            'onDiagnostic' => function (array $diagnostic): void { $this->diagnostics[] = $diagnostic['code']; },
+        ]);
+    }
+
+    public function testValidatesArraysObjectsAndJsonSerializableValues(): void
+    {
+        $schemas = Schemas::create($this->instance());
+        self::assertTrue($schemas->validate('signUp', self::VALID)->isValid());
+        $request = new class {
+            public string $username = 'ad';
+            public string $password = 'short';
+            private string $secret = 'not read';
+
+            public function secret(): string
+            {
+                return $this->secret;
+            }
+        };
+        self::assertSame('not read', $request->secret());
+        $result = $schemas->validate('signUp', $request);
+        self::assertSame(['minLength', 'minLength'], array_map(fn($issue) => $issue->code, $result->issues));
+        $serializable = new class implements \JsonSerializable {
+            public function jsonSerialize(): array
+            {
+                return ['username' => 'ada', 'password' => 'long enough'];
+            }
+        };
+        self::assertTrue($schemas->isValid('signUp', $serializable));
+        self::assertSame('number', $schemas->validate('signUp', ['username' => 5, 'password' => 'long enough'])->issues[0]->params['received']);
+        // A list is an array, and any other PHP array an object.
+        self::assertSame('array', $schemas->validate('signUp', ['ada'])->issues[0]->params['received']);
+        self::assertSame(['tags'], $schemas->validate('signUp', self::VALID + ['tags' => ['a' => 'b']])->issues[0]->path);
+        self::assertTrue($schemas->isValid('signUp', self::VALID + ['tags' => []]));
+        // An empty PHP array is an empty object where a schema wants one, so an empty form reports its fields.
+        self::assertSame(['required', 'required'], array_map(fn($issue) => $issue->code, $schemas->validate('signUp', [])->issues));
+        self::assertSame('array', $schemas->validate('spaced', [])->issues[0]->params['received']);
+    }
+
+    public function testParseThrowsWithTheIssuesAndFlattensThem(): void
+    {
+        $schemas = Schemas::create($this->instance());
+        self::assertSame(self::VALID, $schemas->parse('signUp', self::VALID));
+        try {
+            $schemas->parse('signUp', ['password' => 'x']);
+            self::fail('parse should throw');
+        } catch (ValidationException $error) {
+            self::assertSame('signUp', $error->getSchema());
+            self::assertSame('signUp: 2 issues. Value at "username" is required.', $error->getMessage());
+            self::assertSame(['Value at "password" must be at least 8 characters long (got 1).'], $error->flatten()->fieldErrors['password']);
+        }
+        $flattened = json_encode($schemas->validate('signUp', self::VALID)->flatten());
+        self::assertSame('{"formErrors":[],"fieldErrors":{}}', $flattened);
+        $issue = json_decode((string) json_encode($schemas->validate('signUp', ['password' => 'long enough'])->issues[0]), true);
+        self::assertSame(['message' => 'Value at "username" is required.', 'path' => ['username'], 'code' => 'required',
+            'params' => ['key' => 'username', 'title' => 'Username'], 'schema' => 'signUp'], $issue);
+    }
+
+    public function testWordsIssuesFromTheFormTheApplicationAndTheTranslator(): void
+    {
+        $f = $this->instance();
+        $schemas = Schemas::create($f, messages: [
+            'required' => '{title} is needed',
+            'minLength' => fn(array $params): string => 'At least '.$params['minLength'],
+            // A message is never a function name.
+            'pattern' => 'date',
+        ]);
+        $messages = array_map(fn($issue) => $issue->message, $schemas->validate('signUp', ['password' => 'x'])->issues);
+        sort($messages);
+        self::assertSame(['At least 8', 'Username is needed'], $messages);
+        self::assertSame('date', $schemas->validate('signUp', self::VALID + ['code' => 'x'])->issues[0]->message);
+        $form = $schemas->get('signUp', messages: ['password' => ['minLength' => 'Use {minLength} characters or more']]);
+        $messages = array_map(fn($issue) => $issue->message, $form->validate(['password' => 'x'])->issues);
+        sort($messages);
+        self::assertSame(['Use 8 characters or more', 'Username is needed'], $messages);
+        $translated = Schemas::create($f, translate: fn($issue) => $issue->code === 'required' ? 'Vereist' : null);
+        self::assertSame('Vereist', $translated->validate('signUp', ['password' => 'long enough'])->issues[0]->message);
+    }
+
+    public function testRunsRefinementsAfterTheRulesWhereTheyFoundNothing(): void
+    {
+        $signUp = Schemas::create($this->instance())->get('signUp', refine: [
+            new Refinement(key: 'passwordsMatch', path: 'confirm', reads: ['password'], message: 'Passwords must match',
+                check: fn($value, CheckInfo $info): bool => $value === $info->read('password')),
+            new Refinement(key: 'usernameFree', path: 'username', check: fn($value): bool => $value !== 'taken'),
+            new Refinement(key: 'broken', path: 'city', check: function (): bool { throw new \RuntimeException('down'); }),
+        ]);
+        self::assertTrue($signUp->hasChecks());
+        self::assertTrue($signUp->validate(self::VALID)->isValid());
+        $result = $signUp->validate(['username' => 'taken', 'password' => 'long enough', 'confirm' => 'other', 'city' => 'Utrecht']);
+        self::assertSame(['refine', 'refine', 'refineError'], array_map(fn($issue) => $issue->code, $result->issues));
+        self::assertSame('Passwords must match', $result->issues[0]->message);
+        self::assertSame(['refine' => 'usernameFree', 'title' => 'Username'], $result->issues[1]->params);
+        self::assertSame('Value at "city" could not be checked.', $result->issues[2]->message);
+        // A rule's issue at the field, or in a field a check reads, holds the check back.
+        $held = $signUp->validate(['username' => 'ab', 'password' => 'short', 'confirm' => 'other']);
+        self::assertSame(['minLength', 'minLength'], array_map(fn($issue) => $issue->code, $held->issues));
+        self::assertTrue($signUp->validateRules(['username' => 'taken', 'password' => 'long enough'])->isValid());
+    }
+
+    public function testLooksUpValuesAndSuggestsChoicesFromOptionSources(): void
+    {
+        $cities = ['utrecht' => 'Utrecht', 'rotterdam' => 'Rotterdam', 'amsterdam' => 'Amsterdam'];
+        $source = new OptionSource(
+            key: 'cities',
+            path: 'city',
+            search: function (string $query) use ($cities): array {
+                $found = [];
+                foreach ($cities as $value => $title) {
+                    if (stripos($title, $query) === 0) $found[] = ['value' => $value, 'title' => $title];
+                }
+                return $found;
+            },
+            lookup: fn($value) => isset($cities[$value]) ? ['title' => $cities[$value]] : null,
+        );
+        $signUp = Schemas::create($this->instance())->get('signUp', optionSources: [$source]);
+        $city = $signUp->at('city');
+        self::assertTrue($city->isSearchable());
+        self::assertFalse($signUp->at('username')->isSearchable());
+        $suggestions = $city->search('ut');
+        self::assertSame(['utrecht'], array_map(fn($option) => $option->value, $suggestions));
+        self::assertSame('Utrecht', $suggestions[0]->title);
+        self::assertSame('Rotterdam', $city->lookup('rotterdam')->title);
+        self::assertNull($city->lookup('amstelveen'));
+        // The schema's own choices come first.
+        self::assertSame('nl', $signUp->at('country')->lookup('nl')->value);
+        $result = $signUp->validate(['username' => 'ada', 'password' => 'long enough', 'city' => 'amstelveen']);
+        self::assertSame(['enum'], array_map(fn($issue) => $issue->code, $result->issues));
+        self::assertSame(['optionSource' => 'cities'], $result->issues[0]->params);
+        self::assertSame('Value at "city" is not one of its choices.', $result->issues[0]->message);
+    }
+
+    public function testReadsPatternsAsJavaScriptDoes(): void
+    {
+        $schemas = Schemas::create($this->instance());
+        $code = fn(string $text): array => self::VALID + ['code' => $text];
+        // Anchors are the start and end of the value, never of a line.
+        self::assertTrue($schemas->isValid('signUp', $code('DE')));
+        self::assertFalse($schemas->isValid('signUp', $code("DE\n")));
+        self::assertFalse($schemas->isValid('signUp', $code("x\nDE")));
+        // A whitespace class takes JavaScript's whitespace, such as a no break space and the BOM.
+        self::assertTrue($schemas->isValid('spaced', 'a b'));
+        self::assertTrue($schemas->isValid('spaced', "a\u{FEFF}b"));
+        // A brace that starts no quantifier is a brace, and a slash is a slash.
+        self::assertTrue($schemas->isValid('braces', 'a{'));
+        self::assertTrue($schemas->isValid('slashed', 'a/b'));
+        // A dot refuses a carriage return, as JavaScript's does.
+        self::assertTrue($schemas->isValid('dots', "a\u{85}b"));
+        self::assertFalse($schemas->isValid('dots', "a\rb"));
+        // An escape JavaScript does not know is the letter, not PCRE's horizontal space.
+        self::assertTrue($schemas->isValid('hexless', 'h'));
+        self::assertFalse($schemas->isValid('hexless', ' '));
+        // Text that is not UTF-8 matches no pattern.
+        self::assertFalse($schemas->isValid('signUp', $code("\xC3")));
+        // A pattern PCRE cannot compile, here a lookbehind of varying length, fails every value, and says so once.
+        self::assertSame(['pattern'], array_map(fn($issue) => $issue->code, $schemas->validate('broken', 'ab')->issues));
+        $schemas->validate('broken', 'b');
+        self::assertSame(1, count(array_keys($this->diagnostics, 'schema_pattern_unsupported', true)));
+    }
+
+    public function testReportsAMissingSchemaOrFieldAsAnIssueOnce(): void
+    {
+        $schemas = Schemas::create($this->instance());
+        $missing = $schemas->validate('nothing', []);
+        self::assertSame(['schemaNotFound'], array_map(fn($issue) => $issue->code, $missing->issues));
+        self::assertSame('Schema "nothing" was not found.', $missing->issues[0]->message);
+        $schemas->validate('nothing', []);
+        self::assertSame(1, count(array_keys($this->diagnostics, 'schema_not_found', true)));
+        self::assertSame(['schema' => 'signUp', 'field' => 'address.city'], $schemas['signUp']->at('address.city')->validate('x')->issues[0]->params);
+        self::assertSame(['braces', 'broken', 'dots', 'hexless', 'signUp', 'slashed', 'spaced'], $schemas->keys());
+        self::assertTrue($schemas->has('signUp'));
+        self::assertTrue(isset($schemas['signUp']));
+        self::assertFalse($schemas->has('nothing'));
+    }
+
+    public function testReadsTheCurrentDatafileAndTellsWhenASchemaChanges(): void
+    {
+        $f = $this->instance();
+        $schemas = Schemas::create($f);
+        $signUp = $schemas['signUp'];
+        self::assertSame($signUp, $schemas['signUp']);
+        self::assertSame($signUp->at('username'), $signUp->at('username'));
+        $changes = 0;
+        $stop = $signUp->subscribe(function () use (&$changes): void { $changes++; });
+        self::assertSame(3, $signUp->at('username')->constraints()->minLength);
+        // A datafile that leaves the schema alone changes nothing.
+        $f->setDatafile(self::datafile('2', '{}'));
+        self::assertSame(0, $changes);
+        $f->setDatafile(self::datafile('3', '{"signUp":{"hash":"s2","type":"object","properties":{"username":{"type":"string","minLength":5}}}}'));
+        self::assertSame(1, $changes);
+        self::assertSame(5, $signUp->at('username')->constraints()->minLength);
+        self::assertSame(['minLength'], array_map(fn($issue) => $issue->code, $signUp->validate(['username' => 'ada'])->issues));
+        $stop();
+        $f->setDatafile(self::datafile('4', '{"signUp":{"hash":"s3","type":"object"}}'));
+        self::assertSame(1, $changes);
+    }
+
+    public function testReadsADatafileOfPhpArraysAsItsJsonText(): void
+    {
+        $datafile = json_decode(self::datafile('1', '{"profile":{"hash":"a1","type":"object","properties":{},'
+            .'"mutations":[{"key":"nl","conditions":[{"attribute":"country","operator":"equals","value":"nl"}],'
+            .'"operations":[{"op":"set","path":["properties","postcode"],"value":{"type":"string","pattern":"^[0-9]{4}[A-Z]{2}$"}},'
+            .'{"op":"append","path":["required"],"value":"postcode"}]}],"required":[]}}'), true);
+        $schemas = Schemas::create($this->instance($datafile));
+        self::assertTrue($schemas->isValid('profile', []));
+        $dutch = $schemas->validate('profile', [], ['country' => 'nl']);
+        self::assertSame([['required', ['postcode'], 'nl']], array_map(fn($issue) => [$issue->code, $issue->path, $issue->mutation], $dutch->issues));
+        self::assertTrue($schemas->isValid('profile', ['postcode' => '1234AB'], ['country' => 'nl']));
+        self::assertSame(['postcode'], $schemas['profile']->withInput([], ['country' => 'nl'])->fieldKeys());
+    }
+
+    public function testFollowsASchemaThatReferencesItselfThroughTheValueAndFailsALoopClosed(): void
+    {
+        $schemas = Schemas::create($this->instance(self::datafile('1', '{'
+            .'"list":{"hash":"l1","type":"array","items":{"oneOf":[{"schema":"list"},{"type":"string"}]}},'
+            .'"tree":{"hash":"t1","oneOf":[{"schema":"tree"},{"type":"string"}]}}')));
+        $codes = fn($result) => array_map(fn($issue) => $issue->code, $result->issues);
+        self::assertTrue($schemas->isValid('list', ['a', ['b', ['c']]]));
+        self::assertSame(['oneOf'], $codes($schemas->validate('list', [1])));
+        self::assertTrue($schemas->isValid('tree', 'a'));
+        self::assertSame(['oneOf'], $codes($schemas->validate('tree', 1)));
+        self::assertSame(1, count(array_keys($this->diagnostics, 'schema_reference_depth', true)));
+    }
+
+    public function testSharesAFeaturevisorInstanceBetweenInstancesAndClosesCleanly(): void
+    {
+        $f = $this->instance();
+        $first = Schemas::create($f);
+        $second = Schemas::create($f);
+        self::assertTrue($first->isValid('signUp', self::VALID) && $second->isValid('signUp', self::VALID));
+        $first->close();
+        self::assertTrue($second->isValid('signUp', self::VALID));
+        $third = Schemas::create($f);
+        self::assertTrue($third->isValid('signUp', self::VALID));
+        $third->close();
+        self::assertNotContains('duplicate_module', $this->diagnostics);
+    }
+}

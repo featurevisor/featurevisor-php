@@ -63,6 +63,9 @@ final class JsonValues
                 $childContext = self::DICTIONARY_ENTRIES[$context];
             } elseif (!$object) {
                 $childContext = $context;
+            } elseif ($context === 'datafile' && !isset(self::FIELD_CONTEXTS['datafile'][$key])) {
+                // Every other top level value, such as a schemas section, keeps its JSON objects.
+                $childContext = 'runtime';
             } else {
                 $childContext = self::FIELD_CONTEXTS[$context][$key] ?? 'metadata';
             }

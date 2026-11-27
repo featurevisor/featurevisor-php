@@ -268,6 +268,28 @@ final class Conditions
         return false;
     }
 
+    /**
+     * The value a reader returns for no value, which differs from null.
+     */
+    public static function missingValue(): object
+    {
+        static $missing = null;
+        return $missing ??= new class {
+        };
+    }
+
+    /**
+     * Milliseconds since the epoch of a portable timestamp, as `before` and
+     * `after` read one, or null for a value that is not one.
+     *
+     * @param mixed $value
+     */
+    public static function getPortableTimestamp($value): ?float
+    {
+        $date = self::portableDate($value);
+        return $date === null ? null : $date->getTimestamp() * 1000.0 + (int) $date->format('v');
+    }
+
     private static function portableDate($value): ?\DateTimeInterface
     {
         try {

@@ -59,6 +59,42 @@ final class Events
         ];
     }
 
+    /**
+     * The entries of each section whose hash changed, by section name, for packages that cache by entry.
+     *
+     * @param array<string, array<string|int, mixed>> $previous
+     * @param array<string, array<string|int, mixed>> $current
+     * @return array<string, array<int, string>>
+     */
+    public static function getChangedSections(array $previous, array $current): array
+    {
+        $changed = [];
+        foreach (array_unique(array_merge(array_keys($previous), array_keys($current))) as $name) {
+            $before = $previous[$name] ?? [];
+            $after = $current[$name] ?? [];
+            $keys = [];
+            foreach ($before as $key => $entry) {
+                $next = $after[$key] ?? null;
+                if (!array_key_exists($key, $after) || self::entryHash($entry) === '' || self::entryHash($next) === ''
+                    || self::entryHash($entry) !== self::entryHash($next)) {
+                    $keys[] = (string) $key;
+                }
+            }
+            foreach ($after as $key => $_) {
+                if (!array_key_exists($key, $before)) $keys[] = (string) $key;
+            }
+            $changed[(string) $name] = $keys;
+        }
+        return $changed;
+    }
+
+    /** @param mixed $entry */
+    private static function entryHash($entry): string
+    {
+        $hash = $entry instanceof \stdClass ? ($entry->hash ?? null) : (is_array($entry) ? ($entry['hash'] ?? null) : null);
+        return is_string($hash) ? $hash : '';
+    }
+
     /** @param array<string,array<string,mixed>> $previous @param array<string,array<string,mixed>> $current */
     private static function changedEntities(array $previous, array $current, ?array $incoming = null): array
     {

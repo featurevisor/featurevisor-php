@@ -8,6 +8,8 @@ class Featurevisor
 {
     private const DEFAULT_LOG_LEVEL = 'info';
     private const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug'];
+    /** The datafile's own keys. Every other top level key is a section, or carried as it is. */
+    private const DATAFILE_KEYS = ['schemaVersion', 'revision', 'featurevisorVersion', 'segments', 'features', 'variables'];
     private const EMPTY_DATAFILE = [
         'schemaVersion' => '2',
         'revision' => 'unknown',
@@ -179,6 +181,7 @@ class Featurevisor
                 ? $incomingDatafile
                 : $this->mergeDatafiles($this->datafile, $incomingDatafile);
             $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace, $this->dependencyIndex, $incomingDatafile);
+            $details['sections'] = Events::getChangedSections(self::sectionsOf($this->datafile), self::sectionsOf($storedDatafile));
 
             if ($replace) $this->entityCache = [];
             else foreach (['features', 'segments', 'variables'] as $kind) {
@@ -430,6 +433,21 @@ class Featurevisor
             'reportDiagnostic' => function(array $diagnostic) use ($module): void {
                 $this->reportDiagnostic($diagnostic, $module);
             },
+            // An entry of a datafile section, such as ('schemas', 'signUp'), as the datafile holds it, so treat it as read only.
+            'getEntry' => function(string $section, string $key) {
+                $entries = $this->getSection($section);
+                return $entries !== null && array_key_exists($key, $entries) ? $entries[$key] : null;
+            },
+            // The keys of a section's entries, or an empty list for a missing section.
+            'getEntryKeys' => function(string $section): array {
+                return array_map('strval', array_keys($this->getSection($section) ?? []));
+            },
+            // Answers a package's conditions with this instance's engine. Readers
+            // answer leaves only the package knows, such as input, returning
+            // Conditions::missingValue() for no value.
+            'matchConditions' => function($conditions, array $context = [], array $options = []) use ($module): bool {
+                return $this->matchPackageConditions($conditions, $context, $options, $module);
+            },
         ];
     }
 
@@ -538,7 +556,89 @@ class Featurevisor
             $merged['featurevisorVersion'] = $incoming['featurevisorVersion'];
         }
 
+        // Sections merge by entry, as segments do. A top level value that is not an object is replaced whole.
+        foreach ([$previous, $incoming] as $index => $source) {
+            foreach ($source as $key => $value) {
+                if (in_array($key, self::DATAFILE_KEYS, true)) continue;
+                $current = $index === 1 && array_key_exists($key, $merged) ? self::sectionEntries($merged[$key]) : null;
+                $next = $current === null ? null : self::sectionEntries($value);
+                $merged[$key] = $next === null ? $value : array_replace($current, $next);
+            }
+        }
+
         return $merged;
+    }
+
+    /**
+     * The entries of a section, a top level value that is an object, or null for any other value.
+     *
+     * @param mixed $value
+     * @return array<string|int, mixed>|null
+     */
+    private static function sectionEntries($value): ?array
+    {
+        if ($value instanceof \stdClass) return get_object_vars($value);
+        return is_array($value) && ($value === [] || !Internal\Normalize::isList($value)) ? $value : null;
+    }
+
+    /**
+     * @param array<string, mixed> $datafile
+     * @return array<string, array<string|int, mixed>>
+     */
+    private static function sectionsOf(array $datafile): array
+    {
+        $sections = [];
+        foreach ($datafile as $key => $value) {
+            if (in_array($key, self::DATAFILE_KEYS, true)) continue;
+            $entries = self::sectionEntries($value);
+            if ($entries !== null) $sections[(string) $key] = $entries;
+        }
+        return $sections;
+    }
+
+    /** @return array<string|int, mixed>|null */
+    private function getSection(string $name): ?array
+    {
+        return in_array($name, self::DATAFILE_KEYS, true) || !array_key_exists($name, $this->datafile)
+            ? null
+            : self::sectionEntries($this->datafile[$name]);
+    }
+
+    /**
+     * Answers a package's conditions with this instance's engine, in one
+     * dependency session whose root is the package's entry.
+     *
+     * @param mixed $conditions
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $options
+     * @param array<string, mixed> $module
+     */
+    private function matchPackageConditions($conditions, array $context, array $options, array $module): bool
+    {
+        $type = (string) ($options['type'] ?? $module['name'] ?? 'package');
+        $key = isset($options['key']) ? (string) $options['key'] : null;
+        try {
+            $dependencies = $this->getEvaluationDependencies($context);
+            $session = $dependencies['__featurevisorSession'] ?? new EvaluationSession();
+            $dependencies['__featurevisorSession'] = $session;
+            $walker = new Internal\PackageConditions(
+                $options['readers'] ?? [],
+                fn($leaf): bool => $this->matchConditions($leaf, $dependencies),
+                $this->regexResolver
+            );
+            $root = ['type' => $type];
+            if ($key !== null) $root['__featurevisorEntryKey'] = $key;
+            return $session->run($root, false, fn(): array => ['matched' => $walker->matches($conditions)])['matched'];
+        } catch (\Throwable $error) {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'evaluation_error',
+                'message' => 'matchConditions failed',
+                'originalError' => $error,
+                'details' => array_filter(['type' => $type, 'key' => $key], static fn($value): bool => $value !== null),
+            ], $module);
+            return false;
+        }
     }
 
     private function validateLogLevel(string $level): string
