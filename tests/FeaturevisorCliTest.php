@@ -993,6 +993,10 @@ $args = array_slice($argv, 2);
 if ($args === ['config', '--json']) $value = ['environments' => false];
 elseif (array_slice($args, 0, 2) === ['list', '--targets'] || array_slice($args, 0, 2) === ['list', '--segments']) $value = [];
 elseif (array_slice($args, 0, 2) === ['list', '--tests']) {
+    if (getenv('FAKE_MODE') === 'old-cli' && in_array('--with-schemas', $args, true)) {
+        fwrite(STDERR, '{"error":{"code":"invalid_cli_arguments","message":"Unknown arguments: with-schemas, withSchemas","details":{}}}');
+        exit(1);
+    }
     if (getenv('FAKE_MODE') === 'protocol') $value = [];
     else {
         $fixture = getenv('FAKE_MODE') === 'pass' ? 'FAKE_PASSING' : (getenv('FAKE_MODE') === 'malformed' ? 'FAKE_MALFORMED' : 'FAKE_FAILING');
@@ -1033,6 +1037,16 @@ PHP;
             self::assertStringContainsString('--entityType=scenario', file_get_contents($log));
             self::assertStringContainsString('--set=staging', file_get_contents($log));
 
+            // A CLI from before schema specs rejects the option, so the runner asks again without it.
+            file_put_contents($log, '');
+            $environment['FAKE_MODE'] = 'old-cli';
+            [$status, $output] = $this->runCliProcess($environment, $directory);
+            self::assertSame(1, $status, $output);
+            $listings = array_values(array_filter(explode("\n", (string) file_get_contents($log)), static fn(string $line): bool => str_contains($line, 'list --tests')));
+            self::assertCount(2, $listings);
+            self::assertStringContainsString('--with-schemas', $listings[0]);
+            self::assertStringNotContainsString('--with-schemas', $listings[1]);
+
             $environment['FAKE_MODE'] = 'fail';
             [$status, $output] = $this->runCliProcess($environment, $directory);
             self::assertSame(1, $status, $output);
@@ -1049,7 +1063,7 @@ PHP;
             [$status, $output] = $this->runCliProcess($environment, $directory);
             self::assertSame(1, $status, $output);
             self::assertStringContainsString('scenario spec requires assertions', $output);
-            self::assertStringContainsString('requires exactly one of feature, variable, segment or scenario', $output);
+            self::assertStringContainsString('requires exactly one of feature, variable, segment, scenario or schema', $output);
 
             file_put_contents($log, '');
             $environment['FAKE_MODE'] = 'protocol';
