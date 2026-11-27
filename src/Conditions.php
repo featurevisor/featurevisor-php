@@ -224,17 +224,20 @@ final class Conditions
         }
 
         if ((is_int($contextValue) || is_float($contextValue)) && (is_int($value) || is_float($value))) {
+            // Doubles, as JavaScript reads numbers, so integers above 2^53 compare as JavaScript compares them.
+            $left = (float) $contextValue;
+            $right = (float) $value;
             if ($operator === 'greaterThan') {
-                return $contextValue > $value;
+                return $left > $right;
             }
             if ($operator === 'greaterThanOrEquals') {
-                return $contextValue >= $value;
+                return $left >= $right;
             }
             if ($operator === 'lessThan') {
-                return $contextValue < $value;
+                return $left < $right;
             }
             if ($operator === 'lessThanOrEquals') {
-                return $contextValue <= $value;
+                return $left <= $right;
             }
         }
 
