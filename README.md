@@ -995,7 +995,7 @@ if (!$result->isValid()) {
 }
 ```
 
-A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays.
+A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list.
 
 `parse` returns the value when it passes, and throws `Featurevisor\Schemas\ValidationException` with the issues when it does not. `flatten` on a result or an exception groups the messages by field name, such as `displayName` or `items.0.name`, and serializes to JSON as `formErrors` and `fieldErrors`. Each issue has its `message`, `path`, `code`, `params` and `schema`.
 
@@ -1054,6 +1054,10 @@ $signUp = $schemas->get(
 Checks run in order. A lookup that finds nothing reports `enum`, and a check that throws reports `refineError`. `search($query)` on the field's handle returns the source's suggestions.
 
 A handle can be kept for the life of a worker, as in Octane, RoadRunner or FrankenPHP. `close()` on the instance stops its subscriptions and removes its module from the Featurevisor instance.
+
+### Patterns
+
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic, and so does a schema that follows references more than 128 deep without reading deeper into the value, with `schema_reference_depth`.
 
 ## CLI usage
 

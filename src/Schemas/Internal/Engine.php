@@ -24,7 +24,11 @@ final class Engine
     public const MAX_REFERENCE_DEPTH = 128;
 
     /** Issues after which an object's issues could not trust the values they compare. */
-    private const SHAPE_CODES = ['type', 'required', 'enum', 'const', 'additionalProperties', 'oneOf', 'schemaNotFound'];
+    /**
+     * Issues after which an object's issues could not trust the values they compare, format among them,
+     * since the operators that read timestamps and versions cannot compare a value that is neither.
+     */
+    private const SHAPE_CODES = ['type', 'required', 'enum', 'const', 'additionalProperties', 'oneOf', 'schemaNotFound', 'format'];
     private const TYPES = ['string', 'integer', 'number', 'boolean', 'array', 'object'];
 
     /**
@@ -331,8 +335,10 @@ final class Engine
         $required = array_values(array_filter(Values::isList(Values::get($node, 'required')) ? $node->required : [], 'is_string'));
         $hasAdditional = Values::has($node, 'additionalProperties');
         $additional = $hasAdditional ? $node->additionalProperties : null;
-        $compiledAdditional = $hasAdditional && $additional !== true ? self::compileNode($additional, $resolver) : null;
-        return static function ($value, Run $run, Position $at) use ($properties, $fields, $compiled, $required, $additional, $compiledAdditional, $resolver): void {
+        $compiledAdditional = $additional instanceof \stdClass ? self::compileNode($additional, $resolver) : null;
+        // Anything but true or a schema, false included, takes no key beyond properties.
+        $closed = $hasAdditional && $additional !== true && $compiledAdditional === null;
+        return static function ($value, Run $run, Position $at) use ($properties, $fields, $compiled, $required, $additional, $compiledAdditional, $closed, $resolver): void {
             if ($properties !== null) {
                 foreach ($required as $key) {
                     if (property_exists($value, $key)) continue;
@@ -349,7 +355,7 @@ final class Engine
                     continue;
                 } elseif ($compiledAdditional !== null) {
                     $compiledAdditional($child, $run, new Position([...$at->path, $key], self::lookup([...$at->lookup->mpath, '*'], $at->lookup->scopes)));
-                } elseif ($properties !== null) {
+                } elseif ($properties !== null || $closed) {
                     // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
                     self::report($run, $at, 'additionalProperties', ['key' => $key], [...$at->path, $key], self::lookup($at->lookup->mpath, $at->lookup->scopes));
                 } elseif (!Values::isPrimitive($child)) {

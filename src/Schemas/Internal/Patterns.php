@@ -3,13 +3,13 @@
 namespace Featurevisor\Schemas\Internal;
 
 /**
- * Schema patterns, written for JavaScript's RegExp without flags, compiled to
- * mean the same in PCRE. Without the rewrites, PCRE's $ matches before a final
- * line break, its . takes \r, its \s misses NBSP and the BOM, \h and \v are
- * classes, and [:alpha:] inside a class is a POSIX class.
- *
- * One difference stays: JavaScript without flags reads a string in UTF-16
- * units, so ^.$ refuses an emoji there and accepts it here.
+ * Schema patterns, written for JavaScript's RegExp with the u flag, compiled to
+ * mean the same in PCRE. Both read code points, so ^.$ takes an emoji in each.
+ * Without the rewrites, PCRE's $ matches before a final line break, its .
+ * takes \r, its \s misses NBSP and the BOM, \h and \v are classes, and
+ * [:alpha:] inside a class is a POSIX class. What the u flag rejects, such as
+ * an escaped letter without a meaning or a lone brace, does not compile here
+ * either, so it fails every value as it does in JavaScript.
  *
  * @internal
  */
@@ -77,18 +77,44 @@ final class Patterns
         return preg_match('/\A[0-9A-Fa-f]{4}\z/', $hexadecimal) === 1 ? [(int) hexdec($hexadecimal), $index + 6] : null;
     }
 
-    /** JavaScript's pattern in PCRE's syntax, with / escaped for the delimiter, or null for one PCRE cannot read. */
+    /**
+     * Notes an item of a class, refusing a range bounded by a class such as \d, as u does.
+     *
+     * @param string|null $lastAtom the class's last item, which a dash can make the low end of a range
+     * @param bool $rangePending whether a range waits for its high end
+     */
+    private static function classItem(?string &$lastAtom, bool &$rangePending, string $atom): bool
+    {
+        if ($rangePending) {
+            if ($atom === 'class' || $lastAtom === 'class') return false;
+            $lastAtom = null;
+            $rangePending = false;
+        } else {
+            $lastAtom = $atom;
+        }
+        return true;
+    }
+
+    /** Characters the u flag lets an escape name as themselves, besides - in a class. */
+    private const SYNTAX = '^$\\.*+?()[]{}|/';
+
+    /** JavaScript's pattern in PCRE's syntax, with / escaped for the delimiter, or null for one the u flag rejects. */
     public static function translate(string $source): ?string
     {
         if (preg_match('//u', $source) !== 1) return null;
         $out = '';
         $inClass = false;
+        // The class's last item, which a dash can make the low end of a range, and whether one waits for its high end.
+        $lastAtom = null;
+        $rangePending = false;
         $index = 0;
         $length = strlen($source);
         while ($index < $length) {
             $current = $source[$index];
-            if ($current === '\\' && $index + 1 < $length) {
+            if ($current === '\\') {
+                if ($index + 1 >= $length) return null;
                 $code = $source[$index + 1];
+                if ($inClass && !self::classItem($lastAtom, $rangePending, strpos('dDwWsS', $code) !== false ? 'class' : 'character')) return null;
                 if ($code === 'u' && ($unit = self::unit($source, $index)) !== null) {
                     [$value, $next] = $unit;
                     // A surrogate pair is one character, as JavaScript reads the two units together.
@@ -114,35 +140,43 @@ final class Patterns
                     case 'S': $out .= $inClass ? self::NOT_SPACES : '[^'.self::SPACES.']'; break;
                     case 'v': $out .= '\x{0B}'; break;
                     case 'b': $out .= $inClass ? '\x{08}' : '\b'; break;
-                    case 'B': $out .= $inClass ? 'B' : '\B'; break;
+                    case 'B':
+                        if ($inClass) return null;
+                        $out .= '\B';
+                        break;
                     case 'n': case 'r': case 't': case 'f': $out .= '\\'.$code; break;
+                    case 'u':
+                        // \u{...}, a code point, since \uXXXX was read above.
+                        if (preg_match('/\A\{([0-9A-Fa-f]+)\}/', substr($source, $index), $match) !== 1
+                            || hexdec($match[1]) > 0x10FFFF) return null;
+                        $out .= '\x{'.$match[1].'}';
+                        $index += strlen($match[0]);
+                        break;
                     case 'x':
                         $hexadecimal = substr($source, $index, 2);
-                        if (preg_match('/\A[0-9A-Fa-f]{2}\z/', $hexadecimal) === 1) {
-                            $out .= '\x{'.$hexadecimal.'}';
-                            $index += 2;
-                        } else {
-                            $out .= 'x';
-                        }
+                        if (preg_match('/\A[0-9A-Fa-f]{2}\z/', $hexadecimal) !== 1) return null;
+                        $out .= '\x{'.$hexadecimal.'}';
+                        $index += 2;
                         break;
                     case 'c':
                         $letter = $source[$index] ?? '';
-                        if (self::isLetter($letter)) {
-                            $out .= sprintf('\x{%02X}', ord($letter) % 32);
-                            $index++;
-                        } else {
-                            $out .= '\\\\c';
-                        }
+                        if (!self::isLetter($letter)) return null;
+                        $out .= sprintf('\x{%02X}', ord($letter) % 32);
+                        $index++;
                         break;
-                    case '0': $out .= '\x{00}'; break;
+                    case '0':
+                        if (self::isDigit($source[$index] ?? '')) return null;
+                        $out .= '\x{00}';
+                        break;
                     default:
-                        if (self::isDigit($code)) {
+                        if ($code >= '1' && $code <= '9') {
+                            // A back reference, which lint refuses in delivered schemas.
                             $out .= '\\'.$code;
-                        } elseif (self::isLetter($code)) {
-                            // An escape JavaScript does not know is the letter, not PCRE's \h, \p or \Q.
-                            $out .= $code;
+                        } elseif (strpos(self::SYNTAX, $code) !== false || ($inClass && $code === '-')) {
+                            $out .= $code === '-' ? '\\-' : preg_quote($code, '/');
                         } else {
-                            $out .= preg_quote($code, '/');
+                            // The u flag rejects an escape without a meaning, such as \a or \- outside a class.
+                            return null;
                         }
                 }
                 continue;
@@ -151,7 +185,15 @@ final class Patterns
                 if ($current === ']') {
                     $inClass = false;
                     $out .= ']';
-                } elseif ($current === '[' || $current === '/') {
+                    $index++;
+                    continue;
+                }
+                if ($current === '-' && $lastAtom !== null && !$rangePending && $index + 1 < $length && $source[$index + 1] !== ']') {
+                    $rangePending = true;
+                } elseif (!self::classItem($lastAtom, $rangePending, 'character')) {
+                    return null;
+                }
+                if ($current === '[' || $current === '/') {
                     // PCRE reads [: inside a class as a POSIX class, where JavaScript reads the characters.
                     $out .= '\\'.$current;
                 } else {
@@ -175,6 +217,8 @@ final class Patterns
                         continue 2;
                     }
                     $inClass = true;
+                    $lastAtom = null;
+                    $rangePending = false;
                     $out .= '[';
                     if (($source[$index + 1] ?? '') === '^') {
                         $out .= '^';
@@ -187,14 +231,13 @@ final class Patterns
                 case '/': $out .= '\/'; break;
                 case '{':
                     $finish = self::quantifierEnd($source, $index);
-                    if ($finish !== null) {
-                        $out .= substr($source, $index, $finish - $index + 1);
-                        $index = $finish;
-                    } else {
-                        $out .= '\{';
-                    }
+                    if ($finish === null) return null;
+                    $out .= substr($source, $index, $finish - $index + 1);
+                    $index = $finish;
                     break;
-                case '}': $out .= '\}'; break;
+                case '}':
+                case ']':
+                    return null;
                 default: $out .= $current;
             }
             $index++;

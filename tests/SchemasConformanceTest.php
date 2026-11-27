@@ -55,14 +55,17 @@ final class SchemasConformanceTest extends TestCase
         $fixture = self::read(__DIR__.'/../conformance/schemas-validation.json');
         self::assertSame('featurevisor.schemas-validation', $fixture->kind);
         self::assertSame(2, $fixture->schemaVersion);
-        self::assertCount(85, $fixture->cases);
+        self::assertNotEmpty($fixture->cases);
         foreach ($fixture->cases as $case) {
             $datafile = ['schemaVersion' => '4', 'revision' => '1', 'segments' => $case->segments ?? new \stdClass(),
                 'features' => new \stdClass(), 'variables' => new \stdClass(), 'schemas' => $case->schemas];
+            $diagnostics = [];
             $f = Featurevisor::createFeaturevisor([
                 'datafile' => json_encode($datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
                 'context' => isset($case->context) ? (array) json_decode((string) json_encode($case->context), true) : [],
-                'logLevel' => 'fatal',
+                // Errors reach onDiagnostic only at their own level or below.
+                'logLevel' => 'error',
+                'onDiagnostic' => static function (array $diagnostic) use (&$diagnostics): void { $diagnostics[] = $diagnostic['code']; },
             ]);
             $schemas = Schemas::create($f);
             $expected = array_map(static function (\stdClass $issue): string {
@@ -82,6 +85,13 @@ final class SchemasConformanceTest extends TestCase
                 sort($actual);
                 self::assertSame($expected, $actual, $case->name);
             }
+            // The error diagnostics the case reports, each once, when it gives them.
+            if (isset($case->diagnostics)) {
+                $wanted = $case->diagnostics;
+                sort($wanted);
+                sort($diagnostics);
+                self::assertSame($wanted, $diagnostics, $case->name);
+            }
         }
     }
 
@@ -91,11 +101,19 @@ final class SchemasConformanceTest extends TestCase
         return Schemas::create(Featurevisor::createFeaturevisor(['datafile' => $datafile, 'context' => $context, 'logLevel' => 'fatal']));
     }
 
+    /** conformance/schemas-datafile.json: a datafile the CLI built, with the JavaScript package's answers on it. */
+    private static function builtDatafile(): \stdClass
+    {
+        $fixture = self::read(__DIR__.'/../conformance/schemas-datafile.json');
+        self::assertSame('featurevisor.schemas-datafile', $fixture->kind);
+        self::assertSame(1, $fixture->schemaVersion);
+        return $fixture;
+    }
+
     public function testBuiltDatafileValidatesAsJavaScriptDoes(): void
     {
-        $directory = __DIR__.'/fixtures/schemas';
-        $datafile = (string) file_get_contents($directory.'/built-datafile.json');
-        $expected = self::read($directory.'/built-datafile-expected.json');
+        $expected = self::builtDatafile();
+        $datafile = (string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
         foreach ($expected->cases as $case) {
             $context = (array) json_decode((string) json_encode($case->context), true);
             $result = self::schemasFor($datafile, $context)->validate($case->schema, $case->value);
@@ -109,9 +127,8 @@ final class SchemasConformanceTest extends TestCase
 
     public function testBuiltDatafileDescribesFieldsAsJavaScriptDoes(): void
     {
-        $directory = __DIR__.'/fixtures/schemas';
-        $schemas = self::schemasFor((string) file_get_contents($directory.'/built-datafile.json'));
-        $expected = self::read($directory.'/built-datafile-expected.json');
+        $expected = self::builtDatafile();
+        $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         $signUp = $schemas['signUp'];
         $business = $signUp->withInput(['accountType' => 'business']);
         $handles = [

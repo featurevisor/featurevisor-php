@@ -192,21 +192,24 @@ final class SchemasTest extends TestCase
         // A whitespace class takes JavaScript's whitespace, such as a no break space and the BOM.
         self::assertTrue($schemas->isValid('spaced', 'a b'));
         self::assertTrue($schemas->isValid('spaced', "a\u{FEFF}b"));
-        // A brace that starts no quantifier is a brace, and a slash is a slash.
-        self::assertTrue($schemas->isValid('braces', 'a{'));
+        // A brace that starts no quantifier does not compile with the u flag, so it fails every value, as in
+        // JavaScript, and a slash is a slash.
+        self::assertFalse($schemas->isValid('braces', 'a{'));
         self::assertTrue($schemas->isValid('slashed', 'a/b'));
         // A dot refuses a carriage return, as JavaScript's does.
         self::assertTrue($schemas->isValid('dots', "a\u{85}b"));
         self::assertFalse($schemas->isValid('dots', "a\rb"));
-        // An escape JavaScript does not know is the letter, not PCRE's horizontal space.
-        self::assertTrue($schemas->isValid('hexless', 'h'));
+        // The u flag reads code points, so a dot takes an emoji whole.
+        self::assertTrue($schemas->isValid('dots', "a\u{1F600}b"));
+        // An escape without a meaning, such as \h, PCRE's horizontal space, does not compile with the u flag.
+        self::assertFalse($schemas->isValid('hexless', 'h'));
         self::assertFalse($schemas->isValid('hexless', ' '));
         // Text that is not UTF-8 matches no pattern.
         self::assertFalse($schemas->isValid('signUp', $code("\xC3")));
         // A pattern PCRE cannot compile, here a lookbehind of varying length, fails every value, and says so once.
         self::assertSame(['pattern'], array_map(fn($issue) => $issue->code, $schemas->validate('broken', 'ab')->issues));
         $schemas->validate('broken', 'b');
-        self::assertSame(1, count(array_keys($this->diagnostics, 'schema_pattern_unsupported', true)));
+        self::assertSame(3, count(array_keys($this->diagnostics, 'schema_pattern_unsupported', true)));
     }
 
     public function testReportsAMissingSchemaOrFieldAsAnIssueOnce(): void
