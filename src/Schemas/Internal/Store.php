@@ -4,6 +4,7 @@ namespace Featurevisor\Schemas\Internal;
 
 use Closure;
 use Featurevisor\Featurevisor;
+use Featurevisor\PackageEvaluationScope;
 
 /**
  * What a Schemas instance reads through its Featurevisor instance: the module
@@ -57,7 +58,7 @@ final class Store
         }
         $this->holdsName = $takesName;
         $this->remove = $remove;
-        if (!is_array($captured) || !isset($captured['getEntry'], $captured['matchConditions'])) {
+        if (!is_array($captured) || !isset($captured['getEntry'], $captured['evaluate'])) {
             $this->close();
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor instance that is open, with modules that read datafile sections');
         }
@@ -114,13 +115,21 @@ final class Store
     }
 
     /**
-     * @param mixed $conditions
+     * Runs the callback in the schema's package evaluation, so modules see it as they
+     * see a getter, and its conditions read the context they leave. Conditions read
+     * through the SDK, so a segment means in a schema what it means in a flag. The
+     * callback gets the context and a matcher of conditions and an input reader.
+     *
      * @param array<string, mixed> $context
+     * @return mixed
      */
-    public function match($conditions, array $context, Closure $reader, string $schema): bool
+    public function evaluate(string $schema, array $context, Closure $callback)
     {
-        // Conditions read through the SDK, so a segment means in a schema what it means in a flag.
-        return ($this->api['matchConditions'])($conditions, $context, ['type' => 'schema', 'key' => $schema, 'readers' => ['input' => $reader]]);
+        return ($this->api['evaluate'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback) {
+            return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope): bool {
+                return $scope->matchConditions($conditions, ['input' => $reader]);
+            });
+        });
     }
 
     private function once(string $id): bool

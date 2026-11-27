@@ -448,6 +448,13 @@ class Featurevisor
             'matchConditions' => function($conditions, array $context = [], array $options = []) use ($module): bool {
                 return $this->matchPackageConditions($conditions, $context, $options, $module);
             },
+            // Evaluates a package's own entry as a getter evaluates a feature: every
+            // module's beforeEvaluation runs first, with type and key naming the entry,
+            // and the callback answers conditions with the context the modules leave,
+            // in one dependency session. The callback's result is returned.
+            'evaluate' => function(array $request, callable $callback) use ($module) {
+                return $this->evaluatePackage($request, $callback, $module);
+            },
         ];
     }
 
@@ -639,6 +646,71 @@ class Featurevisor
             ], $module);
             return false;
         }
+    }
+
+    /**
+     * A package's own entry, evaluated with the module phases a getter runs before
+     * evaluating. A module that throws reports evaluation_error, and the evaluation
+     * goes on with the options before the modules.
+     *
+     * @param array<string, mixed> $request
+     * @param array<string, mixed> $module
+     * @return mixed
+     */
+    private function evaluatePackage(array $request, callable $callback, array $module)
+    {
+        $type = (string) ($request['type'] ?? 'package');
+        $key = isset($request['key']) ? (string) $request['key'] : null;
+        $details = array_filter(['type' => $type, 'key' => $key], static fn($value): bool => $value !== null);
+        $report = function (string $message, \Throwable $error) use ($details, $module): void {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'evaluation_error',
+                'message' => $message,
+                'originalError' => $error,
+                'details' => $details,
+            ], $module);
+        };
+        $dependencies = $this->getEvaluationDependencies(is_array($request['context'] ?? null) ? $request['context'] : []);
+        $session = $dependencies['__featurevisorSession'] ?? new EvaluationSession();
+        $dependencies['__featurevisorSession'] = $session;
+        $root = ['type' => $type];
+        if ($key !== null) $root['__featurevisorEntryKey'] = $key;
+        // One session for every condition the package answers in this evaluation.
+        return $session->run($root, false, function () use ($dependencies, $root, $key, $session, $callback, $report): array {
+            $options = array_merge($dependencies, $root, ['key' => $key]);
+            try {
+                $evaluated = $this->modulesManager->runBeforeEvaluationModules($options);
+            } catch (\Throwable $error) {
+                $report('beforeEvaluation failed', $error);
+                $evaluated = $options;
+            }
+            $evaluated['__featurevisorSession'] = $session;
+            foreach (['stickyFeatures', 'stickyVariables'] as $field) {
+                $sourceKey = '__featurevisor'.ucfirst($field).'Source';
+                if (($evaluated[$field] ?? null) !== ($options[$field] ?? null)) {
+                    $value = $evaluated[$field];
+                    $evaluated[$sourceKey] = static fn(): array => $value;
+                }
+            }
+            $scope = new PackageEvaluationScope(
+                is_array($evaluated['context'] ?? null) ? $evaluated['context'] : [],
+                function ($conditions, array $readers) use ($evaluated, $report): bool {
+                    try {
+                        $walker = new Internal\PackageConditions(
+                            $readers,
+                            fn($leaf): bool => $this->matchConditions($leaf, $evaluated),
+                            $this->regexResolver
+                        );
+                        return $walker->matches($conditions);
+                    } catch (\Throwable $error) {
+                        $report('matchConditions failed', $error);
+                        return false;
+                    }
+                }
+            );
+            return ['result' => $callback($scope)];
+        })['result'];
     }
 
     private function validateLogLevel(string $level): string
@@ -1100,8 +1172,10 @@ class Featurevisor
 
     private function evaluateDependencyFeature(string $type, string $key, array $dependencies, string $purpose = 'condition'): array
     {
+        // A package's entry key stays with the package, never with the features its conditions read.
         unset($dependencies['type'], $dependencies['featureKey'], $dependencies['variableKey'],
-              $dependencies['defaultVariableValue'], $dependencies['defaultVariationValue']);
+              $dependencies['defaultVariableValue'], $dependencies['defaultVariationValue'],
+              $dependencies['key'], $dependencies['__featurevisorEntryKey']);
         return Evaluate::evaluateWithModules(array_merge($dependencies, [
             'type' => $type, 'featureKey' => $key, '__featurevisorPrerequisite' => true, 'dependencyPurpose' => $purpose,
         ]));

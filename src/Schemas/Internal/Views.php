@@ -12,16 +12,14 @@ use Closure;
 final class Views
 {
     /**
-     * Applies a node's mutations whose conditions match the value at it and the context.
-     *
-     * @param array<string, mixed> $context
+     * Applies a node's mutations whose conditions match the value at it, in the schema's package evaluation.
      */
-    public static function adjuster(Store $resolver, array $context, string $schema): Closure
+    public static function adjuster(Closure $match): Closure
     {
-        return static function ($node, $value) use ($resolver, $context, $schema) {
+        return static function ($node, $value) use ($match) {
             if (!Engine::hasMutations($node)) return $node;
             try {
-                return Engine::mutatedRules($node, Engine::matchingMutations($node, $value, $context, $resolver, $schema));
+                return Engine::mutatedRules($node, Engine::matchingMutations($node, $value, $match));
             } catch (\Throwable $error) {
                 return $node;
             }

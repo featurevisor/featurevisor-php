@@ -85,8 +85,8 @@ final class SchemaHandle
     public function validate($value, array $context = []): ValidationResult
     {
         $input = Values::plain($value);
-        $run = $this->newRun($context);
-        $located = $this->applyRules($input, $run);
+        // The rules run in the schema's evaluation, and checks in code after it.
+        [$run, $located] = $this->evaluated($context, fn(Run $run): array => [$run, $this->applyRules($input, $run)]);
         $checks = $located !== null ? $this->checks() : [];
         if ($checks === []) return new ValidationResult($value, $run->issues);
 
@@ -145,9 +145,10 @@ final class SchemaHandle
      */
     public function validateRules($value, array $context = []): ValidationResult
     {
-        $run = $this->newRun($context);
-        $this->applyRules(Values::plain($value), $run);
-        return new ValidationResult($value, $run->issues);
+        return $this->evaluated($context, function (Run $run) use ($value): ValidationResult {
+            $this->applyRules(Values::plain($value), $run);
+            return new ValidationResult($value, $run->issues);
+        });
     }
 
     /** Whether the handle has checks in code. */
@@ -365,20 +366,28 @@ final class SchemaHandle
         return $this->schemas->store();
     }
 
-    /** @param array<string, mixed> $given */
-    private function newRun(array $given): Run
+    /**
+     * Runs the callback with a run in the schema's package evaluation, so modules see it
+     * and its conditions read the context they leave. A view's context comes first, with
+     * one given to the call merged over it.
+     *
+     * @param array<string, mixed> $given
+     * @return mixed
+     */
+    private function evaluated(array $given, \Closure $callback)
     {
-        // A view's context, with one given to the call merged over it.
         $merged = $this->view !== null ? array_merge($this->view->context, $given) : $given;
-        $f = $this->store()->f;
-        $info = new MessageInfo(static fn(): array => $f->getContext($merged));
-        return new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator());
+        return $this->store()->evaluate($this->key, $merged, function (array $context, \Closure $match) use ($callback) {
+            $info = new MessageInfo(static fn(): array => $context);
+            return $callback(new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match));
+        });
     }
 
     /** @param array<string, mixed> $context */
     private function checkInfo(array $context): CheckInfo
     {
-        return new CheckInfo(Values::native($this->view !== null ? $this->view->values : null), $this->newRun($context)->sources->info->context());
+        return new CheckInfo(Values::native($this->view !== null ? $this->view->values : null),
+            $this->evaluated($context, static fn(Run $run): array => $run->sources->info->context()));
     }
 
     /**
@@ -407,7 +416,7 @@ final class SchemaHandle
             return [$this->compiled[1], $this->compiled[2], $this->compiled[3]];
         }
         $walk = new Walk(Views::place($this->view->values, array_slice($this->steps, $this->view->start), $value), $this->view->start,
-            Views::adjuster($store, $run->sources->info->context(), $this->key));
+            Views::adjuster($run->match));
         $field = Store::locate($store, $node, $this->steps, [], [], $walk);
         return $field === null ? null : [Engine::compileNode($field->node, $store), $field->node, Engine::lookup($field->mpath, $field->scopes)];
     }
@@ -543,10 +552,11 @@ final class SchemaHandle
     {
         $root = $this->store()->resolve($this->key);
         if ($root === null) return [];
-        $run = $this->newRun($given);
-        $run->translate = null;
-        $root[1]($input, $run, new Position([], Engine::lookup()));
-        return $run->issues;
+        return $this->evaluated($given, static function (Run $run) use ($root, $input): array {
+            $run->translate = null;
+            $root[1]($input, $run, new Position([], Engine::lookup()));
+            return $run->issues;
+        });
     }
 
     /**
@@ -563,7 +573,7 @@ final class SchemaHandle
             ? Engine::lookup($field->mpath, $field->scopes, Engine::titleOf($field->node, $store))
             : Engine::lookup([...$found->mpath, ...array_map('strval', $path)], $found->scopes);
         $params = $check->kind === Check::REFINE ? ['refine' => $check->key] : ['optionSource' => $check->key];
-        $reporting = new Run($run->schema, $run->sources, $run->translate);
+        $reporting = new Run($run->schema, $run->sources, $run->translate, $run->match);
         Engine::report($reporting, new Position($path, $lookup), $code, $params, $path, $lookup, $code === 'refineError' ? null : $check->message);
         return $reporting->issues;
     }
@@ -601,9 +611,12 @@ final class SchemaHandle
             $field = Store::locate($store, $root[0], $this->steps);
             return $field === null ? null : [$field->node, $field->required];
         }
-        $adjust = Views::adjuster($store, $store->f->getContext($view->context), $this->key);
-        $field = Store::locate($store, $root[0], $this->steps, [], [], new Walk($view->values, $view->start, $adjust));
-        return $field === null ? null : [Views::resolveTree($field->node, $field->value, $adjust, $store), $field->required];
+        // A view's mutations match in the schema's evaluation, with the view's context.
+        return $store->evaluate($this->key, $view->context, function (array $context, \Closure $match) use ($store, $root, $view): ?array {
+            $adjust = Views::adjuster($match);
+            $field = Store::locate($store, $root[0], $this->steps, [], [], new Walk($view->values, $view->start, $adjust));
+            return $field === null ? null : [Views::resolveTree($field->node, $field->value, $adjust, $store), $field->required];
+        });
     }
 
     /**

@@ -4,6 +4,7 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Conditions;
 use Featurevisor\Featurevisor;
+use Featurevisor\PackageEvaluationScope;
 use PHPUnit\Framework\TestCase;
 
 /** matchConditions on the module API, as the JavaScript SDK's moduleConditions.spec.ts pins it. */
@@ -92,6 +93,37 @@ final class ModuleConditionsTest extends TestCase
         $api = $this->api([$observer]);
         self::assertTrue($api['matchConditions']([['feature' => 'paid']], [], ['type' => 'schema', 'key' => 'signUp']));
         self::assertSame([['paid', ['type' => 'schema', 'key' => 'signUp']]], $seen);
+    }
+
+    public function testEvaluatesTheEntryWithTheModulesAGetterRunsAndAnswersInOneSession(): void
+    {
+        $before = [];
+        $after = [];
+        $api = $this->api([[
+            'name' => 'geo',
+            'beforeEvaluation' => static function (array $options) use (&$before): array {
+                if (isset($options['key'])) $before[] = [$options['type'], $options['key'], $options['context']['country'] ?? null];
+                // A module that adds context, as one reading a request's country would.
+                $options['context'] = array_merge($options['context'], ['country' => 'nl']);
+                return $options;
+            },
+            'afterEvaluation' => static function (array $evaluation, array $options) use (&$after): array {
+                $after[] = [$evaluation['featureKey'], $options['dependencyOf'] ?? null];
+                return $evaluation;
+            },
+        ]]);
+
+        $result = $api['evaluate'](['type' => 'schema', 'key' => 'signUp', 'context' => ['country' => 'de']], static fn(PackageEvaluationScope $scope): array => [
+            'country' => $scope->getContext()['country'],
+            'dutch' => $scope->matchConditions('dutch'),
+            'paid' => $scope->matchConditions([['feature' => 'paid']]),
+            'payingDutch' => $scope->matchConditions('payingDutch'),
+        ]);
+
+        self::assertSame(['country' => 'nl', 'dutch' => true, 'paid' => true, 'payingDutch' => true], $result);
+        self::assertSame([['schema', 'signUp', 'de']], $before);
+        // The feature is read once in the evaluation's session, for the entry.
+        self::assertSame([['paid', ['type' => 'schema', 'key' => 'signUp']]], $after);
     }
 
     public function testReportsEvaluationErrorForAConditionThatCannotBeAnswered(): void

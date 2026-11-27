@@ -568,15 +568,14 @@ final class Engine
      * Which of a node's mutations match the value at it, as an id such as "0,2,".
      *
      * @param mixed $value
-     * @param array<string, mixed> $context
      */
-    public static function matchingMutations(\stdClass $node, $value, array $context, Store $resolver, string $schema): string
+    public static function matchingMutations(\stdClass $node, $value, Closure $match): string
     {
         // input reads the value at this node, so a mutation in address reads the address's own fields.
         $reader = self::inputReader($value);
         $id = '';
         foreach ($node->mutations as $index => $mutation) {
-            if ($resolver->match(Values::get($mutation, 'conditions'), $context, $reader, $schema)) $id .= $index.',';
+            if ($match(Values::get($mutation, 'conditions'), $reader)) $id .= $index.',';
         }
         return $id;
     }
@@ -633,7 +632,7 @@ final class Engine
         $mutations = $node->mutations;
         $variants = [];
         return static function ($value, Run $run, Position $at) use ($node, $mutations, &$variants, $resolver): void {
-            $id = self::matchingMutations($node, $value, $run->sources->info->context(), $resolver, $run->schema);
+            $id = self::matchingMutations($node, $value, $run->match);
             if (!isset($variants[$id])) {
                 try {
                     $rules = self::mutatedRules($node, $id);
@@ -695,7 +694,7 @@ final class Engine
 
             $reader = self::inputReader($value);
             foreach ($entries as $entry) {
-                if (!$entry instanceof \stdClass || !$resolver->match(Values::get($entry, 'conditions'), $run->sources->info->context(), $reader, $run->schema)) continue;
+                if (!$entry instanceof \stdClass || !($run->match)(Values::get($entry, 'conditions'), $reader)) continue;
                 $path = Values::get($entry, 'path');
                 $parts = is_string($path) && $path !== '' ? explode('.', $path) : [];
                 $scopes = $at->lookup->scopes;

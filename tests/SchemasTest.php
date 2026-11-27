@@ -54,6 +54,44 @@ final class SchemasTest extends TestCase
         ]);
     }
 
+    public function testGivesTheContextAModuleAddsToMutationsIssueEntriesAndViewsAsItGivesItToFlags(): void
+    {
+        $seen = [];
+        $dutch = [['attribute' => 'country', 'operator' => 'equals', 'value' => 'nl']];
+        $f = Featurevisor::createFeaturevisor([
+            'datafile' => [
+                'schemaVersion' => '4', 'revision' => '1', 'features' => [], 'variables' => [],
+                'segments' => ['dutch' => ['conditions' => $dutch]],
+                'schemas' => ['signUp' => [
+                    'hash' => 's1', 'type' => 'object',
+                    'properties' => ['taxId' => ['type' => 'string'], 'name' => ['type' => 'string']],
+                    'mutations' => [['key' => 'dutch', 'conditions' => $dutch,
+                        'operations' => [['op' => 'appendUnique', 'path' => ['required'], 'value' => 'taxId']]]],
+                    'issues' => [['key' => 'noAda', 'conditions' => ['dutch', ['input' => 'name', 'operator' => 'equals', 'value' => 'Ada']],
+                        'path' => 'name', 'message' => 'Pick another name']],
+                ]],
+            ],
+            'logLevel' => 'fatal',
+            'modules' => [['name' => 'geo', 'beforeEvaluation' => static function (array $options) use (&$seen): array {
+                $seen[] = [$options['type'] ?? null, $options['key'] ?? null];
+                $options['context'] = array_merge($options['context'], ['country' => 'nl']);
+                return $options;
+            }]],
+        ]);
+        $schemas = Schemas::create($f);
+        $codes = static fn($result): array => array_map(
+            static fn($issue): array => [$issue->code, implode('.', $issue->path)],
+            $result->issues
+        );
+
+        self::assertSame([['required', 'taxId']], $codes($schemas->validate('signUp', ['name' => 'Ada'])));
+        self::assertSame([['refine', 'name']], $codes($schemas->validate('signUp', ['name' => 'Ada', 'taxId' => 'x'])));
+        self::assertTrue($schemas->get('signUp')->withInput([])->at('taxId')->constraints()->required);
+        // One evaluation per validation and per view, each the schema's own.
+        self::assertNotEmpty($seen);
+        self::assertSame([['schema', 'signUp']], array_values(array_unique($seen, SORT_REGULAR)));
+    }
+
     public function testValidatesArraysObjectsAndJsonSerializableValues(): void
     {
         $schemas = Schemas::create($this->instance());
