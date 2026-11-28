@@ -386,6 +386,7 @@ class Featurevisor
             return;
         }
 
+        $previous = $this->context;
         if ($replace) {
             $this->context = $context;
         } else {
@@ -393,19 +394,19 @@ class Featurevisor
         }
         $this->evaluationGeneration++;
 
-        $this->emitter->trigger('context_set', [
-            'context' => $this->context,
-            'replaced' => $replace
-        ]);
+        $details = ['context' => $this->context, 'replaced' => $replace];
+        // Only a listener or a debug diagnostic receiver reads the changed keys, so only then
+        // are they worked out.
+        if (($this->emitter->listeners['context_set'] ?? []) !== [] || $this->diagnosticIsObserved('debug')) {
+            $details['keys'] = Events::getChangedContextKeys($previous, $this->context, $replace ? null : $context);
+        }
+        $this->emitter->trigger('context_set', $details);
 
         $this->reportDiagnostic([
             'level' => 'debug',
             'code' => 'context_set',
             'message' => $replace ? 'Context replaced' : 'Context updated',
-            'details' => [
-                'context' => $this->context,
-                'replaced' => $replace,
-            ],
+            'details' => $details,
         ]);
     }
 

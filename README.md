@@ -21,7 +21,7 @@ The Featurevisor PHP SDK evaluates flags, variations and variables in PHP applic
   - [Refresh on an interval](#refresh-on-an-interval)
 - [Child instances](#child-instances)
 - [Events](#events)
-  - [`datafile_set`](#datafile-set)
+  - [`datafile_set`](#datafile_set)
   - [`context_set`](#context_set)
   - [`sticky_features_set`](#sticky_features_set)
   - [`sticky_variables_set`](#sticky_variables_set)
@@ -403,9 +403,11 @@ Emitted for every accepted datafile:
 $unsubscribe = $f->on("datafile_set", function (array $event) {
   $revision = $event["revision"];
   $previousRevision = $event["previousRevision"];
+  $revisionChanged = $event["revisionChanged"];
   $replaced = $event["replaced"];
   $features = $event["features"];
   $variables = $event["variables"];
+  $segments = $event["segments"];
 
   // evaluate the listed features and variables again
 });
@@ -413,17 +415,43 @@ $unsubscribe = $f->on("datafile_set", function (array $event) {
 $unsubscribe();
 ```
 
-`replaced` says whether the datafile replaced the previous one or merged into it. `features` and `variables` list the keys whose results may have changed: those added, updated or removed, and those that depend on them through conditions, segments and composition sources, however indirectly. `sections` lists the changed entries of each [datafile section](#read-the-datafile-from-a-module), such as `schemas`.
+`replaced` says whether the datafile replaced the previous one or merged into it. `features` and `variables` list the keys whose results may have changed: those added, updated or removed, and those that depend on them through conditions, segments and composition sources, however indirectly. Evaluate those again and you have everything that changed.
+
+`segments` lists the segments whose definitions were added, changed or, on a replace, removed. If a new datafile has the `netherlands` segment take Belgium too, `segments` is `["netherlands"]`, and `features` and `variables` include `checkout` and `supportEmail`, whose conditions read it. The first datafile lists every feature, global variable and segment. `sections` lists the changed entries of each [datafile section](#read-the-datafile-from-a-module), such as `schemas`.
 
 ### `context_set`
 
-Emitted by `setContext`, with the new `context` and `replaced`:
+Emitted by `setContext`:
 
 ```php
 $f->on("context_set", function (array $event) {
-  $context = $event["context"];
+  $context = $event["context"]; // the new instance context
+  $keys = $event["keys"]; // the top level keys whose values changed
 });
 ```
+
+`keys` compares values, so a key set again to the value it already holds is not listed. Starting from the instance context `["userId" => "user-4", "country" => "nl"]`:
+
+```php
+$f->setContext([
+  "country" => "de",
+]);
+// keys: ["country"]
+
+$f->setContext([
+  "country" => "de",
+  "plan" => "paid",
+]);
+// keys: ["plan"]
+
+$f->setContext([
+  "userId" => "user-4",
+  "country" => "de",
+], true);
+// keys: ["plan"]
+```
+
+A replace also lists the keys it removed, as `plan` above. Arrays compare item by item, lists in order and other arrays by key, and numbers by value, so `30` and `30.0` are the same while `true` and `1` are not. An object given again as the same instance counts as changed, since it may have been changed in place.
 
 ### `sticky_features_set`
 
