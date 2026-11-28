@@ -183,8 +183,16 @@ class Featurevisor
             $storedDatafile = $replace
                 ? $incomingDatafile
                 : $this->mergeDatafiles($this->datafile, $incomingDatafile);
-            $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace, $this->dependencyIndex, $incomingDatafile);
-            $details['sections'] = Events::getChangedSections(self::sectionsOf($this->datafile), self::sectionsOf($storedDatafile));
+            // Only a datafile_set listener or an info diagnostic receiver reads the details, so
+            // only then are they and the dependency closure worked out. Without them the index
+            // is dropped, and the next update that is read builds it again from the datafile it has.
+            $details = null;
+            if (($this->emitter->listeners['datafile_set'] ?? []) !== [] || $this->diagnosticIsObserved('info')) {
+                $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace, $this->dependencyIndex, $incomingDatafile);
+                $details['sections'] = Events::getChangedSections(self::sectionsOf($this->datafile), self::sectionsOf($storedDatafile));
+            } else {
+                $this->dependencyIndex = null;
+            }
 
             if ($replace) $this->entityCache = [];
             else foreach (['features', 'segments', 'variables'] as $kind) {
@@ -197,13 +205,15 @@ class Featurevisor
             $this->packageConditions = [];
             foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
 
-            $this->reportDiagnostic([
-                'level' => 'info',
-                'code' => 'datafile_set',
-                'message' => 'Datafile set',
-                'details' => $details,
-            ]);
-            $this->emitter->trigger('datafile_set', $details);
+            if ($details !== null) {
+                $this->reportDiagnostic([
+                    'level' => 'info',
+                    'code' => 'datafile_set',
+                    'message' => 'Datafile set',
+                    'details' => $details,
+                ]);
+                $this->emitter->trigger('datafile_set', $details);
+            }
             return true;
         } catch (\Throwable $e) {
             $this->reportDiagnostic([

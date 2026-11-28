@@ -8,6 +8,19 @@ use PHPUnit\Framework\TestCase;
 
 final class IncrementalDependencyIndexTest extends TestCase
 {
+    /**
+     * The dependency index these tests inspect exists for datafile_set details, which a
+     * listener reads, so every instance here has one.
+     *
+     * @param array<string, mixed> $options
+     */
+    private static function create(array $options): Featurevisor
+    {
+        $sdk = Featurevisor::createFeaturevisor($options);
+        $sdk->on('datafile_set', function (array $details): void {});
+        return $sdk;
+    }
+
     public function testReplacementReusePreservesOrderRemovalsAndSameHashEdgesInBothSchemas(): void
     {
         foreach (['2', '4'] as $schema) {
@@ -19,7 +32,7 @@ final class IncrementalDependencyIndexTest extends TestCase
                 'other' => ['hash' => '1', 'type' => 'integer', 'defaultValue' => 1],
                 'alias' => ['hash' => 'same', 'compose' => 'source'],
                 'hashless' => ['type' => 'integer', 'defaultValue' => 0]];
-            $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']);
+            $sdk = self::create(['datafile' => $datafile, 'logLevel' => 'fatal']);
             try {
                 self::assertTrue($sdk->setDatafile($datafile));
                 $events = [];
@@ -58,7 +71,7 @@ final class IncrementalDependencyIndexTest extends TestCase
             $datafile['segments']['broken'] = ['conditions' => '{bad'];
             $datafile['features']['removed'] = ['hash' => 'same', 'conditions' => '*'];
             $datafile['variables']['removedVariable'] = ['type' => 'integer', 'defaultValue' => 1];
-            $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'error',
+            $sdk = self::create(['datafile' => $datafile, 'logLevel' => 'error',
                 'onDiagnostic' => static function ($item) use (&$diagnostics): void { $diagnostics[] = $item; }]);
             try {
                 $sdk->getSegment('broken');
@@ -99,7 +112,7 @@ final class IncrementalDependencyIndexTest extends TestCase
         ];
         $datafile['segments'] = ['gate' => ['conditions' => ['variable' => 'old', 'operator' => 'equals', 'value' => 1]]];
         $datafile['features'] = ['dependent' => ['hash' => 'same', 'conditions' => 'gate']];
-        $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']);
+        $sdk = self::create(['datafile' => $datafile, 'logLevel' => 'fatal']);
         $events = [];
         $sdk->on('datafile_set', static function ($event) use (&$events): void { $events[] = $event; });
         self::assertTrue($sdk->setDatafile($datafile));
@@ -158,7 +171,7 @@ final class IncrementalDependencyIndexTest extends TestCase
         $second['self'] = &$second;
         $datafile = $this->datafile();
         $datafile['variables'] = ['value' => ['type' => 'object', 'defaultValue' => (object) ['items' => []], 'metadata' => $first]];
-        $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']);
+        $sdk = self::create(['datafile' => $datafile, 'logLevel' => 'fatal']);
         $datafile['variables']['value']['metadata'] = $second;
         self::assertTrue($sdk->setDatafile($datafile));
         $replacement = (object) ['items' => []];
@@ -181,7 +194,7 @@ final class IncrementalDependencyIndexTest extends TestCase
         $datafile['features'] = ['first' => $entity, 'second' => $entity];
         $datafile['variables'] = ['source' => ['hash' => '1', 'type' => 'integer', 'defaultValue' => 1],
             'hashless' => ['type' => 'integer', 'defaultValue' => 1]];
-        $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']);
+        $sdk = self::create(['datafile' => $datafile, 'logLevel' => 'fatal']);
         self::assertTrue($sdk->setDatafile($datafile));
         $datafile['features'] = ['second' => $entity, 'first' => $entity];
         self::assertTrue($sdk->setDatafile($datafile));
@@ -203,7 +216,7 @@ final class IncrementalDependencyIndexTest extends TestCase
             $datafile['features']['f'.$i] = ['hash' => 'same', 'conditions' => ['variable' => 'source', 'operator' => 'equals', 'value' => 1]];
             $datafile['variables']['v'.$i] = ['hash' => 'same', 'compose' => $i === 0 ? 'source' : 'v'.($i - 1)];
         }
-        $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']);
+        $sdk = self::create(['datafile' => $datafile, 'logLevel' => 'fatal']);
         $events = [];
         $sdk->on('datafile_set', function ($event) use (&$events, $sdk): void {
             $events[] = $event;
@@ -237,7 +250,7 @@ final class IncrementalDependencyIndexTest extends TestCase
             'bridge' => ['hash' => 'same', 'conditions' => '*'],
             'unaffected' => ['hash' => 'same', 'conditions' => ['feature' => 'bridge']],
         ];
-        $sdk = Featurevisor::createFeaturevisor(['datafile' => $old, 'logLevel' => 'fatal']);
+        $sdk = self::create(['datafile' => $old, 'logLevel' => 'fatal']);
         $events = [];
         $sdk->on('datafile_set', static function ($event) use (&$events): void { $events[] = $event; });
         $patch = $this->datafile();
