@@ -48,11 +48,13 @@ final class Issue implements \JsonSerializable
         return implode('.', array_map('strval', $this->path));
     }
 
+    /** @internal */
     public function withMessage(string $message): self
     {
         return new self($message, $this->path, $this->code, $this->params, $this->schema, $this->mutation);
     }
 
+    /** @internal */
     public function withMutation(?string $mutation): self
     {
         return new self($this->message, $this->path, $this->code, $this->params, $this->schema, $mutation);

@@ -5,6 +5,7 @@ namespace Featurevisor\Tests;
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\Constraints;
 use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaHandle;
 use Featurevisor\Schemas\SchemaOption;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
@@ -129,12 +130,12 @@ final class SchemasConformanceTest extends TestCase
     {
         $expected = self::builtDatafile();
         $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
-        $signUp = $schemas['signUp'];
+        $signUp = $schemas->get('signUp');
         $business = $signUp->withInput(['accountType' => 'business']);
         $handles = [
             'signUp' => $signUp, 'accountType' => $signUp->at('accountType'), 'displayName' => $signUp->at('displayName'),
             'taxId' => $signUp->at('taxId'), 'businessTaxId' => $business->at('taxId'), 'business' => $business,
-            'checkout' => $schemas['checkout'], 'register' => $schemas['register'],
+            'checkout' => $schemas->get('checkout'), 'register' => $schemas->get('register'),
         ];
         $constraints = static fn(Constraints $value): array => array_filter([
             'required' => $value->required ?: null, 'minLength' => $value->minLength, 'maxLength' => $value->maxLength,
@@ -144,7 +145,7 @@ final class SchemasConformanceTest extends TestCase
         foreach ($handles as $name => $handle) {
             $wanted = $expected->members->{$name};
             self::assertSame($wanted->path, $handle->path(), $name);
-            self::assertSame($wanted->fieldKeys, $handle->fieldKeys(), $name);
+            self::assertSame($wanted->fieldKeys, array_map(fn (SchemaHandle $field): string => $field->name(), $handle->fields()), $name);
             self::assertSame($wanted->kind, $handle->kind(), $name);
             self::assertSame($wanted->reads, $handle->reads(), $name);
             self::assertSame(self::canonical($wanted->annotations), self::canonical($handle->annotations()), $name);

@@ -6,6 +6,7 @@ use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\CheckInfo;
 use Featurevisor\Schemas\OptionSource;
 use Featurevisor\Schemas\Refinement;
+use Featurevisor\Schemas\SchemaHandle;
 use Featurevisor\Schemas\Schemas;
 use Featurevisor\Schemas\ValidationException;
 use PHPUnit\Framework\TestCase;
@@ -174,7 +175,6 @@ final class SchemasTest extends TestCase
             new Refinement(key: 'usernameFree', path: 'username', check: fn($value): bool => $value !== 'taken'),
             new Refinement(key: 'broken', path: 'city', check: function (): bool { throw new \RuntimeException('down'); }),
         ]);
-        self::assertTrue($signUp->hasChecks());
         self::assertTrue($signUp->validate(self::VALID)->isValid());
         $result = $signUp->validate(['username' => 'taken', 'password' => 'long enough', 'confirm' => 'other', 'city' => 'Utrecht']);
         self::assertSame(['refine', 'refine', 'refineError'], array_map(fn($issue) => $issue->code, $result->issues));
@@ -184,7 +184,6 @@ final class SchemasTest extends TestCase
         // A rule's issue at the field, or in a field a check reads, holds the check back.
         $held = $signUp->validate(['username' => 'ab', 'password' => 'short', 'confirm' => 'other']);
         self::assertSame(['minLength', 'minLength'], array_map(fn($issue) => $issue->code, $held->issues));
-        self::assertTrue($signUp->validateRules(['username' => 'taken', 'password' => 'long enough'])->isValid());
     }
 
     public function testLooksUpValuesAndSuggestsChoicesFromOptionSources(): void
@@ -258,10 +257,9 @@ final class SchemasTest extends TestCase
         self::assertSame('Schema "nothing" was not found.', $missing->issues[0]->message);
         $schemas->validate('nothing', []);
         self::assertSame(1, count(array_keys($this->diagnostics, 'schema_not_found', true)));
-        self::assertSame(['schema' => 'signUp', 'field' => 'address.city'], $schemas['signUp']->at('address.city')->validate('x')->issues[0]->params);
+        self::assertSame(['schema' => 'signUp', 'field' => 'address.city'], $schemas->get('signUp')->at('address.city')->validate('x')->issues[0]->params);
         self::assertSame(['braces', 'broken', 'dots', 'hexless', 'signUp', 'slashed', 'spaced'], $schemas->keys());
         self::assertTrue($schemas->has('signUp'));
-        self::assertTrue(isset($schemas['signUp']));
         self::assertFalse($schemas->has('nothing'));
     }
 
@@ -269,8 +267,8 @@ final class SchemasTest extends TestCase
     {
         $f = $this->instance();
         $schemas = Schemas::create($f);
-        $signUp = $schemas['signUp'];
-        self::assertSame($signUp, $schemas['signUp']);
+        $signUp = $schemas->get('signUp');
+        self::assertSame($signUp, $schemas->get('signUp'));
         self::assertSame($signUp->at('username'), $signUp->at('username'));
         $changes = 0;
         $stop = $signUp->subscribe(function () use (&$changes): void { $changes++; });
@@ -298,7 +296,7 @@ final class SchemasTest extends TestCase
         $dutch = $schemas->validate('profile', [], ['country' => 'nl']);
         self::assertSame([['required', ['postcode'], 'nl']], array_map(fn($issue) => [$issue->code, $issue->path, $issue->mutation], $dutch->issues));
         self::assertTrue($schemas->isValid('profile', ['postcode' => '1234AB'], ['country' => 'nl']));
-        self::assertSame(['postcode'], $schemas['profile']->withInput([], ['country' => 'nl'])->fieldKeys());
+        self::assertSame(['postcode'], array_map(fn (SchemaHandle $field): string => $field->name(), $schemas->get('profile')->withInput([], ['country' => 'nl'])->fields()));
     }
 
     public function testFollowsASchemaThatReferencesItselfThroughTheValueAndFailsALoopClosed(): void

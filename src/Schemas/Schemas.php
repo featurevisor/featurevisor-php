@@ -13,10 +13,8 @@ use Featurevisor\Schemas\Internal\Store;
  *
  *     $schemas = Schemas::create($f);
  *     $result = $schemas->validate('signUp', $request->all());
- *
- * @implements \ArrayAccess<string, SchemaHandle>
  */
-final class Schemas implements \ArrayAccess
+final class Schemas
 {
     private Store $store;
     /** @var array<string, mixed> */
@@ -120,33 +118,6 @@ final class Schemas implements \ArrayAccess
         $this->listeners = [];
         foreach ($listeners as $stop) $stop();
         $this->store->close();
-    }
-
-    /** @param mixed $offset */
-    public function offsetExists($offset): bool
-    {
-        return is_string($offset) && $this->has($offset);
-    }
-
-    /** @param mixed $offset */
-    public function offsetGet($offset): SchemaHandle
-    {
-        return $this->get((string) $offset);
-    }
-
-    /**
-     * @param mixed $offset
-     * @param mixed $value
-     */
-    public function offsetSet($offset, $value): void
-    {
-        throw new \LogicException('Schemas come from the datafile, so they cannot be set');
-    }
-
-    /** @param mixed $offset */
-    public function offsetUnset($offset): void
-    {
-        throw new \LogicException('Schemas come from the datafile, so they cannot be unset');
     }
 
     /** @internal */

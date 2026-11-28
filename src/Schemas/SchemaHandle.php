@@ -137,26 +137,6 @@ final class SchemaHandle
         return $value;
     }
 
-    /**
-     * The schema's own rules, without checks in code.
-     *
-     * @param mixed $value
-     * @param array<string, mixed> $context
-     */
-    public function validateRules($value, array $context = []): ValidationResult
-    {
-        return $this->evaluated($context, function (Run $run) use ($value): ValidationResult {
-            $this->applyRules(Values::plain($value), $run);
-            return new ValidationResult($value, $run->issues);
-        });
-    }
-
-    /** Whether the handle has checks in code. */
-    public function hasChecks(): bool
-    {
-        return $this->checks() !== [];
-    }
-
     /** The handle for a field at a path, such as "address.city", "items[].name" or "labels.*". */
     public function at(string $path): self
     {
@@ -168,7 +148,7 @@ final class SchemaHandle
      * gives when the key reads as itself, and its own for a key such as "a.b",
      * "*" or "2024", which a path would read otherwise.
      */
-    public function child(string $key): self
+    private function child(string $key): self
     {
         if (preg_match('/\A[^.\[\]*\d][^.\[\]]*\z/', $key) === 1) return $this->at($key);
         return $this->handle("\0".$key, static fn(): array => [new PathStep(PathStep::KEY, $key)]);
@@ -215,7 +195,7 @@ final class SchemaHandle
      *
      * @return array<int, string>
      */
-    public function fieldKeys(): array
+    private function fieldKeys(): array
     {
         return $this->derive('fieldKeys', [], fn($node): array => \Featurevisor\Schemas\Internal\Derived::fieldKeys($node, $this->store()));
     }
