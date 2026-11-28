@@ -133,4 +133,12 @@ final class ModuleConditionsTest extends TestCase
         self::assertFalse($api['matchConditions'](['input' => 'x', 'operator' => 'equals', 'value' => 1], [], $broken));
         self::assertSame(['evaluation_error'], $this->diagnostics);
     }
+
+    public function testReportsJsonTextThatDoesNotParseOnEveryCall(): void
+    {
+        $match = $this->api()['matchConditions'];
+        self::assertFalse($match('{"attribute":'));
+        self::assertFalse($match('{"attribute":'));
+        self::assertSame(['conditions_parse_error', 'conditions_parse_error'], $this->diagnostics);
+    }
 }

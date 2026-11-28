@@ -18,13 +18,16 @@ final class PackageConditions
     private array $readers;
     private Closure $engine;
     private Closure $getRegex;
+    /** Parses JSON text, once per text for the datafile when the instance keeps a cache. */
+    private ?Closure $parse;
 
     /** @param array<string, callable> $readers */
-    public function __construct(array $readers, Closure $engine, Closure $getRegex)
+    public function __construct(array $readers, Closure $engine, Closure $getRegex, ?Closure $parse = null)
     {
         $this->readers = $readers;
         $this->engine = $engine;
         $this->getRegex = $getRegex;
+        $this->parse = $parse;
     }
 
     /** @param mixed $conditions */
@@ -36,7 +39,9 @@ final class PackageConditions
             // Conditions written as JSON text, as Core writes them by default. A bare segment key stays a key.
             if ($text !== '' && strpos('{["', $text[0]) !== false) {
                 try {
-                    $parsed = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
+                    $parsed = $this->parse !== null
+                        ? ($this->parse)($conditions)
+                        : json_decode($text, false, 512, JSON_THROW_ON_ERROR);
                 } catch (\JsonException $error) {
                     return false;
                 }

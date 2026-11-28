@@ -28,6 +28,8 @@ class Featurevisor
     private array $regexCache;
     /** @var array<string, mixed> */
     private array $expressionCache;
+    /** @var array<string, mixed> A package's conditions as JSON text, parsed once per text for the current datafile. */
+    private array $packageConditions = [];
     private int $evaluationGeneration = 0;
     private array $entityCache = [];
     private ?array $dependencyIndex = null;
@@ -81,6 +83,7 @@ class Featurevisor
         $this->datafile = self::EMPTY_DATAFILE;
         $this->regexCache = [];
         $this->expressionCache = [];
+        $this->packageConditions = [];
         $this->modulesManager = ModulesManager::createFromOptions([
             'modules' => $options['modules'] ?? [],
             'reportDiagnostic' => function(array $diagnostic, ?array $module = null): void {
@@ -191,6 +194,7 @@ class Featurevisor
             $this->evaluationGeneration++;
             $this->regexCache = [];
             $this->expressionCache = [];
+            $this->packageConditions = [];
             foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
 
             $this->reportDiagnostic([
@@ -368,6 +372,7 @@ class Featurevisor
         $this->modulesManager->closeAll();
         $this->moduleDiagnosticSubscriptions = [];
         $this->expressionCache = [];
+        $this->packageConditions = [];
         $this->regexCache = [];
         $this->emitter->clearAll();
     }
@@ -631,7 +636,8 @@ class Featurevisor
             $walker = new Internal\PackageConditions(
                 $options['readers'] ?? [],
                 fn($leaf): bool => $this->matchConditions($leaf, $dependencies),
-                $this->regexResolver
+                $this->regexResolver,
+                fn(string $text) => $this->parsePackageConditions($text)
             );
             $root = ['type' => $type];
             if ($key !== null) $root['__featurevisorEntryKey'] = $key;
@@ -700,7 +706,8 @@ class Featurevisor
                         $walker = new Internal\PackageConditions(
                             $readers,
                             fn($leaf): bool => $this->matchConditions($leaf, $evaluated),
-                            $this->regexResolver
+                            $this->regexResolver,
+                            fn(string $text) => $this->parsePackageConditions($text)
                         );
                         return $walker->matches($conditions);
                     } catch (\Throwable $error) {
@@ -830,6 +837,33 @@ class Featurevisor
             $result .= $char;
         }
         return $result;
+    }
+
+    /**
+     * A package's conditions as JSON text, parsed once per text for the current
+     * datafile. Text that does not parse is reported on every call, as
+     * JavaScript does, never kept, and the exception goes on to the caller.
+     *
+     * @return mixed
+     */
+    private function parsePackageConditions(string $text)
+    {
+        if (array_key_exists($text, $this->packageConditions)) return $this->packageConditions[$text];
+        try {
+            $parsed = json_decode(ltrim($text), false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $error) {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'conditions_parse_error',
+                'message' => 'Error parsing conditions',
+                'originalError' => $error,
+                'details' => ['conditions' => $text],
+            ]);
+            throw $error;
+        }
+        // Text a package makes up at run time cannot grow the cache without bound.
+        if (count($this->packageConditions) >= 1000) $this->packageConditions = [];
+        return $this->packageConditions[$text] = $parsed;
     }
 
     /** @param mixed $conditions @return mixed */
