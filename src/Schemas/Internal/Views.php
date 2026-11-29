@@ -115,7 +115,7 @@ final class Views
      *
      * @param mixed $conditions
      */
-    private static function inputsOf($conditions, Closure $found): void
+    public static function inputsOf($conditions, Closure $found): void
     {
         if (is_string($conditions)) {
             $text = trim($conditions);

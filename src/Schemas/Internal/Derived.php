@@ -202,7 +202,8 @@ final class Derived
     }
 
     /**
-     * The keys of an object's fields, the ones its order lists first, then the rest as written.
+     * The keys of an object's fields, the ones its order lists first, then the rest in name order,
+     * by code point, as every SDK orders them.
      *
      * @param mixed $node
      * @return array<int, string>
@@ -217,7 +218,9 @@ final class Derived
         foreach (Values::isList($order) ? $order : [] as $key) {
             if (is_string($key) && in_array($key, $keys, true) && !in_array($key, $first, true)) $first[] = $key;
         }
-        return [...$first, ...array_values(array_diff($keys, $first))];
+        $rest = array_values(array_diff($keys, $first));
+        sort($rest, SORT_STRING);
+        return [...$first, ...$rest];
     }
 
     /**

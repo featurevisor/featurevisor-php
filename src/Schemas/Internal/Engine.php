@@ -55,7 +55,7 @@ final class Engine
         $path ??= $at->path;
         $found ??= $at->lookup;
         $run->failed = true;
-        if (in_array($code, self::SHAPE_CODES, true)) $run->shape++;
+        if (in_array($code, self::SHAPE_CODES, true)) $run->shapes[] = $path;
         if ($run->trial) return;
 
         // The field's title, so a message can say {title} is required.
@@ -680,20 +680,35 @@ final class Engine
     }
 
     /**
-     * An object's issues: after its own rules, unless an issue of shape sits
-     * anywhere inside it, each entry whose conditions match reports its issue at
-     * its path, with that field's title and the messages around it.
+     * An object's issues: after its own rules, each entry whose conditions match
+     * reports its issue at its path, with that field's title and the messages
+     * around it. An entry waits while an issue of shape sits at or inside its
+     * path, or anywhere in the object for an entry without one, as a check in
+     * code does, or at or inside a field its conditions read.
      */
     private static function compileIssues(\stdClass $node, Closure $rules, Store $resolver): Closure
     {
         $entries = $node->issues;
-        return static function ($value, Run $run, Position $at) use ($node, $entries, $rules, $resolver): void {
-            $shape = $run->shape;
+        $waits = [];
+        foreach ($entries as $index => $entry) {
+            $path = $entry instanceof \stdClass ? Values::get($entry, 'path') : null;
+            $own = [is_string($path) && $path !== '' ? explode('.', $path) : []];
+            if ($entry instanceof \stdClass) {
+                Views::inputsOf(Values::get($entry, 'conditions'), static function ($read) use (&$own): void {
+                    if (is_string($read)) $own[] = explode('.', $read);
+                });
+            }
+            $waits[$index] = $own;
+        }
+        return static function ($value, Run $run, Position $at) use ($node, $entries, $rules, $resolver, $waits): void {
+            $before = count($run->shapes);
             $rules($value, $run, $at);
-            if ($run->shape !== $shape || !$value instanceof \stdClass) return;
+            if (!$value instanceof \stdClass) return;
 
+            $found = array_map(static fn (array $path): array => array_slice($path, count($at->path)), array_slice($run->shapes, $before));
             $reader = self::inputReader($value);
-            foreach ($entries as $entry) {
+            foreach ($entries as $index => $entry) {
+                if (self::waitsFor($found, $waits[$index])) continue;
                 if (!$entry instanceof \stdClass || !($run->match)(Values::get($entry, 'conditions'), $reader)) continue;
                 $path = Values::get($entry, 'path');
                 $parts = is_string($path) && $path !== '' ? explode('.', $path) : [];
@@ -709,6 +724,30 @@ final class Engine
                     self::lookup([...$at->lookup->mpath, ...$parts], $scopes, $title, is_string($message) ? $message : null));
             }
         };
+    }
+
+    /**
+     * Whether an issue of shape sits at or inside one of the paths an entry waits on.
+     *
+     * @param array<int, array<int, string|int>> $found
+     * @param array<int, array<int, string>> $waits
+     */
+    private static function waitsFor(array $found, array $waits): bool
+    {
+        foreach ($found as $path) {
+            foreach ($waits as $wait) {
+                if (count($path) < count($wait)) continue;
+                $inside = true;
+                foreach ($wait as $index => $part) {
+                    if ((string) $path[$index] !== $part) {
+                        $inside = false;
+                        break;
+                    }
+                }
+                if ($inside) return true;
+            }
+        }
+        return false;
     }
 
     /**

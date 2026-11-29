@@ -85,7 +85,8 @@ final class SchemasTest extends TestCase
             $result->issues
         );
 
-        self::assertSame([['required', 'taxId']], $codes($schemas->validate('signUp', ['name' => 'Ada'])));
+        // The entry about the name reads no field, so a missing VAT number does not hold it back.
+        self::assertSame([['required', 'taxId'], ['refine', 'name']], $codes($schemas->validate('signUp', ['name' => 'Ada'])));
         self::assertSame([['refine', 'name']], $codes($schemas->validate('signUp', ['name' => 'Ada', 'taxId' => 'x'])));
         self::assertTrue($schemas->get('signUp')->withInput([])->at('taxId')->constraints()->required);
         // One evaluation per validation and per view, each the schema's own.
