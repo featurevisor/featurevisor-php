@@ -135,6 +135,7 @@ final class SchemasConformanceTest extends TestCase
         $handles = [
             'signUp' => $signUp, 'accountType' => $signUp->at('accountType'), 'displayName' => $signUp->at('displayName'),
             'taxId' => $signUp->at('taxId'), 'businessTaxId' => $business->at('taxId'), 'business' => $business,
+            'newsletter' => $signUp->at('newsletter'), 'businessNewsletter' => $business->at('newsletter'),
             'checkout' => $schemas->get('checkout'), 'register' => $schemas->get('register'),
         ];
         $constraints = static fn(Constraints $value): array => array_filter([
