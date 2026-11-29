@@ -41,10 +41,10 @@ The Featurevisor PHP SDK evaluates flags, variations and variables in PHP applic
   - [Get a handle](#get-a-handle)
   - [Read constraints and choices](#read-constraints-and-choices)
   - [Read annotations](#read-annotations)
+  - [Follow the values typed so far](#follow-the-values-typed-so-far)
   - [Choose the messages](#choose-the-messages)
   - [Check in code](#check-in-code)
   - [Options from your application](#options-from-your-application)
-  - [Follow the values typed so far](#follow-the-values-typed-so-far)
   - [Validate on the server](#validate-on-the-server)
   - [Listen for changes](#listen-for-changes)
   - [Patterns](#patterns)
@@ -677,13 +677,13 @@ It holds no copy of the schemas. Every call reads the datafile `$f` has now, so 
 ### Validate a value
 
 ```php
-$signUp = [
+$value = [
   "email" => "user-1@example.com",
   "displayName" => "A",
   "country" => "nl",
 ];
 
-$result = $s->validate("signUp", $signUp);
+$result = $s->validate("signUp", $value);
 
 if (!$result->isValid()) {
   // show $result->issues beside the form's fields
@@ -726,7 +726,7 @@ Validation reports every issue it finds, so a form can mark every field at once.
 
 ### Get a handle
 
-`$s->get($key)` gives the schema's handle:
+A handle is one schema as an object your code holds: it validates, and describes the schema's fields, constraints, choices and annotations for a form. `$s->get($key)` gives one:
 
 ```php
 $signUp = $s->get("signUp");
@@ -734,19 +734,19 @@ $signUp = $s->get("signUp");
 
 A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of a worker.
 
-| Member                                          | What it is                                                                         |
-| ----------------------------------------------- | ---------------------------------------------------------------------------------- |
-| `validate`, `isValid`, `parse`                  | As on `$s`, without the key                                                        |
-| `at($path)`                                     | The handle of one field, such as `at("displayName")`                               |
-| `fields()`                                      | An object's fields' handles, in [order](#read-annotations), each with its `name()` |
-| `constraints()`, `fieldConstraints()`           | HTML validation attributes, [below](#read-constraints-and-choices)                 |
-| `options()`, `fieldOptions()`, `option($value)` | Its choices, and one of them by value                                              |
-| `kind()`                                        | What its rules make the field, such as `"select"`                                  |
-| `annotations()`                                 | Its [annotations](#read-annotations)                                               |
-| `withInput($input)`                             | The same handle with an [input](#follow-the-values-typed-so-far)                   |
-| `reads()`                                       | The fields its rules' conditions read                                              |
-| `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema               |
-| `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                |
+| Member                                          | What it is                                                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `validate`, `isValid`, `parse`                  | As on `$s`, without the key                                                                                         |
+| `at($path)`                                     | The handle of one field, such as `at("displayName")`                                                                |
+| `fields()`                                      | An object's fields' handles, in [order](#read-annotations), each with its `name()`                                  |
+| `constraints()`, `fieldConstraints()`           | HTML validation attributes, `fieldConstraints()` by field path on an object, [below](#read-constraints-and-choices) |
+| `options()`, `fieldOptions()`, `option($value)` | Its choices, `fieldOptions()` by field path on an object, and one choice by value                                   |
+| `kind()`                                        | What its rules make the field, such as `"select"`                                                                   |
+| `annotations()`                                 | Its [annotations](#read-annotations)                                                                                |
+| `withInput($input)`                             | The same handle with an [input](#follow-the-values-typed-so-far)                                                    |
+| `reads()`                                       | The fields its rules' conditions read                                                                               |
+| `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                |
+| `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                 |
 
 `at` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`.
 
@@ -795,6 +795,22 @@ array_map(fn ($field) => $field->path(), $signUp->fields());
 
 `default` is the value a form starts a field with, and a handle from `withInput` has the one a [mutation sets](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value). Fields an `order` annotation leaves out come after it, in name order by Unicode code point, as in every SDK. A field or schema the datafile lacks has no annotations. [Annotations](https://featurevisor.com/docs/schemas/#annotations) on Schemas writes them.
 
+### Follow the values typed so far
+
+A handle's constraints and choices describe the schema's own rules, which no condition changes. `withInput($input)` gives the same handle with an input, such as a form's values, with the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
+
+```php
+$values = [
+  "accountType" => "business",
+  "country" => "nl",
+];
+
+$signUp->at("taxId")->constraints()->required;                     // false
+$signUp->withInput($values)->at("taxId")->constraints()->required; // true
+```
+
+Every member follows the input, at every depth. `reads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
+
 ### Choose the messages
 
 `messages` on `Schemas::create` words every schema's issues, per code, as a template or a function of the params:
@@ -813,7 +829,7 @@ $s = Schemas::create($f, messages: [
 3. The application's, from `messages` on `Schemas::create`.
 4. The default, in English.
 
-`translate` on `Schemas::create` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. Keep the text in your translation system, and let schemas and `messages` hold keys, such as `errors.required`, which `translate` turns into text:
+`translate` on `Schemas::create` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. With translations, `messages` holds keys, such as `errors.required`, and `translate` turns each into text:
 
 ```php
 $s = Schemas::create($f, translate: fn ($issue, $info) => __($issue->message, $issue->params));
@@ -821,7 +837,7 @@ $s = Schemas::create($f, translate: fn ($issue, $info) => __($issue->message, $i
 
 ### Check in code
 
-Some checks need your application, such as whether a display name is taken. Give them to a handle in `refine`, each a `Refinement` with a `key`, a `path`, a `check` and a `message`:
+Some checks need your application, such as whether a display name is taken. Give them to a handle in `refine`, each a `Refinement` with a `key` and a `check`, and the `path` it checks, a `message` and `reads` as it needs them:
 
 ```php
 use Featurevisor\Schemas\Refinement;
@@ -840,6 +856,7 @@ $result = $signUp->validate($value);
 
 - `check` gets the value at its path, and a `CheckInfo` with the whole `input` and the `context`, where `$info->read("country")` reads another field. It returns `true` when the value passes.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
+- Without a `path`, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
 - Its issue has code `refine` and `params["refine"]` `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
 - Checks run in order, synchronously.
 
@@ -869,22 +886,6 @@ $city->search("am");
 - `search` returns choices shaped like `options()`, or values alone. A handle's `search` passes it the values given to `withInput`, so the cities follow the country. `isSearchable()` says whether a field has one.
 - `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup($value)` returns the schema's own choice first, then the source's.
 - Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by `message`.
-
-### Follow the values typed so far
-
-A handle's constraints and choices describe the schema's own rules, which no condition changes. `withInput($input)` gives the same handle with an input, such as a form's values, with the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
-
-```php
-$values = [
-  "accountType" => "business",
-  "country" => "nl",
-];
-
-$signUp->at("taxId")->constraints()->required;                     // false
-$signUp->withInput($values)->at("taxId")->constraints()->required; // true
-```
-
-Every member follows the input, at every depth. `reads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
 
 ### Validate on the server
 

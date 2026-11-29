@@ -36,8 +36,8 @@ final class SchemaHandle
     private ?View $view;
     /** @var array<string, SchemaHandle> */
     private array $handles = [];
-    /** @var array{0: string|null, 1: Closure, 2: mixed, 3: \Featurevisor\Schemas\Internal\Lookup}|null */
-    private ?array $compiled = null;
+    /** @var array{0: string|null, 1: mixed, 2: \Featurevisor\Schemas\Internal\Lookup}|null Where the field sits, kept until its schema changes. */
+    private ?array $found = null;
     /** @var array{version: string|null, revision: string, made: array<string, mixed>}|null */
     private ?array $memo = null;
 
@@ -150,7 +150,7 @@ final class SchemaHandle
      */
     private function child(string $key): self
     {
-        if (preg_match('/\A[^.\[\]*\d][^.\[\]]*\z/', $key) === 1) return $this->at($key);
+        if (Paths::readsAsKey($key)) return $this->at($key);
         return $this->handle("\0".$key, static fn(): array => [new PathStep(PathStep::KEY, $key)]);
     }
 
@@ -387,18 +387,19 @@ final class SchemaHandle
         if ($this->steps === [] && $this->view === null) return [$validate, $node, Engine::lookup()];
 
         if ($this->view === null) {
-            // A field's node is kept until its schema changes.
+            // A field's node is kept until its schema changes, and its validator is the store's.
             $version = $store->version($this->key);
-            if ($this->compiled !== null && $this->compiled[0] === $version) return [$this->compiled[1], $this->compiled[2], $this->compiled[3]];
-            $field = Store::locate($store, $node, $this->steps);
-            if ($field === null) return null;
-            $this->compiled = [$version, Engine::compileNode($field->node, $store), $field->node, Engine::lookup($field->mpath, $field->scopes)];
-            return [$this->compiled[1], $this->compiled[2], $this->compiled[3]];
+            if ($this->found === null || $this->found[0] !== $version) {
+                $field = Store::locate($store, $node, $this->steps);
+                if ($field === null) return null;
+                $this->found = [$version, $field->node, Engine::lookup($field->mpath, $field->scopes)];
+            }
+            return [$store->compile($this->found[1]), $this->found[1], $this->found[2]];
         }
         $walk = new Walk(Views::place($this->view->values, array_slice($this->steps, $this->view->start), $value), $this->view->start,
             Views::adjuster($run->match));
         $field = Store::locate($store, $node, $this->steps, [], [], $walk);
-        return $field === null ? null : [Engine::compileNode($field->node, $store), $field->node, Engine::lookup($field->mpath, $field->scopes)];
+        return $field === null ? null : [$store->compile($field->node), $field->node, Engine::lookup($field->mpath, $field->scopes)];
     }
 
     /**
@@ -554,7 +555,7 @@ final class SchemaHandle
             : Engine::lookup([...$found->mpath, ...array_map('strval', $path)], $found->scopes);
         $params = $check->kind === Check::REFINE ? ['refine' => $check->key] : ['optionSource' => $check->key];
         $reporting = new Run($run->schema, $run->sources, $run->translate, $run->match);
-        Engine::report($reporting, new Position($path, $lookup), $code, $params, $path, $lookup, $code === 'refineError' ? null : $check->message);
+        Engine::report($reporting, new Position($path, $lookup), $code, $params, $code === 'refineError' ? null : $check->message);
         return $reporting->issues;
     }
 

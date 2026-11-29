@@ -99,19 +99,24 @@ final class Derived
     }
 
     /**
+     * What a read finds for each field of an object, by dot path. Nested objects are walked too, and a read that finds null skips the field.
+     *
+     * @template T
      * @param mixed $node
-     * @return array<string, Constraints>
+     * @param callable(mixed, bool): ?T $read The field's node, and whether the object requires it.
+     * @return array<string, T>
      */
-    public static function fieldConstraints($node, Store $resolver): array
+    private static function byPath($node, Store $resolver, callable $read): array
     {
         $result = [];
-        $collect = static function (\stdClass $current, string $prefix, int $depth) use (&$collect, &$result, $resolver): void {
+        $collect = static function (\stdClass $current, string $prefix, int $depth) use (&$collect, &$result, $resolver, $read): void {
             $properties = Values::get($current, 'properties');
             if (!$properties instanceof \stdClass || $depth > self::MAX_DEPTH) return;
             $required = Values::isList(Values::get($current, 'required')) ? $current->required : [];
             foreach (Values::entries($properties) as $key => $child) {
                 $path = $prefix.$key;
-                $result[$path] = self::constraints($child, in_array($key, $required, true), $resolver);
+                $found = $read($child, in_array($key, $required, true));
+                if ($found !== null) $result[$path] = $found;
                 $resolved = Engine::resolveNode($child, $resolver);
                 if (self::isObjectNode($resolved)) $collect($resolved, $path.'.', $depth + 1);
             }
@@ -119,6 +124,15 @@ final class Derived
         $resolved = Engine::resolveNode($node, $resolver);
         if ($resolved !== null && self::isObjectNode($resolved)) $collect($resolved, '', 0);
         return $result;
+    }
+
+    /**
+     * @param mixed $node
+     * @return array<string, Constraints>
+     */
+    public static function fieldConstraints($node, Store $resolver): array
+    {
+        return self::byPath($node, $resolver, static fn($child, bool $required): Constraints => self::constraints($child, $required, $resolver));
     }
 
     /**
@@ -184,21 +198,7 @@ final class Derived
      */
     public static function fieldOptions($node, Store $resolver): array
     {
-        $result = [];
-        $collect = static function (\stdClass $current, string $prefix, int $depth) use (&$collect, &$result, $resolver): void {
-            $properties = Values::get($current, 'properties');
-            if (!$properties instanceof \stdClass || $depth > self::MAX_DEPTH) return;
-            foreach (Values::entries($properties) as $key => $child) {
-                $path = $prefix.$key;
-                $found = self::choices($child, $resolver);
-                if ($found !== null) $result[$path] = $found;
-                $resolved = Engine::resolveNode($child, $resolver);
-                if (self::isObjectNode($resolved)) $collect($resolved, $path.'.', $depth + 1);
-            }
-        };
-        $resolved = Engine::resolveNode($node, $resolver);
-        if ($resolved !== null && self::isObjectNode($resolved)) $collect($resolved, '', 0);
-        return $result;
+        return self::byPath($node, $resolver, static fn($child): ?array => self::choices($child, $resolver));
     }
 
     /**

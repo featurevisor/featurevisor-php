@@ -33,14 +33,19 @@ final class Store
     /** @var callable|null */
     private $remove;
     private bool $holdsName;
-    /** @var array<string, array{0: mixed, 1: \stdClass, 2: Closure}> */
-    private array $compiled = [];
+    /** @var array<string, array{0: mixed, 1: \stdClass}> The node each key's entry reads as, kept while the datafile holds the same entry. */
+    private array $nodes = [];
+    /** @var \WeakMap<object, Closure> A node's validator, kept once for every handle of the instance. */
+    private \WeakMap $compiled;
+    /** The items of an array without items, which are strings, as one object so its validator is kept. */
+    private static ?\stdClass $stringItems = null;
     /** @var array<string, bool> */
     private array $reported = [];
 
     public function __construct(Featurevisor $f)
     {
         $this->f = $f;
+        $this->compiled = new \WeakMap();
         self::$named ??= new \WeakMap();
         $takesName = !isset(self::$named[$f]);
         if ($takesName) self::$named[$f] = true;
@@ -98,20 +103,44 @@ final class Store
         return $entry instanceof \stdClass ? 'object:'.spl_object_id($entry) : 'array:'.md5(serialize($entry));
     }
 
-    /** @return array{0: \stdClass, 1: Closure}|null The schema's node and validator. */
-    public function resolve(string $key): ?array
+    /**
+     * A schema's node, without compiling it, for what reads a node while compiling,
+     * so a schema that references itself compiles. Null when the datafile has none.
+     */
+    public function node(string $key): ?\stdClass
     {
         $entry = $this->entry($key);
         if ($entry === null) return null;
-        $cached = $this->compiled[$key] ?? null;
-        if ($cached !== null && $cached[0] === $entry) return [$cached[1], $cached[2]];
-
+        $cached = $this->nodes[$key] ?? null;
+        if ($cached !== null && $cached[0] === $entry) return $cached[1];
         $node = Values::node($entry);
-        // Stored before compiling, so a schema that references itself resolves to itself.
-        $this->compiled[$key] = [$entry, $node, Engine::compileNode(new \stdClass(), $this)];
-        $validate = Engine::compileNode($node, $this);
-        $this->compiled[$key] = [$entry, $node, $validate];
-        return [$node, $validate];
+        $this->nodes[$key] = [$entry, $node];
+        return $node;
+    }
+
+    /**
+     * A node's validator, compiled once per node object for every handle of the instance.
+     * Kept per store, never for the module, since two instances can share node objects
+     * while their references resolve to different schemas.
+     *
+     * @param mixed $node
+     */
+    public function compile($node): Closure
+    {
+        if (!$node instanceof \stdClass) return Engine::compileNode($node, $this);
+        return $this->compiled[$node] ??= Engine::compileNode($node, $this);
+    }
+
+    /**
+     * A compiled schema by key in the current datafile, or null when it has none.
+     * References resolve here, when a value is validated.
+     *
+     * @return array{0: \stdClass, 1: Closure}|null The schema's node and validator.
+     */
+    public function resolve(string $key): ?array
+    {
+        $node = $this->node($key);
+        return $node === null ? null : [$node, $this->compile($node)];
     }
 
     /**
@@ -194,7 +223,7 @@ final class Store
      *
      * @param mixed $root
      * @param array<int, PathStep> $steps
-     * @param array<int, string> $mpath
+     * @param array<int, string> $mpath Where the root sits in message paths, with the scopes around it.
      * @param array<int, Scope> $scopes
      */
     public static function locate(self $resolver, $root, array $steps, array $mpath = [], array $scopes = [], ?Walk $walk = null): ?Location
@@ -205,6 +234,7 @@ final class Store
         foreach ($steps as $index => $step) {
             $inView = $walk !== null && $index >= $walk->start;
             $adjust = $inView ? $walk->adjust : null;
+            $required = false;
             // The node's messages, then those of each schema it references, at the same depth.
             $seen = [];
             $resolved = $adjust !== null ? $adjust($node, $value) : $node;
@@ -216,12 +246,11 @@ final class Store
                 if (!is_string($key)) break;
                 if (in_array($key, $seen, true)) return null;
                 $seen[] = $key;
-                $target = $resolver->resolve($key);
-                $resolved = $adjust !== null ? $adjust($target[0] ?? null, $value) : ($target[0] ?? null);
+                $target = $resolver->node($key);
+                $resolved = $adjust !== null ? $adjust($target, $value) : $target;
             }
             if (Values::isList(Values::get($resolved, 'oneOf'))) return null;
 
-            $required = false;
             if ($step->kind === PathStep::KEY) {
                 $properties = Values::get($resolved, 'properties');
                 if (Values::has($properties, (string) $step->key)) {
@@ -245,11 +274,16 @@ final class Store
             } else {
                 // An index or []: every item of an array is described alike.
                 if (Values::get($resolved, 'type') !== 'array') return null;
-                $node = Values::has($resolved, 'items') ? $resolved->items : (object) ['type' => 'string'];
+                $node = Values::has($resolved, 'items') ? $resolved->items : self::stringItems();
                 $mpath[] = '[]';
                 if ($inView) $value = $step->kind === PathStep::INDEX && Values::isList($value) ? ($value[$step->index] ?? null) : null;
             }
         }
         return new Location($node, $mpath, $scopes, $value, $required);
+    }
+
+    private static function stringItems(): \stdClass
+    {
+        return self::$stringItems ??= (object) ['type' => 'string'];
     }
 }

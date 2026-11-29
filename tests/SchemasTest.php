@@ -4,6 +4,7 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\CheckInfo;
+use Featurevisor\Schemas\Internal\Engine;
 use Featurevisor\Schemas\OptionSource;
 use Featurevisor\Schemas\Refinement;
 use Featurevisor\Schemas\SchemaHandle;
@@ -325,5 +326,67 @@ final class SchemasTest extends TestCase
         self::assertTrue($third->isValid('signUp', self::VALID));
         $third->close();
         self::assertNotContains('duplicate_module', $this->diagnostics);
+    }
+
+    public function testPassesOverAnApplicationOrFormMessageThatIsNeitherTextNorAFunction(): void
+    {
+        $datafile = self::datafile('1', '{"closed":{"hash":"c1","type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}}');
+        // Types forbid these values, as a caller from an untyped place could still give them.
+        /** @var array<string, string|callable> $application */
+        $application = ['additionalProperties' => null, 'type' => 5, 'required' => ['not', 'text']];
+        $schemas = Schemas::create($this->instance($datafile), $application);
+        $result = $schemas->validate('closed', ['name' => 1, 'extra' => true]);
+        self::assertSame(['Value at "name" must be a string (got number).', 'Value at "extra" is not allowed.'], array_map(fn($issue) => $issue->message, $result->issues));
+
+        /** @var array<string, array<string, string|callable>> $form */
+        $form = json_decode('{"name":{"type":7}}', true);
+        $result = $schemas->get('closed', $form)->validate(['name' => 1]);
+        self::assertSame(['Value at "name" must be a string (got number).'], array_map(fn($issue) => $issue->message, $result->issues));
+    }
+
+    public function testGivesAFieldKeyedByDigitsThatIsNotAnIndexTheHandleAtGives(): void
+    {
+        $datafile = self::datafile('1', '{"account":{"hash":"a1","type":"object","properties":{"2fa":{"type":"string"},"2024":{"type":"string"},"a.b":{"type":"string"}}}}');
+        $handle = Schemas::create($this->instance($datafile))->get('account');
+        $fields = [];
+        foreach ($handle->fields() as $field) $fields['#'.$field->name()] = $field;
+        self::assertSame(['#2024', '#2fa', '#a.b'], array_keys($fields));
+        self::assertSame($handle->at('2fa'), $fields['#2fa']);
+        self::assertSame('2fa', $fields['#2fa']->path());
+        // A key a path would read as an index or as two keys has a handle of its own.
+        self::assertNotSame($handle->at('2024'), $fields['#2024']);
+        self::assertNotSame($handle->at('a.b'), $fields['#a.b']);
+    }
+
+    public function testKeepsAFieldNamedLikeABuiltInMemberWhenFlatteningIssues(): void
+    {
+        $datafile = self::datafile('1', '{"closed":{"hash":"c1","type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}}');
+        $schemas = Schemas::create($this->instance($datafile));
+        $result = $schemas->validate('closed', (object) ['constructor' => 1, '__proto__' => 2, 'toString' => 3]);
+        self::assertSame(['constructor', '__proto__', 'toString'], array_keys($result->flatten()->fieldErrors));
+    }
+
+    public function testKeepsOneValidatorPerNodeForEveryHandleAndViewOfAnInstance(): void
+    {
+        $datafile = self::datafile('1', '{"signUp":{"hash":"s1","type":"object","properties":{"kind":{"type":"string"},"taxId":{"type":"string"}},'
+            .'"mutations":[{"key":"business","conditions":[{"input":"kind","operator":"equals","value":"business"}],'
+            .'"operations":[{"op":"append","path":["required"],"value":"taxId"}]}],"required":[]}}');
+        $schemas = Schemas::create($this->instance($datafile));
+        $store = $schemas->store();
+        $node = $store->node('signUp');
+        self::assertNotNull($node);
+        self::assertSame($node, $store->node('signUp'));
+        self::assertSame($store->compile($node), $store->compile($node));
+        self::assertSame($store->resolve('signUp')[1] ?? null, $store->compile($node));
+
+        // A view's nodes are the same objects for the same matches, so its validators are kept.
+        $rules = Engine::mutatedRules($node, '0,');
+        self::assertSame($rules, Engine::mutatedRules($node, '0,'));
+        self::assertNotSame($rules, Engine::mutatedRules($node, ''));
+        $business = $schemas->get('signUp')->withInput(['kind' => 'business']);
+        for ($round = 0; $round < 2; $round++) {
+            self::assertSame(['required'], array_map(fn($issue) => $issue->code, $business->validate(['kind' => 'business'])->issues));
+            self::assertTrue($business->at('taxId')->constraints()->required);
+        }
     }
 }

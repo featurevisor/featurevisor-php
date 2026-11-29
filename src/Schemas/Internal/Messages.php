@@ -81,7 +81,7 @@ final class Messages
     private static function apply($message, array $params, MessageInfo $info): string
     {
         if (is_string($message)) return self::fill($message, $params);
-        return is_callable($message) ? (string) $message($params, $info) : self::fill((string) $message, $params);
+        return (string) $message($params, $info);
     }
 
     /** @param array<string, mixed> $params */
@@ -93,7 +93,7 @@ final class Messages
     /** @param array<int, string|int> $path */
     private static function subject(array $path): string
     {
-        return $path === [] ? 'Value' : 'Value at '.Values::quote(implode('.', array_map('strval', $path)));
+        return $path === [] ? 'Value' : 'Value at '.Values::quote(Paths::join($path));
     }
 
     /**
@@ -161,6 +161,12 @@ final class Messages
         }
     }
 
+    /** Only text or a function words an issue, so any other message is passed over. */
+    private static function isMessage($message): bool
+    {
+        return is_string($message) || is_callable($message);
+    }
+
     /** @param mixed $message */
     private static function fits($message, bool $listless): bool
     {
@@ -174,16 +180,16 @@ final class Messages
      * field it names, never for fields inside it.
      *
      * @param array<string, mixed> $params
-     * @param array<int, string|int> $path
      */
-    public static function choose(string $code, array $params, array $path, Lookup $lookup, Sources $sources, ?string $ownMessage = null): string
+    public static function choose(string $code, array $params, Position $at, Sources $sources, ?string $ownMessage = null): string
     {
         if ($ownMessage !== null) return self::fill($ownMessage, $params);
+        $lookup = $at->lookup;
 
         // An option source's enum names no list, so a wording that fills one in is passed over.
         $listless = $code === 'enum' && !array_key_exists('options', $params) && !array_key_exists('titles', $params);
         $form = $sources->form[implode(self::SEPARATOR, $lookup->mpath)][$code] ?? null;
-        if ($form !== null && self::fits($form, $listless)) return self::apply($form, $params, $sources->info);
+        if (self::isMessage($form) && self::fits($form, $listless)) return self::apply($form, $params, $sources->info);
 
         foreach ($lookup->scopes as $scope) {
             if ($scope->base > count($lookup->mpath)) continue;
@@ -193,8 +199,8 @@ final class Messages
         if ($lookup->own !== null && self::fits($lookup->own, $listless)) return self::fill($lookup->own, $params);
 
         $app = $sources->app[$code] ?? null;
-        if ($app !== null && self::fits($app, $listless)) return self::apply($app, $params, $sources->info);
+        if (self::isMessage($app) && self::fits($app, $listless)) return self::apply($app, $params, $sources->info);
 
-        return self::defaultMessage($code, $params, $path);
+        return self::defaultMessage($code, $params, $at->path);
     }
 }

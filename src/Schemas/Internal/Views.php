@@ -70,10 +70,10 @@ final class Views
                 return self::resolveTree($child, $childValue, $adjust, $resolver, $seen);
             });
         }
-        $target = in_array($key, $seen, true) ? null : $resolver->resolve($key);
+        $target = in_array($key, $seen, true) ? null : $resolver->node($key);
         if ($target === null) return $current;
 
-        $inner = self::resolveTree($target[0], $value, $adjust, $resolver, [...$seen, $key]);
+        $inner = self::resolveTree($target, $value, $adjust, $resolver, [...$seen, $key]);
         if (!$inner instanceof \stdClass) return $inner;
         // The reference's own annotations win over the referenced schema's, as they do outside a view.
         $merged = clone $inner;
@@ -131,9 +131,11 @@ final class Views
             return;
         }
         if (!$conditions instanceof \stdClass) return;
-        $found(Values::get($conditions, 'input'));
+        $input = Values::get($conditions, 'input');
+        if (is_string($input)) $found($input);
         $source = Values::get($conditions, 'valueFrom');
-        if ($source instanceof \stdClass) $found(Values::get($source, 'input'));
+        $fromInput = Values::get($source, 'input');
+        if (is_string($fromInput)) $found($fromInput);
         foreach (['and', 'or', 'not'] as $group) self::inputsOf(Values::get($conditions, $group), $found);
     }
 
@@ -154,15 +156,14 @@ final class Views
                 $entries = Values::get($current, $list);
                 if (!Values::isList($entries)) continue;
                 foreach ($entries as $entry) {
-                    self::inputsOf(Values::get($entry, 'conditions'), static function ($path) use (&$reads, $join, $at): void {
-                        if (is_string($path) && !in_array($join($at, $path), $reads, true)) $reads[] = $join($at, $path);
+                    self::inputsOf(Values::get($entry, 'conditions'), static function (string $path) use (&$reads, $join, $at): void {
+                        if (!in_array($join($at, $path), $reads, true)) $reads[] = $join($at, $path);
                     });
                 }
             }
             $key = Values::get($current, 'schema');
             if (is_string($key) && !in_array($key, $seen, true)) {
-                $target = $resolver->resolve($key);
-                $visit($target[0] ?? null, $at, [...$seen, $key]);
+                $visit($resolver->node($key), $at, [...$seen, $key]);
             }
             foreach (Values::entries(Values::get($current, 'properties')) as $name => $child) $visit($child, $join($at, $name), $seen);
             if (Values::has($current, 'items')) $visit($current->items, $at.'[]', $seen);

@@ -40,6 +40,12 @@ final class Engine
         return new Lookup($mpath, $scopes, $title, $own);
     }
 
+    /** Where a key an object has no field for sits, worded by the object's messages, without a title of its own. */
+    private static function untitled(Position $at, string $key): Position
+    {
+        return new Position([...$at->path, $key], self::lookup($at->lookup->mpath, $at->lookup->scopes));
+    }
+
     private static function nothing(): Closure
     {
         return static function ($value, Run $run, Position $at): void {
@@ -47,21 +53,20 @@ final class Engine
     }
 
     /**
+     * Reports an issue where the position says: its path, and the lookup that words it.
+     *
      * @param array<string, mixed> $params
-     * @param array<int, string|int>|null $path
      */
-    public static function report(Run $run, Position $at, string $code, array $params, ?array $path = null, ?Lookup $found = null, ?string $own = null): void
+    public static function report(Run $run, Position $at, string $code, array $params, ?string $own = null): void
     {
-        $path ??= $at->path;
-        $found ??= $at->lookup;
         $run->failed = true;
-        if (in_array($code, self::SHAPE_CODES, true)) $run->shapes[] = $path;
+        if (in_array($code, self::SHAPE_CODES, true)) $run->shapes[] = $at->path;
         if ($run->trial) return;
 
         // The field's title, so a message can say {title} is required.
-        if ($found->title !== null) $params['title'] = $found->title;
-        $message = Messages::choose($code, $params, $path, $found, $run->sources, $own);
-        $issue = new Issue($message, $path, $code, Values::native($params), $run->schema);
+        if ($at->lookup->title !== null) $params['title'] = $at->lookup->title;
+        $message = Messages::choose($code, $params, $at, $run->sources, $own);
+        $issue = new Issue($message, $at->path, $code, Values::native($params), $run->schema);
         if ($run->translate !== null) {
             $translated = ($run->translate)($issue, $run->sources->info);
             if (is_string($translated)) $issue = $issue->withMessage($translated);
@@ -83,8 +88,7 @@ final class Engine
         $key = Values::get($node, 'schema');
         if (!is_string($key) || in_array($key, $seen, true)) return $own;
 
-        $target = $resolver->resolve($key);
-        $referenced = self::annotationsOf($target[0] ?? null, $resolver, [...$seen, $key]);
+        $referenced = self::annotationsOf($resolver->node($key), $resolver, [...$seen, $key]);
         if ($referenced !== null && $own !== null) return (object) array_replace(get_object_vars($referenced), get_object_vars($own));
         return $own ?? $referenced;
     }
@@ -103,7 +107,15 @@ final class Engine
      */
     public static function optionEntry(\stdClass $node, $value): ?\stdClass
     {
-        $options = Values::get(Values::get($node, 'annotations'), 'options');
+        return self::entryOf(Values::get(Values::get($node, 'annotations'), 'options'), $value);
+    }
+
+    /**
+     * @param mixed $options
+     * @param mixed $value
+     */
+    private static function entryOf($options, $value): ?\stdClass
+    {
         if (!$options instanceof \stdClass) return null;
         $entry = Values::get($options, is_string($value) ? $value : Values::stringify($value));
         return $entry instanceof \stdClass ? $entry : null;
@@ -134,8 +146,7 @@ final class Engine
         if ($messages instanceof \stdClass) $scopes[] = new Scope($messages, $base);
         $key = Values::get($node, 'schema');
         if (is_string($key) && !in_array($key, $seen, true)) {
-            $target = $resolver->resolve($key);
-            $scopes = self::ownScopes($target[0] ?? null, $base, $resolver, $scopes, [...$seen, $key]);
+            $scopes = self::ownScopes($resolver->node($key), $base, $resolver, $scopes, [...$seen, $key]);
         }
         return $scopes;
     }
@@ -154,8 +165,7 @@ final class Engine
             if (!is_string($key)) return $current;
             if (in_array($key, $seen, true)) return null;
             $seen[] = $key;
-            $target = $resolver->resolve($key);
-            $current = $target[0] ?? null;
+            $current = $resolver->node($key);
         }
         return null;
     }
@@ -203,35 +213,44 @@ final class Engine
 
         $branchNodes = $node->oneOf;
         $branches = array_map(static fn($branch) => self::compileNode($branch, $resolver), $branchNodes);
-        return static function ($value, Run $run, Position $at) use ($branchNodes, $branches, $resolver): void {
-            // The kinds each branch takes, read each time, since a branch's reference can resolve to another schema.
-            $kinds = array_map(static function ($branch) use ($resolver): ?array {
-                $resolved = self::resolveNode($branch, $resolver);
-                return $resolved === null ? null : self::branchKinds($resolved);
-            }, $branchNodes);
-            $disjoint = !in_array(null, $kinds, true);
-            if ($disjoint) {
-                foreach ($kinds as $index => $set) {
-                    foreach ($kinds as $otherIndex => $other) {
-                        if ($otherIndex !== $index && array_intersect($set, $other) !== []) $disjoint = false;
+        // The branch that takes each kind of value, when no two take the same kind, kept while the branches resolve to the same nodes.
+        $cached = null;
+        return static function ($value, Run $run, Position $at) use ($branchNodes, $branches, $resolver, &$cached): void {
+            // Read each time, since a branch's reference can resolve to another schema.
+            $nodes = array_map(static fn($branch): ?\stdClass => self::resolveNode($branch, $resolver), $branchNodes);
+            if ($cached === null || $cached[0] !== $nodes) {
+                // Disjoint when every branch can say what it takes and no kind repeats across them.
+                $select = [];
+                foreach ($nodes as $index => $resolved) {
+                    $kinds = $resolved === null ? null : self::branchKinds($resolved);
+                    if ($kinds === null) {
+                        $select = null;
+                        break;
+                    }
+                    foreach ($kinds as $kind) {
+                        if (isset($select[$kind])) {
+                            $select = null;
+                            break 2;
+                        }
+                        $select[$kind] = $index;
                     }
                 }
+                $cached = [$nodes, $select];
             }
-            if ($disjoint) {
+            $select = $cached[1];
+            if ($select !== null) {
                 // The value's type selects a branch, whose own issues are the ones reported.
                 $kind = Values::kindOf($value);
-                if ($value === [] && !in_array('array', array_merge(...$kinds), true)) {
+                if ($value === [] && !isset($select['array'])) {
                     // An empty PHP array is an empty object where no branch takes an array.
                     $kind = 'object';
                     $value = new \stdClass();
                 }
-                foreach ($kinds as $index => $set) {
-                    if (in_array($kind, $set, true)) {
-                        $branches[$index]($value, $run, $at);
-                        return;
-                    }
+                if (isset($select[$kind])) {
+                    $branches[$select[$kind]]($value, $run, $at);
+                } else {
+                    self::report($run, $at, 'oneOf', ['matches' => 0]);
                 }
-                self::report($run, $at, 'oneOf', ['matches' => 0]);
                 return;
             }
             $matches = 0;
@@ -345,7 +364,8 @@ final class Engine
                     // A missing key's issue is at the key, worded by the messages for that field, with its title.
                     $mpath = [...$at->lookup->mpath, $key];
                     $scopes = self::ownScopes($fields[$key] ?? null, count($mpath), $resolver, $at->lookup->scopes);
-                    self::report($run, $at, 'required', ['key' => $key], [...$at->path, $key], self::lookup($mpath, $scopes, self::titleOf($fields[$key] ?? null, $resolver)));
+                    $missing = new Position([...$at->path, $key], self::lookup($mpath, $scopes, self::titleOf($fields[$key] ?? null, $resolver)));
+                    self::report($run, $missing, 'required', ['key' => $key]);
                 }
             }
             foreach (Values::entries($value) as $key => $child) {
@@ -357,11 +377,10 @@ final class Engine
                     $compiledAdditional($child, $run, new Position([...$at->path, $key], self::lookup([...$at->lookup->mpath, '*'], $at->lookup->scopes)));
                 } elseif ($properties !== null || $closed) {
                     // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
-                    self::report($run, $at, 'additionalProperties', ['key' => $key], [...$at->path, $key], self::lookup($at->lookup->mpath, $at->lookup->scopes));
+                    self::report($run, self::untitled($at, $key), 'additionalProperties', ['key' => $key]);
                 } elseif (!Values::isPrimitive($child)) {
                     // Without properties or additionalProperties, an object is flat.
-                    self::report($run, $at, 'type', ['type' => 'primitive', 'received' => Values::kindOf($child)], [...$at->path, $key],
-                        self::lookup($at->lookup->mpath, $at->lookup->scopes));
+                    self::report($run, self::untitled($at, $key), 'type', ['type' => 'primitive', 'received' => Values::kindOf($child)]);
                 }
             }
         };
@@ -421,7 +440,9 @@ final class Engine
         }
         $enum = Values::get($node, 'enum');
         if (Values::isList($enum)) {
-            return static function ($value, Run $run, Position $at) use ($enum, $node, $typed): void {
+            // Only the options annotation is kept, never the node, which its validator is cached by.
+            $options = Values::get(Values::get($node, 'annotations'), 'options');
+            return static function ($value, Run $run, Position $at) use ($enum, $options, $typed): void {
                 foreach ($enum as $option) {
                     if (Values::same($value, $option)) {
                         if ($typed !== null) $typed($value, $run, $at);
@@ -429,7 +450,7 @@ final class Engine
                     }
                 }
                 $params = ['options' => $enum];
-                self::putTitles($params, array_map(static fn($option) => self::optionEntry($node, $option), $enum));
+                self::putTitles($params, array_map(static fn($option) => self::entryOf($options, $option), $enum));
                 self::report($run, $at, 'enum', $params);
             };
         }
@@ -609,15 +630,28 @@ final class Engine
         return $id === '' ? [] : array_map('intval', explode(',', rtrim($id, ',')));
     }
 
+    /**
+     * The rules a node has under each combination of its mutations, kept so a view's nodes are
+     * the same objects for the same matches, and so their validators are kept too.
+     *
+     * @var \WeakMap<\stdClass, array<string, \stdClass>>|null
+     */
+    private static ?\WeakMap $mutated = null;
+
     /** A node's rules with the mutations an id names applied in order, without mutations. */
     public static function mutatedRules(\stdClass $node, string $id): \stdClass
     {
+        self::$mutated ??= new \WeakMap();
+        $byId = self::$mutated[$node] ?? [];
+        if (isset($byId[$id])) return $byId[$id];
         $rules = clone $node;
         unset($rules->mutations);
         foreach (self::matched($id) as $index) {
             $rules = Mutations::apply($rules, self::operations(Values::get($node->mutations[$index], 'operations')));
         }
         if (!$rules instanceof \stdClass) throw new \UnexpectedValueException('Mutations of a schema node must keep it an object');
+        $byId[$id] = $rules;
+        self::$mutated[$node] = $byId;
         return $rules;
     }
 
@@ -629,9 +663,16 @@ final class Engine
      */
     private static function compileMutations(\stdClass $node, Store $resolver): Closure
     {
+        // A copy, so the validator never holds the node it is kept for.
+        $node = clone $node;
         $mutations = $node->mutations;
+        // The paths each mutation's operations change, by the mutation's index.
+        $changed = array_map(static fn($mutation): array => array_map(static function ($operation): array {
+            $path = Values::get($operation, 'path');
+            return is_array($path) ? $path : [];
+        }, Values::isList(Values::get($mutation, 'operations')) ? $mutation->operations : []), $mutations);
         $variants = [];
-        return static function ($value, Run $run, Position $at) use ($node, $mutations, &$variants, $resolver): void {
+        return static function ($value, Run $run, Position $at) use ($node, $mutations, $changed, &$variants, $resolver): void {
             $id = self::matchingMutations($node, $value, $run->match);
             if (!isset($variants[$id])) {
                 try {
@@ -650,30 +691,27 @@ final class Engine
             }
             $start = count($run->issues);
             $validate($value, $run, $at);
+            // Without a matching mutation, no issue names one.
             if ($matched === []) return;
 
             for ($position = $start; $position < count($run->issues); $position++) {
                 $issue = $run->issues[$position];
                 // A mutation inside the node applies last, so its claim stands.
                 if ($issue->mutation !== null) continue;
-                [$rule, $whole] = self::ruleOf($rules, array_slice($issue->path, count($at->path)), $issue->code);
+                // An issue entry's issue sits at its own path, so the mutation is one that changed issues.
+                if ($issue->code === 'refine') {
+                    $sets = static fn(array $path): bool => in_array('issues', $path, true);
+                } else {
+                    [$rule, $whole] = self::ruleOf($rules, array_slice($issue->path, count($at->path)), $issue->code);
+                    $sets = static fn(array $path): bool => self::reaches($path, $rule, $whole);
+                }
                 foreach (array_reverse($matched) as $index) {
-                    $mutation = $mutations[$index];
-                    $paths = array_map(static function ($operation): array {
-                        $path = Values::get($operation, 'path');
-                        return is_array($path) ? $path : [];
-                    }, Values::isList(Values::get($mutation, 'operations')) ? $mutation->operations : []);
-                    $sets = false;
-                    foreach ($paths as $path) {
-                        if ($issue->code === 'refine' ? in_array('issues', $path, true) : self::reaches($path, $rule, $whole)) {
-                            $sets = true;
-                            break;
-                        }
+                    foreach ($changed[$index] as $path) {
+                        if (!$sets($path)) continue;
+                        $key = Values::get($mutations[$index], 'key');
+                        $run->issues[$position] = $issue->withMutation(is_string($key) ? $key : null);
+                        break 2;
                     }
-                    if (!$sets) continue;
-                    $key = Values::get($mutation, 'key');
-                    $run->issues[$position] = $issue->withMutation(is_string($key) ? $key : null);
-                    break;
                 }
             }
         };
@@ -688,14 +726,17 @@ final class Engine
      */
     private static function compileIssues(\stdClass $node, Closure $rules, Store $resolver): Closure
     {
+        // A copy, so the validator never holds the node it is kept for.
+        $node = clone $node;
         $entries = $node->issues;
+        // Each entry's own path, then the fields its conditions read, as steps.
         $waits = [];
         foreach ($entries as $index => $entry) {
             $path = $entry instanceof \stdClass ? Values::get($entry, 'path') : null;
             $own = [is_string($path) && $path !== '' ? explode('.', $path) : []];
             if ($entry instanceof \stdClass) {
-                Views::inputsOf(Values::get($entry, 'conditions'), static function ($read) use (&$own): void {
-                    if (is_string($read)) $own[] = explode('.', $read);
+                Views::inputsOf(Values::get($entry, 'conditions'), static function (string $read) use (&$own): void {
+                    $own[] = explode('.', $read);
                 });
             }
             $waits[$index] = $own;
@@ -710,18 +751,18 @@ final class Engine
             foreach ($entries as $index => $entry) {
                 if (self::waitsFor($found, $waits[$index])) continue;
                 if (!$entry instanceof \stdClass || !($run->match)(Values::get($entry, 'conditions'), $reader)) continue;
-                $path = Values::get($entry, 'path');
-                $parts = is_string($path) && $path !== '' ? explode('.', $path) : [];
+                // The entry's own path, read once with the fields it waits for.
+                $parts = $waits[$index][0];
                 $scopes = $at->lookup->scopes;
                 $field = $node;
-                foreach ($parts as $index => $part) {
+                foreach ($parts as $depth => $part) {
                     $field = Values::get(Values::get(self::resolveNode($field, $resolver), 'properties'), $part);
-                    $scopes = self::ownScopes($field, count($at->lookup->mpath) + $index + 1, $resolver, $scopes);
+                    $scopes = self::ownScopes($field, count($at->lookup->mpath) + $depth + 1, $resolver, $scopes);
                 }
                 $title = $parts === [] ? $at->lookup->title : self::titleOf($field, $resolver);
                 $message = Values::get($entry, 'message');
-                self::report($run, $at, 'refine', ['refine' => Values::get($entry, 'key')], [...$at->path, ...$parts],
-                    self::lookup([...$at->lookup->mpath, ...$parts], $scopes, $title, is_string($message) ? $message : null));
+                $target = new Position([...$at->path, ...$parts], self::lookup([...$at->lookup->mpath, ...$parts], $scopes, $title, is_string($message) ? $message : null));
+                self::report($run, $target, 'refine', ['refine' => Values::get($entry, 'key')]);
             }
         };
     }

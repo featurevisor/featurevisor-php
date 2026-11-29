@@ -2,6 +2,8 @@
 
 namespace Featurevisor\Schemas;
 
+use Featurevisor\Schemas\Internal\Paths;
+
 /**
  * One problem with a value, with what an application needs to word it.
  */
@@ -45,7 +47,7 @@ final class Issue implements \JsonSerializable
     /** The path as a field name with dots, such as "items.0.name". */
     public function field(): string
     {
-        return implode('.', array_map('strval', $this->path));
+        return Paths::join($this->path);
     }
 
     /** @internal */
