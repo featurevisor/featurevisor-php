@@ -30,7 +30,10 @@ final class FlattenedIssues implements \JsonSerializable
         $this->fieldErrors = $fieldErrors;
     }
 
-    /** @param array<int, Issue> $issues */
+    /**
+     * @internal
+     * @param array<int, Issue> $issues
+     */
     public static function of(array $issues): self
     {
         $form = [];
