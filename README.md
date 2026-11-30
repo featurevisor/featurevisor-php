@@ -739,7 +739,7 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 | Member                                          | What it is                                                                                                          |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
 | `validate`, `isValid`, `parse`                  | As on `$s`, without the key                                                                                         |
-| `at($path)`                                     | The handle of one field, such as `at("displayName")`                                                                |
+| `field($path)`                                  | The handle of one field, such as `field("displayName")`                                                             |
 | `fields()`                                      | An object's fields' handles, in [order](#read-annotations), each with its `name()`                                  |
 | `constraints()`, `fieldConstraints()`           | HTML validation attributes, `fieldConstraints()` by field path on an object, [below](#read-constraints-and-choices) |
 | `options()`, `fieldOptions()`, `option($value)` | Its choices, `fieldOptions()` by field path on an object, and one choice by value                                   |
@@ -752,14 +752,14 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 
 `required` holds for every key it lists, whether or not `properties` names it, so an object with only `additionalProperties`, or with no `properties` at all, still reports each missing key.
 
-`at` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`. PHP has no "no value" for a field handle, since `null` is a JSON value, so a field handle validates the value it is given.
+`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`. PHP has no "no value" for a field handle, since `null` is a JSON value, so a field handle validates the value it is given.
 
 ### Read constraints and choices
 
 `constraints()` are named after HTML attributes:
 
 ```php
-$constraints = $signUp->at("displayName")->constraints();
+$constraints = $signUp->field("displayName")->constraints();
 $constraints->required;  // true
 $constraints->minLength; // 2
 $constraints->maxLength; // 40
@@ -777,7 +777,7 @@ $constraints->attributes();
 `options()` lists a field's choices in the order of its rules, each with what its [annotations](https://featurevisor.com/docs/schemas/#label-the-choices) say, and `option($value)` finds one, for showing a value saved earlier:
 
 ```php
-$country = $signUp->at("country");
+$country = $signUp->field("country");
 
 $country->options();             // nl, de and be, each a SchemaOption
 $country->option("nl")->title;   // "Netherlands"
@@ -809,8 +809,8 @@ $values = [
   "country" => "nl",
 ];
 
-$signUp->at("taxId")->constraints()->required;                     // false
-$signUp->withInput($values)->at("taxId")->constraints()->required; // true
+$signUp->field("taxId")->constraints()->required;                     // false
+$signUp->withInput($values)->field("taxId")->constraints()->required; // true
 ```
 
 Every member follows the input, at every depth. `reads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
@@ -883,7 +883,7 @@ $cities = new OptionSource(
 );
 
 $signUp = $s->get("signUp", optionSources: [$cities]);
-$city = $signUp->withInput(["country" => "nl"])->at("city");
+$city = $signUp->withInput(["country" => "nl"])->field("city");
 
 $city->search("am");
 // Amsterdam and Amersfoort
@@ -918,7 +918,7 @@ A rule changed in your project reaches the browser and the server at their next 
 `subscribe` calls back when a new datafile changes the schema, through a schema it references too, and returns a function that stops it:
 
 ```php
-$stop = $s->get("signUp")->at("country")->subscribe(fn () => renderChoices());
+$stop = $s->get("signUp")->field("country")->subscribe(fn () => renderChoices());
 ```
 
 A datafile whose schema is unchanged calls nothing. `$s->close()` stops every listener the instance started and removes its module from the Featurevisor instance.

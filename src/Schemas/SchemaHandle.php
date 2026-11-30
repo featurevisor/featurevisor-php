@@ -140,7 +140,7 @@ final class SchemaHandle
     }
 
     /** The handle for a field at a path, such as "address.city", "items[].name" or "labels.*". */
-    public function at(string $path): self
+    public function field(string $path): self
     {
         return $this->handle($path, static fn(): array => Paths::parse($path));
     }
@@ -152,7 +152,7 @@ final class SchemaHandle
      */
     private function child(string $key): self
     {
-        if (Paths::readsAsKey($key)) return $this->at($key);
+        if (Paths::readsAsKey($key)) return $this->field($key);
         return $this->handle("\0".$key, static fn(): array => [new PathStep(PathStep::KEY, $key)]);
     }
 

@@ -93,7 +93,7 @@ final class SchemasTest extends TestCase
         // The entry about the name reads no field, so a missing VAT number does not hold it back.
         self::assertSame([['required', 'taxId'], ['refine', 'name']], $codes($schemas->validate('signUp', ['name' => 'Ada'])));
         self::assertSame([['refine', 'name']], $codes($schemas->validate('signUp', ['name' => 'Ada', 'taxId' => 'x'])));
-        self::assertTrue($schemas->get('signUp')->withInput([])->at('taxId')->constraints()->required);
+        self::assertTrue($schemas->get('signUp')->withInput([])->field('taxId')->constraints()->required);
         // One evaluation per validation and per view, each the schema's own.
         self::assertNotEmpty($seen);
         self::assertSame([['schema', 'signUp']], array_values(array_unique($seen, SORT_REGULAR)));
@@ -208,16 +208,16 @@ final class SchemasTest extends TestCase
             lookup: fn($value) => isset($cities[$value]) ? ['title' => $cities[$value]] : null,
         );
         $signUp = Schemas::create($this->instance())->get('signUp', optionSources: [$source]);
-        $city = $signUp->at('city');
+        $city = $signUp->field('city');
         self::assertTrue($city->isSearchable());
-        self::assertFalse($signUp->at('username')->isSearchable());
+        self::assertFalse($signUp->field('username')->isSearchable());
         $suggestions = $city->search('ut');
         self::assertSame(['utrecht'], array_map(fn($option) => $option->value, $suggestions));
         self::assertSame('Utrecht', $suggestions[0]->title);
         self::assertSame('Rotterdam', $city->lookup('rotterdam')->title);
         self::assertNull($city->lookup('amstelveen'));
         // The schema's own choices come first.
-        self::assertSame('nl', $signUp->at('country')->lookup('nl')->value);
+        self::assertSame('nl', $signUp->field('country')->lookup('nl')->value);
         $result = $signUp->validate(['username' => 'ada', 'password' => 'long enough', 'city' => 'amstelveen']);
         self::assertSame(['enum'], array_map(fn($issue) => $issue->code, $result->issues));
         self::assertSame(['optionSource' => 'cities'], $result->issues[0]->params);
@@ -263,7 +263,7 @@ final class SchemasTest extends TestCase
         self::assertSame('Schema "nothing" was not found.', $missing->issues[0]->message);
         $schemas->validate('nothing', []);
         self::assertSame(1, count(array_keys($this->diagnostics, 'schema_not_found', true)));
-        self::assertSame(['schema' => 'signUp', 'field' => 'address.city'], $schemas->get('signUp')->at('address.city')->validate('x')->issues[0]->params);
+        self::assertSame(['schema' => 'signUp', 'field' => 'address.city'], $schemas->get('signUp')->field('address.city')->validate('x')->issues[0]->params);
         self::assertSame(['braces', 'broken', 'dots', 'hexless', 'signUp', 'slashed', 'spaced'], $schemas->keys());
         self::assertTrue($schemas->has('signUp'));
         self::assertFalse($schemas->has('nothing'));
@@ -275,16 +275,16 @@ final class SchemasTest extends TestCase
         $schemas = Schemas::create($f);
         $signUp = $schemas->get('signUp');
         self::assertSame($signUp, $schemas->get('signUp'));
-        self::assertSame($signUp->at('username'), $signUp->at('username'));
+        self::assertSame($signUp->field('username'), $signUp->field('username'));
         $changes = 0;
         $stop = $signUp->subscribe(function () use (&$changes): void { $changes++; });
-        self::assertSame(3, $signUp->at('username')->constraints()->minLength);
+        self::assertSame(3, $signUp->field('username')->constraints()->minLength);
         // A datafile that leaves the schema alone changes nothing.
         $f->setDatafile(self::datafile('2', '{}'));
         self::assertSame(0, $changes);
         $f->setDatafile(self::datafile('3', '{"signUp":{"hash":"s2","type":"object","properties":{"username":{"type":"string","minLength":5}}}}'));
         self::assertSame(1, $changes);
-        self::assertSame(5, $signUp->at('username')->constraints()->minLength);
+        self::assertSame(5, $signUp->field('username')->constraints()->minLength);
         self::assertSame(['minLength'], array_map(fn($issue) => $issue->code, $signUp->validate(['username' => 'ada'])->issues));
         $stop();
         $f->setDatafile(self::datafile('4', '{"signUp":{"hash":"s3","type":"object"}}'));
@@ -355,11 +355,11 @@ final class SchemasTest extends TestCase
         $fields = [];
         foreach ($handle->fields() as $field) $fields['#'.$field->name()] = $field;
         self::assertSame(['#2024', '#2fa', '#a.b'], array_keys($fields));
-        self::assertSame($handle->at('2fa'), $fields['#2fa']);
+        self::assertSame($handle->field('2fa'), $fields['#2fa']);
         self::assertSame('2fa', $fields['#2fa']->path());
         // A key a path would read as an index or as two keys has a handle of its own.
-        self::assertNotSame($handle->at('2024'), $fields['#2024']);
-        self::assertNotSame($handle->at('a.b'), $fields['#a.b']);
+        self::assertNotSame($handle->field('2024'), $fields['#2024']);
+        self::assertNotSame($handle->field('a.b'), $fields['#a.b']);
     }
 
     public function testKeepsAFieldNamedLikeABuiltInMemberWhenFlatteningIssues(): void
@@ -390,7 +390,7 @@ final class SchemasTest extends TestCase
         $business = $schemas->get('signUp')->withInput(['kind' => 'business']);
         for ($round = 0; $round < 2; $round++) {
             self::assertSame(['required'], array_map(fn($issue) => $issue->code, $business->validate(['kind' => 'business'])->issues));
-            self::assertTrue($business->at('taxId')->constraints()->required);
+            self::assertTrue($business->field('taxId')->constraints()->required);
         }
     }
 
@@ -413,7 +413,7 @@ final class SchemasTest extends TestCase
         self::assertSame(40, $constraints['shipping.city']->maxLength);
         self::assertSame(['shipping.country'], array_values(array_filter(array_keys($schemas->get('checkout')->fieldOptions()), fn($k) => $k === 'shipping.country')));
         self::assertSame(['child'], array_keys($schemas->get('tree')->fieldConstraints()));
-        self::assertCount(2, $schemas->get('checkout')->at('shipping')->at('country')->options());
+        self::assertCount(2, $schemas->get('checkout')->field('shipping')->field('country')->options());
         self::assertSame('list', $schemas->get('lists')->kind());
     }
 
@@ -425,7 +425,7 @@ final class SchemasTest extends TestCase
         $result = $schemas->validate('bare', new \stdClass());
         self::assertSame([['required', ['a'], ['key' => 'a']]], array_map(fn($i) => [$i->code, $i->path, $i->params], $result->issues));
         self::assertSame(['required'], $this->codesOf($schemas->validate('open', ['nl' => 'Hallo'])));
-        self::assertTrue($schemas->get('open')->at('en')->constraints()->required);
+        self::assertTrue($schemas->get('open')->field('en')->constraints()->required);
     }
 
     public function testAnUnknownTypeFailsEveryValue(): void
@@ -439,7 +439,7 @@ final class SchemasTest extends TestCase
     public function testAMissingFieldIsNotAMissingSchema(): void
     {
         $schemas = Schemas::create($this->instance());
-        self::assertSame(['schemaNotFound'], $this->codesOf($schemas->get('signUp')->at('nope')->validate('x')));
+        self::assertSame(['schemaNotFound'], $this->codesOf($schemas->get('signUp')->field('nope')->validate('x')));
         self::assertNotContains('schema_not_found', $this->diagnostics);
         $schemas->get('nothing')->validate('x');
         self::assertContains('schema_not_found', $this->diagnostics);
@@ -505,8 +505,8 @@ final class SchemasTest extends TestCase
             .'"mutations":[{"key":"strict","conditions":[{"attribute":"mode","operator":"equals","value":"x"}],"operations":[{"op":"append","path":["required"],"value":"a"}]}]}}');
         $f = $this->instance($datafile);
         $view = Schemas::create($f)->get('s')->withInput([]);
-        self::assertFalse($view->at('a')->constraints()->required);
+        self::assertFalse($view->field('a')->constraints()->required);
         $f->setContext(['mode' => 'x']);
-        self::assertTrue($view->at('a')->constraints()->required);
+        self::assertTrue($view->field('a')->constraints()->required);
     }
 }
