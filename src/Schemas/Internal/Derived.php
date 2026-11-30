@@ -6,7 +6,7 @@ use Featurevisor\Schemas\Constraints;
 use Featurevisor\Schemas\SchemaOption;
 
 /**
- * What a handle derives from its node: constraints, choices, kind, field order and annotations.
+ * What a handle derives from its node: constraints, choices, what a field renders as, field order and annotations.
  *
  * @internal
  */
@@ -240,12 +240,12 @@ final class Derived
     }
 
     /**
-     * What a node's rules make a field, or null for a oneOf of shapes.
+     * What a node's rules say a field renders as, or null for a oneOf of shapes.
      *
      * @param mixed $node
      * @param array<int, \stdClass> $seen The nodes on the way, so a schema that comes back to itself, such as a list of such lists, stops.
      */
-    public static function kind($node, Store $resolver, array $seen = []): ?string
+    public static function renderAs($node, Store $resolver, array $seen = []): ?string
     {
         $resolved = Engine::resolveNode($node, $resolver);
         if ($resolved === null || in_array($resolved, $seen, true)) return null;
@@ -256,14 +256,14 @@ final class Derived
         if (Values::isList(Values::get($resolved, 'oneOf'))) {
             // A nullable field is what its other branch is.
             $rules = self::nonNullBranch($resolved, $resolver);
-            return $rules === null ? null : self::kind($rules, $resolver, $seen);
+            return $rules === null ? null : self::renderAs($rules, $resolver, $seen);
         }
         switch (Values::get($resolved, 'type')) {
             case 'string':
                 $format = Values::get($resolved, 'format');
                 return $format === 'date-time' ? 'date-time' : ($format === 'semver' ? 'version' : 'text');
             case 'array':
-                return self::kind(Values::get($resolved, 'items'), $resolver, $seen) === 'select' ? 'multiselect' : 'list';
+                return self::renderAs(Values::get($resolved, 'items'), $resolver, $seen) === 'select' ? 'multiselect' : 'list';
             case 'integer':
             case 'number':
                 return 'number';

@@ -262,10 +262,10 @@ final class SchemaHandle
         return null;
     }
 
-    /** What the rules make the field, such as "text", "select" or "date-time", or null for a oneOf of shapes. */
-    public function kind(): ?string
+    /** What the rules say the field renders as, such as "text", "select" or "date-time", or null for a oneOf of shapes. */
+    public function renderAs(): ?string
     {
-        return $this->derive('kind', null, fn($node): ?string => \Featurevisor\Schemas\Internal\Derived::kind($node, $this->store()));
+        return $this->derive('renderAs', null, fn($node): ?string => \Featurevisor\Schemas\Internal\Derived::renderAs($node, $this->store()));
     }
 
     /** Whether an option source suggests choices for this field. */

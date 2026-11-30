@@ -147,10 +147,10 @@ final class SchemasConformanceTest extends TestCase
             $wanted = $expected->members->{$name};
             self::assertSame($wanted->path, $handle->path(), $name);
             self::assertSame($wanted->fieldKeys, array_map(fn (SchemaHandle $field): string => $field->name(), $handle->fields()), $name);
-            self::assertSame($wanted->kind, $handle->kind(), $name);
+            self::assertSame($wanted->renderAs, $handle->renderAs(), $name);
             self::assertSame($wanted->reads, $handle->reads(), $name);
             self::assertSame(self::canonical($wanted->annotations), self::canonical($handle->annotations()), $name);
-            if ($handle->kind() === 'object') {
+            if ($handle->renderAs() === 'object') {
                 $actualConstraints = array_map($constraints, $handle->fieldConstraints());
                 $actualOptions = array_map($fields, $handle->fieldOptions());
             } else {

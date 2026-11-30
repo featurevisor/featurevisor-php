@@ -414,7 +414,7 @@ final class SchemasTest extends TestCase
         self::assertSame(['shipping.country'], array_values(array_filter(array_keys($schemas->get('checkout')->fieldOptions()), fn($k) => $k === 'shipping.country')));
         self::assertSame(['child'], array_keys($schemas->get('tree')->fieldConstraints()));
         self::assertCount(2, $schemas->get('checkout')->field('shipping')->field('country')->options());
-        self::assertSame('list', $schemas->get('lists')->kind());
+        self::assertSame('list', $schemas->get('lists')->renderAs());
     }
 
     public function testRequiredHoldsWhateverPropertiesHolds(): void
