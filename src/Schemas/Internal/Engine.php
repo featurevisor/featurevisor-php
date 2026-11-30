@@ -66,12 +66,34 @@ final class Engine
         // The field's title, so a message can say {title} is required.
         if ($at->lookup->title !== null) $params['title'] = $at->lookup->title;
         $message = Messages::choose($code, $params, $at, $run->sources, $own);
-        $issue = new Issue($message, $at->path, $code, Values::native($params), $run->schema);
-        if ($run->translate !== null) {
+        $run->issues[] = new Issue($message, $at->path, $code, Values::native($params), $run->schema);
+    }
+
+    /**
+     * Hands each issue from an index on to the instance's translator, the last step of its
+     * wording, once mutations have named theirs, so a translator sees the mutation too.
+     */
+    public static function translate(Run $run, int $from = 0): void
+    {
+        if ($run->translate === null) return;
+        for ($index = $from; $index < count($run->issues); $index++) {
+            $issue = $run->issues[$index];
             $translated = ($run->translate)($issue, $run->sources->info);
-            if (is_string($translated)) $issue = $issue->withMessage($translated);
+            if (is_string($translated)) $run->issues[$index] = $issue->withMessage($translated);
         }
-        $run->issues[] = $issue;
+    }
+
+    /**
+     * Where a missing field's issue sits: at the field, worded by the messages for that field, with its title.
+     *
+     * @param array<int, string|int> $path
+     * @param array<int, string> $mpath
+     * @param array<int, Scope> $scopes
+     * @param mixed $field
+     */
+    public static function missingField(array $path, array $mpath, array $scopes, $field, Store $resolver): Position
+    {
+        return new Position($path, self::lookup($mpath, self::ownScopes($field, count($mpath), $resolver, $scopes), self::titleOf($field, $resolver)));
     }
 
     /**
@@ -358,15 +380,12 @@ final class Engine
         // Anything but true or a schema, false included, takes no key beyond properties.
         $closed = $hasAdditional && $additional !== true && $compiledAdditional === null;
         return static function ($value, Run $run, Position $at) use ($properties, $fields, $compiled, $required, $additional, $compiledAdditional, $closed, $resolver): void {
-            if ($properties !== null) {
-                foreach ($required as $key) {
-                    if (property_exists($value, $key)) continue;
-                    // A missing key's issue is at the key, worded by the messages for that field, with its title.
-                    $mpath = [...$at->lookup->mpath, $key];
-                    $scopes = self::ownScopes($fields[$key] ?? null, count($mpath), $resolver, $at->lookup->scopes);
-                    $missing = new Position([...$at->path, $key], self::lookup($mpath, $scopes, self::titleOf($fields[$key] ?? null, $resolver)));
-                    self::report($run, $missing, 'required', ['key' => $key]);
-                }
+            // Each key `required` lists must be there, whatever `properties` holds.
+            foreach ($required as $key) {
+                if (property_exists($value, $key)) continue;
+                // A missing key's issue is at the key, worded by the messages for that field, with its title.
+                $missing = self::missingField([...$at->path, $key], [...$at->lookup->mpath, $key], $at->lookup->scopes, $fields[$key] ?? null, $resolver);
+                self::report($run, $missing, 'required', ['key' => $key]);
             }
             foreach (Values::entries($value) as $key => $child) {
                 if (array_key_exists($key, $compiled)) {
@@ -460,17 +479,18 @@ final class Engine
     /** A node's rules by its type: the type itself, then the keywords that type takes. */
     private static function compileTyped(\stdClass $node, Store $resolver): Closure
     {
-        $type = Values::get($node, 'type');
-        $type = is_string($type) ? $type : null;
-        $known = in_array($type, self::TYPES, true);
+        $declared = Values::get($node, 'type');
+        $type = is_string($declared) ? $declared : null;
+        // A type it does not know, such as null or an inherited name like constructor, fails every value.
+        $unknown = Values::has($node, 'type') && !in_array($declared, self::TYPES, true);
         // With a type, only its own keywords can apply, so only they are compiled.
         $string = $type === null || $type === 'string' ? self::compileString($node, $resolver) : null;
         $number = $type === null || $type === 'integer' || $type === 'number' ? self::compileNumber($node) : null;
         $array = $type === null || $type === 'array' ? self::compileArray($node, $resolver) : null;
         $object = $type === null || $type === 'object' ? self::compileObject($node, $resolver) : null;
-        return static function ($value, Run $run, Position $at) use ($type, $known, $string, $number, $array, $object): void {
-            if ($known && !self::typeMatches((string) $type, $value)) {
-                self::report($run, $at, 'type', ['type' => $type, 'received' => Values::kindOf($value)]);
+        return static function ($value, Run $run, Position $at) use ($declared, $type, $unknown, $string, $number, $array, $object): void {
+            if ($unknown || ($type !== null && !self::typeMatches($type, $value))) {
+                self::report($run, $at, 'type', ['type' => $declared, 'received' => Values::kindOf($value)]);
                 return;
             }
             if ($value === [] && $type === 'object') {

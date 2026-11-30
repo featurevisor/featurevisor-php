@@ -62,7 +62,11 @@ final class Schemas
         if ($messages !== [] || $refine !== [] || $optionSources !== []) {
             return new SchemaHandle($this, $key, ['messages' => $messages, 'refine' => $refine, 'optionSources' => $optionSources]);
         }
-        return $this->handles[$key] ??= new SchemaHandle($this, $key);
+        if (isset($this->handles[$key])) return $this->handles[$key];
+        $handle = new SchemaHandle($this, $key);
+        // Only for a key the datafile has, so asking for keys it lacks keeps nothing.
+        if ($this->store->entry($key) !== null) $this->handles[$key] = $handle;
+        return $handle;
     }
 
     /**

@@ -4,6 +4,8 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\CheckInfo;
+use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\ValidationResult;
 use Featurevisor\Schemas\Internal\Engine;
 use Featurevisor\Schemas\OptionSource;
 use Featurevisor\Schemas\Refinement;
@@ -40,6 +42,8 @@ final class SchemasTest extends TestCase
 
     /** @var array<int, string> */
     private array $diagnostics = [];
+    /** @var array<int, array<string, mixed>> */
+    private array $details = [];
 
     private static function datafile(string $revision, string $schemas): string
     {
@@ -388,5 +392,121 @@ final class SchemasTest extends TestCase
             self::assertSame(['required'], array_map(fn($issue) => $issue->code, $business->validate(['kind' => 'business'])->issues));
             self::assertTrue($business->at('taxId')->constraints()->required);
         }
+    }
+
+    private function codesOf(ValidationResult $result): array
+    {
+        return array_map(fn($issue) => $issue->code, $result->issues);
+    }
+
+    public function testDescribesASchemaUsedTwiceForEachFieldAndStopsOnlyAtALoop(): void
+    {
+        $schemas = Schemas::create($this->instance(self::datafile('1', '{'
+            .'"address":{"hash":"a1","type":"object","properties":{"city":{"type":"string","maxLength":40},"country":{"type":"string","enum":["GB","NL"]}},"required":["city"]},'
+            .'"checkout":{"hash":"c1","type":"object","properties":{"billing":{"schema":"address"},"shipping":{"schema":"address"}}},'
+            .'"pick":{"hash":"p1","type":"object","properties":{"one":{"oneOf":[{"schema":"address"},{"schema":"address"}]}}},'
+            .'"lists":{"hash":"l1","type":"array","items":{"schema":"lists"}},'
+            .'"tree":{"hash":"t1","type":"object","properties":{"child":{"schema":"tree"}}}}')));
+        $constraints = $schemas->get('checkout')->fieldConstraints();
+        self::assertTrue($constraints['billing.city']->required);
+        self::assertTrue($constraints['shipping.city']->required);
+        self::assertSame(40, $constraints['shipping.city']->maxLength);
+        self::assertSame(['shipping.country'], array_values(array_filter(array_keys($schemas->get('checkout')->fieldOptions()), fn($k) => $k === 'shipping.country')));
+        self::assertSame(['child'], array_keys($schemas->get('tree')->fieldConstraints()));
+        self::assertCount(2, $schemas->get('checkout')->at('shipping')->at('country')->options());
+        self::assertSame('list', $schemas->get('lists')->kind());
+    }
+
+    public function testRequiredHoldsWhateverPropertiesHolds(): void
+    {
+        $schemas = Schemas::create($this->instance(self::datafile('1', '{'
+            .'"bare":{"hash":"b1","type":"object","required":["a"]},'
+            .'"open":{"hash":"o1","type":"object","additionalProperties":{"type":"string"},"required":["en"]}}')));
+        $result = $schemas->validate('bare', new \stdClass());
+        self::assertSame([['required', ['a'], ['key' => 'a']]], array_map(fn($i) => [$i->code, $i->path, $i->params], $result->issues));
+        self::assertSame(['required'], $this->codesOf($schemas->validate('open', ['nl' => 'Hallo'])));
+        self::assertTrue($schemas->get('open')->at('en')->constraints()->required);
+    }
+
+    public function testAnUnknownTypeFailsEveryValue(): void
+    {
+        $schemas = Schemas::create($this->instance(self::datafile('1', '{"odd":{"hash":"o1","type":"constructor"},"nothing":{"hash":"n1","type":null}}')));
+        self::assertSame(['type'], $this->codesOf($schemas->validate('odd', 'x')));
+        self::assertSame(['type'], $this->codesOf($schemas->validate('odd', 1)));
+        self::assertSame(['type'], $this->codesOf($schemas->validate('nothing', 'x')));
+    }
+
+    public function testAMissingFieldIsNotAMissingSchema(): void
+    {
+        $schemas = Schemas::create($this->instance());
+        self::assertSame(['schemaNotFound'], $this->codesOf($schemas->get('signUp')->at('nope')->validate('x')));
+        self::assertNotContains('schema_not_found', $this->diagnostics);
+        $schemas->get('nothing')->validate('x');
+        self::assertContains('schema_not_found', $this->diagnostics);
+    }
+
+    public function testKeepsNoHandleForAKeyTheDatafileLacks(): void
+    {
+        $f = $this->instance();
+        $schemas = Schemas::create($f);
+        self::assertNotSame($schemas->get('nothing'), $schemas->get('nothing'));
+        self::assertSame($schemas->get('signUp'), $schemas->get('signUp'));
+    }
+
+    public function testTranslatesLastSoItSeesTheMutation(): void
+    {
+        $seen = [];
+        $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},'
+            .'"mutations":[{"key":"strict","conditions":[{"attribute":"mode","operator":"equals","value":"x"}],"operations":[{"op":"append","path":["required"],"value":"a"}]}]}}');
+        $schemas = Schemas::create($this->instance($datafile), [], function (Issue $issue) use (&$seen): ?string {
+            $seen[] = $issue->mutation;
+            return null;
+        });
+        $schemas->validate('s', new \stdClass(), ['mode' => 'x']);
+        self::assertSame(['strict'], $seen);
+    }
+
+    public function testReportsAThrowingCheckOncePerDatafileAndFailsClosed(): void
+    {
+        $f = Featurevisor::createFeaturevisor([
+            'datafile' => self::datafile('1', self::SCHEMAS), 'logLevel' => 'error',
+            'onDiagnostic' => function (array $d): void { $this->details[] = $d; },
+        ]);
+        $schemas = Schemas::create($f);
+        $handle = $schemas->get('signUp', [], [new Refinement('boom', function (): bool { throw new \RuntimeException('down'); }, 'city')]);
+        $value = ['username' => 'ada', 'password' => 'long enough', 'city' => 'x'];
+        self::assertSame(['refineError'], $this->codesOf($handle->validate($value)));
+        $handle->validate($value);
+        $found = array_values(array_filter($this->details, fn($d) => $d['code'] === 'schema_check_error'));
+        self::assertCount(1, $found);
+        self::assertSame('Check "boom" of schema "signUp" threw or rejected, so the value it checks fails closed.', $found[0]['message']);
+        self::assertSame(['schemaKey' => 'signUp', 'check' => 'boom', 'path' => 'city'], $found[0]['details']);
+        // A new datafile revision says it again.
+        $f->setDatafile(self::datafile('2', self::SCHEMAS));
+        $handle->validate($value);
+        self::assertCount(2, array_filter($this->details, fn($d) => $d['code'] === 'schema_check_error'));
+    }
+
+    public function testFollowsReferencesToTheNestingLimit(): void
+    {
+        $schemas = Schemas::create($this->instance(self::datafile('1', '{"subject":{"hash":"s1","type":"array","items":{"schema":"subject"}}}')));
+        $nest = static function (int $levels) {
+            $value = [];
+            for ($i = 1; $i < $levels; $i++) $value = [$value];
+            return $value;
+        };
+        self::assertTrue($schemas->isValid('subject', $nest(129)));
+        self::assertSame(['refineError'], $this->codesOf($schemas->validate('subject', $nest(130))));
+    }
+
+    public function testAViewFollowsContextChanges(): void
+    {
+        $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},'
+            .'"mutations":[{"key":"strict","conditions":[{"attribute":"mode","operator":"equals","value":"x"}],"operations":[{"op":"append","path":["required"],"value":"a"}]}]}}');
+        $f = $this->instance($datafile);
+        $view = Schemas::create($f)->get('s')->withInput([]);
+        self::assertFalse($view->at('a')->constraints()->required);
+        $f->setContext(['mode' => 'x']);
+        self::assertTrue($view->at('a')->constraints()->required);
     }
 }

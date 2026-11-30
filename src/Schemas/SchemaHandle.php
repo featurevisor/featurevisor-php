@@ -38,7 +38,7 @@ final class SchemaHandle
     private array $handles = [];
     /** @var array{0: string|null, 1: mixed, 2: \Featurevisor\Schemas\Internal\Lookup}|null Where the field sits, kept until its schema changes. */
     private ?array $found = null;
-    /** @var array{version: string|null, revision: string, made: array<string, mixed>}|null */
+    /** @var array{version: string|null, revision: string, context: int|null, made: array<string, mixed>}|null */
     private ?array $memo = null;
 
     /**
@@ -106,6 +106,8 @@ final class SchemaHandle
                     $passes = $check->kind === Check::REFINE ? $answer === true : self::isFound($answer);
                     $code = $passes ? null : ($check->kind === Check::REFINE ? 'refine' : 'enum');
                 } catch (\Throwable $error) {
+                    // A check that throws fails closed, and says why once per datafile.
+                    $this->store()->checkFailed($this->key, $check->key, $check->path, $error);
                     $code = 'refineError';
                 }
                 if ($code !== null) array_push($issues, ...$this->reportCheck($run, $located, $code, $check, $targetPath));
@@ -410,13 +412,16 @@ final class SchemaHandle
     {
         $located = $this->locate($value, $run);
         if ($located === null) {
-            $this->store()->reportMissing($this->key);
+            // A field the schema lacks is not a schema the datafile lacks.
+            if ($this->store()->entry($this->key) === null) $this->store()->reportMissing($this->key);
             $params = ['schema' => $this->key];
             if ($this->steps !== []) $params['field'] = $this->path;
             Engine::report($run, new Position([], Engine::lookup()), 'schemaNotFound', $params);
-            return null;
+        } else {
+            $located[0]($value, $run, new Position([], $located[2]));
         }
-        $located[0]($value, $run, new Position([], $located[2]));
+        // Last, once mutations have named their issues.
+        Engine::translate($run);
         return $located;
     }
 
@@ -448,7 +453,7 @@ final class SchemaHandle
             $ownerSteps = Paths::parse($path);
             $parsedReads = array_map([Paths::class, 'parse'], $reads);
             if ($this->steps === []) {
-                $result[] = new Check($key, $message, $kind, $ownerSteps, $parsedReads, $callable);
+                $result[] = new Check($key, $message, $kind, $ownerSteps, $parsedReads, $callable, $path);
                 return;
             }
             // A field's handle carries the checks at or inside it. One that reads other
@@ -457,7 +462,7 @@ final class SchemaHandle
             foreach ($this->steps as $index => $own) {
                 if (!self::reaches($ownerSteps[$index], $own)) return;
             }
-            $result[] = new Check($key, $message, $kind, array_slice($ownerSteps, count($this->steps)), $parsedReads, $callable);
+            $result[] = new Check($key, $message, $kind, array_slice($ownerSteps, count($this->steps)), $parsedReads, $callable, $path);
         };
         foreach ($this->options['optionSources'] ?? [] as $source) {
             if ($source->lookup !== null) $add($source->key, $source->message, Check::LOOKUP, $source->path, $source->reads, $source->lookup);
@@ -556,6 +561,7 @@ final class SchemaHandle
         $params = $check->kind === Check::REFINE ? ['refine' => $check->key] : ['optionSource' => $check->key];
         $reporting = new Run($run->schema, $run->sources, $run->translate, $run->match);
         Engine::report($reporting, new Position($path, $lookup), $code, $params, $code === 'refineError' ? null : $check->message);
+        Engine::translate($reporting);
         return $reporting->issues;
     }
 
@@ -601,7 +607,7 @@ final class SchemaHandle
     }
 
     /**
-     * What a member derives from the node, kept until the datafile changes.
+     * What a member derives from the node, kept until the datafile changes, or for a view the context or sticky values.
      *
      * @template T
      * @param T $otherwise
@@ -614,8 +620,10 @@ final class SchemaHandle
         if ($store->entry($this->key) === null) return $otherwise;
         $version = $store->version($this->key);
         $revision = (string) ($store->api['getRevision'])();
-        if ($this->memo === null || $this->memo['version'] !== $version || $this->memo['revision'] !== $revision) {
-            $this->memo = ['version' => $version, 'revision' => $revision, 'made' => []];
+        // A view's mutations read the context and sticky values, so what it derives is kept until they change too.
+        $context = $this->view !== null ? $store->contextVersion() : null;
+        if ($this->memo === null || $this->memo['version'] !== $version || $this->memo['revision'] !== $revision || $this->memo['context'] !== $context) {
+            $this->memo = ['version' => $version, 'revision' => $revision, 'context' => $context, 'made' => []];
         }
         if (array_key_exists($kind, $this->memo['made'])) return $this->memo['made'][$kind];
         $described = $this->describe($this->view);

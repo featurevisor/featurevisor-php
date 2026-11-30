@@ -701,7 +701,7 @@ if (!$result->isValid()) {
 
 A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list.
 
-A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `warn`, once per key.
+A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `warn`, once per key and datafile revision. A field that a schema in the datafile lacks reports only its `schemaNotFound` issue. The instance keeps no handle for a key the datafile lacks.
 
 ### Read the issues
 
@@ -750,7 +750,9 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 | `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                |
 | `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                 |
 
-`at` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`.
+`required` holds for every key it lists, whether or not `properties` names it, so an object with only `additionalProperties`, or with no `properties` at all, still reports each missing key.
+
+`at` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`. PHP has no "no value" for a field handle, since `null` is a JSON value, so a field handle validates the value it is given.
 
 ### Read constraints and choices
 
@@ -857,6 +859,8 @@ $result = $signUp->validate($value);
 ```
 
 - `check` gets the value at its path, and a `CheckInfo` with the whole `input` and the `context`, where `$info->read("country")` reads another field. It returns `true` when the value passes.
+- In a field's handle, `check` gets the field's value as its input, where a handle from a view at the root gets the whole input with the field's value in its place.
+- A check that throws fails the value closed with `refineError`, and reports one `schema_check_error` [diagnostic](#diagnostics) at `error` for that schema and check, once per datafile revision.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
 - Without a `path`, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
 - Its issue has code `refine` and `params["refine"]` `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
@@ -921,7 +925,7 @@ A datafile whose schema is unchanged calls nothing. `$s->close()` stops every li
 
 ### Patterns
 
-Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic, and so does a schema that follows references more than 128 deep without reading deeper into the value, with `schema_reference_depth`.
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic. Validation follows at most 128 references inside one another, which limits how deep a value can nest through them, so a tree whose nodes each reference the tree's schema can be 128 levels deep. The node at the 129th fails closed with `refineError` and one `schema_reference_depth` diagnostic, whose message says the value is nested more than 128 references deep. A `type` the package does not know fails every value with a `type` issue. These error diagnostics, and `schema_not_found`, are reported once per datafile revision.
 
 ## Close
 
@@ -1064,88 +1068,6 @@ An invalid initial datafile returns `PARSE_ERROR` during evaluation, independent
 
 See the [OpenFeature provider guide](https://featurevisor.com/docs/sdks/openfeature/) for resolution reasons, errors, lifecycle, and providers for other languages.
 
-## Schemas
-
-Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/) a datafile carries, such as a sign up form's request, with the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript. They ship in this package, under `Featurevisor\Schemas`, so there is nothing else to install.
-
-Create one instance per Featurevisor instance, and validate by a schema's key:
-
-```php
-use Featurevisor\Schemas\Schemas;
-
-$schemas = Schemas::create($f);
-
-$result = $schemas->validate('signUp', $request->all());
-
-if (!$result->isValid()) {
-  return response()->json($result->flatten(), 422);
-}
-```
-
-A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list.
-
-`parse` returns the value when it passes, and throws `Featurevisor\Schemas\ValidationException` with the issues when it does not. `flatten` on a result or an exception groups the messages by field name, such as `displayName` or `items.0.name`, and serializes to JSON as `formErrors` and `fieldErrors`. Each issue has its `message`, `path`, `code`, `params` and `schema`.
-
-Every call reads the current datafile, so a new datafile takes effect at the next validation. A context given to a call, such as `$schemas->validate('signUp', $data, ['country' => 'nl'])`, is merged over the instance's, for rules that change by segment. Validation runs as the schema's evaluation, so a module's `beforeEvaluation` sees `type` `schema` and the schema's `key`, and context it adds reaches every condition, as it does for flags.
-
-### Handles
-
-`$schemas->get('signUp')` returns a schema's handle, and `at` a field's, such as `address.city` or `items[].name`. A handle describes what its rules imply for rendering a form:
-
-```php
-$signUp = $schemas->get('signUp');
-
-$signUp->fields();                         // handles for accountType, displayName and taxId, in the schema's order
-$signUp->at('displayName')->constraints(); // required, minLength and maxLength
-$signUp->at('accountType')->options();     // personal and business, with their titles
-$signUp->at('accountType')->kind();        // 'select'
-```
-
-`constraints()->attributes()` gives them as HTML attributes, such as `required` and `maxlength`, for a template. `withInput($values)` returns the same handle for the values a form has so far, so its members describe the rules every matching mutation sets, such as a VAT number that becomes required for a business account.
-
-### Messages
-
-Issues are worded by the form's messages, then the schema's, then the application's, then a default in English:
-
-```php
-use Featurevisor\Schemas\Issue;
-
-$schemas = Schemas::create(
-  $f,
-  messages: ['required' => '{title} is required'],
-  translate: fn (Issue $issue) => __('schemas.'.$issue->code, $issue->params),
-);
-```
-
-A message can also be a callable of the params and the `MessageInfo`. A translator returning `null` keeps the chosen message. A form's messages by field go to `$schemas->get('signUp', messages: ['password' => ['minLength' => 'Use {minLength} characters or more']])`.
-
-### Checks in code
-
-Refinements check what rules cannot express, and option sources check a value against choices from the application. Both run after the rules, only where the rules found nothing:
-
-```php
-use Featurevisor\Schemas\OptionSource;
-use Featurevisor\Schemas\Refinement;
-
-$signUp = $schemas->get(
-  'signUp',
-  refine: [
-    new Refinement(key: 'usernameFree', path: 'username', check: fn ($value) => !User::where('username', $value)->exists()),
-  ],
-  optionSources: [
-    new OptionSource(key: 'cities', path: 'city', lookup: fn ($value) => City::find($value)?->only('title')),
-  ],
-);
-```
-
-Checks run in order. A lookup that finds nothing reports `enum`, and a check that throws reports `refineError`. `search($query)` on the field's handle returns the source's suggestions.
-
-A handle can be kept for the life of a worker, as in Octane, RoadRunner or FrankenPHP. `close()` on the instance stops its subscriptions and removes its module from the Featurevisor instance.
-
-### Patterns
-
-Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic, and so does a schema that follows references more than 128 deep without reading deeper into the value, with `schema_reference_depth`.
-
 ## CLI usage
 
 Install the package with Composer:
@@ -1156,7 +1078,7 @@ composer require featurevisor/featurevisor-php:^4.0
 
 Run the commands below from the directory containing `vendor`.
 
-The native test runner requires `@featurevisor/cli` 4.0.0 or later and Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
+The native test runner requires Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
 
 ```bash
 npm install --save-dev @featurevisor/cli@^4.0.0

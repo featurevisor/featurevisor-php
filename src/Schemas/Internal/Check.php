@@ -22,12 +22,14 @@ final class Check
     /** @var array<int, array<int, PathStep>> */
     public array $reads;
     public Closure $callable;
+    /** The path the refinement or source was written with, empty for the schema itself. */
+    public string $path;
 
     /**
      * @param array<int, PathStep> $steps
      * @param array<int, array<int, PathStep>> $reads
      */
-    public function __construct(string $key, ?string $message, string $kind, array $steps, array $reads, Closure $callable)
+    public function __construct(string $key, ?string $message, string $kind, array $steps, array $reads, Closure $callable, string $path = '')
     {
         $this->key = $key;
         $this->message = $message;
@@ -35,5 +37,6 @@ final class Check
         $this->steps = $steps;
         $this->reads = $reads;
         $this->callable = $callable;
+        $this->path = $path;
     }
 }

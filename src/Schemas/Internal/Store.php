@@ -39,8 +39,13 @@ final class Store
     private \WeakMap $compiled;
     /** The items of an array without items, which are strings, as one object so its validator is kept. */
     private static ?\stdClass $stringItems = null;
-    /** @var array<string, bool> */
+    /** @var array<string, bool> What was reported for the datafile of $revision, dropped for a new one. */
     private array $reported = [];
+    private ?string $revision = null;
+    /** How many times the instance's context or sticky values changed, counted from the first view's use. */
+    private int $contextChanges = 0;
+    /** @var array<int, callable> */
+    private array $watching = [];
 
     public function __construct(Featurevisor $f)
     {
@@ -74,6 +79,8 @@ final class Store
     {
         if ($this->remove !== null) ($this->remove)();
         $this->remove = null;
+        foreach ($this->watching as $stop) $stop();
+        $this->watching = [];
         if ($this->holdsName && self::$named !== null) unset(self::$named[$this->f]);
         $this->holdsName = false;
     }
@@ -161,8 +168,31 @@ final class Store
         });
     }
 
+    /**
+     * A number that changes when the instance's context or sticky values do, which a view's
+     * conditions read. It listens from its first call on, so an instance without a view never
+     * makes the SDK work out what changed.
+     */
+    public function contextVersion(): int
+    {
+        if ($this->watching === []) {
+            foreach (['context_set', 'sticky_features_set', 'sticky_variables_set'] as $event) {
+                $this->watching[] = $this->f->on($event, function (): void {
+                    $this->contextChanges++;
+                });
+            }
+        }
+        return $this->contextChanges;
+    }
+
+    /** Whether an id is new for the current datafile, and notes it. */
     private function once(string $id): bool
     {
+        $revision = (string) ($this->api['getRevision'])();
+        if ($revision !== $this->revision) {
+            $this->revision = $revision;
+            $this->reported = [];
+        }
         if (isset($this->reported[$id])) return false;
         $this->reported[$id] = true;
         return true;
@@ -197,9 +227,22 @@ final class Store
         ($this->api['reportDiagnostic'])([
             'level' => 'error',
             'code' => 'schema_reference_depth',
-            'message' => 'Schema '.Values::quote($schema).' follows references more than '.Engine::MAX_REFERENCE_DEPTH
-                .' deep, so it fails the value. A schema that references itself must read deeper into the value each time.',
+            'message' => 'Schema '.Values::quote($schema).' fails the value closed, since the value is nested more than '
+                .Engine::MAX_REFERENCE_DEPTH.' references deep.',
             'details' => ['schemaKey' => $schema],
+        ]);
+    }
+
+    /** A check in code, or an option source's lookup, that threw: the value fails closed, said once per check. */
+    public function checkFailed(string $schema, string $check, string $path, \Throwable $error): void
+    {
+        if (!$this->once("check\0".$schema."\0".$check)) return;
+        ($this->api['reportDiagnostic'])([
+            'level' => 'error',
+            'code' => 'schema_check_error',
+            'message' => 'Check '.Values::quote($check).' of schema '.Values::quote($schema).' threw or rejected, so the value it checks fails closed.',
+            'originalError' => $error,
+            'details' => ['schemaKey' => $schema, 'check' => $check, 'path' => $path],
         ]);
     }
 
@@ -253,11 +296,12 @@ final class Store
 
             if ($step->kind === PathStep::KEY) {
                 $properties = Values::get($resolved, 'properties');
+                // A key `required` lists is required whatever `properties` holds.
+                $listed = Values::get($resolved, 'required');
+                $required = Values::isList($listed) && in_array($step->key, $listed, true);
                 if (Values::has($properties, (string) $step->key)) {
                     $node = $properties->{$step->key};
                     $mpath[] = (string) $step->key;
-                    $listed = Values::get($resolved, 'required');
-                    $required = Values::isList($listed) && in_array($step->key, $listed, true);
                 } elseif (Values::get($resolved, 'additionalProperties') instanceof \stdClass) {
                     $node = $resolved->additionalProperties;
                     $mpath[] = '*';

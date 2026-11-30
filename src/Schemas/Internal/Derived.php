@@ -100,6 +100,7 @@ final class Derived
 
     /**
      * What a read finds for each field of an object, by dot path. Nested objects are walked too, and a read that finds null skips the field.
+     * Only an object that comes back to itself along the way stops the walk, so one used by two fields, such as an address, is walked for each.
      *
      * @template T
      * @param mixed $node
@@ -109,20 +110,22 @@ final class Derived
     private static function byPath($node, Store $resolver, callable $read): array
     {
         $result = [];
-        $collect = static function (\stdClass $current, string $prefix, int $depth) use (&$collect, &$result, $resolver, $read): void {
+        $collect = static function (\stdClass $current, string $prefix, array $seen) use (&$collect, &$result, $resolver, $read): void {
+            if (in_array($current, $seen, true)) return;
+            $seen[] = $current;
             $properties = Values::get($current, 'properties');
-            if (!$properties instanceof \stdClass || $depth > self::MAX_DEPTH) return;
+            if (!$properties instanceof \stdClass) return;
             $required = Values::isList(Values::get($current, 'required')) ? $current->required : [];
             foreach (Values::entries($properties) as $key => $child) {
                 $path = $prefix.$key;
                 $found = $read($child, in_array($key, $required, true));
                 if ($found !== null) $result[$path] = $found;
                 $resolved = Engine::resolveNode($child, $resolver);
-                if (self::isObjectNode($resolved)) $collect($resolved, $path.'.', $depth + 1);
+                if (self::isObjectNode($resolved)) $collect($resolved, $path.'.', $seen);
             }
         };
         $resolved = Engine::resolveNode($node, $resolver);
-        if ($resolved !== null && self::isObjectNode($resolved)) $collect($resolved, '', 0);
+        if ($resolved !== null && self::isObjectNode($resolved)) $collect($resolved, '', []);
         return $result;
     }
 
@@ -137,12 +140,14 @@ final class Derived
 
     /**
      * @param mixed $node
+     * @param array<int, \stdClass> $seen The nodes on the way, so a loop stops while two branches naming one schema both count.
      * @return array<int, SchemaOption>|null
      */
-    private static function choices($node, Store $resolver, bool $branch = false, int $depth = 0): ?array
+    private static function choices($node, Store $resolver, bool $branch = false, array $seen = []): ?array
     {
         $resolved = Engine::resolveNode($node, $resolver);
-        if ($resolved === null || $depth > self::MAX_DEPTH) return null;
+        if ($resolved === null || in_array($resolved, $seen, true)) return null;
+        $seen[] = $resolved;
         $enum = Values::get($resolved, 'enum');
         if (Values::isList($enum)) {
             return array_map(static fn($value) => SchemaOption::fromSchema($value, Engine::optionEntry($resolved, $value)), $enum);
@@ -155,7 +160,7 @@ final class Derived
             $listed = Engine::isConstList($resolved, $resolver);
             $result = [];
             foreach ($resolved->oneOf as $each) {
-                $found = self::choices($each, $resolver, $listed, $depth + 1);
+                $found = self::choices($each, $resolver, $listed, $seen);
                 if ($found === null) return null;
                 foreach ($found as $option) {
                     $repeated = false;
@@ -168,7 +173,7 @@ final class Derived
             return $result;
         }
         if (Values::get($resolved, 'type') === 'array' && Values::has($resolved, 'items')) {
-            return self::choices($resolved->items, $resolver, false, $depth + 1);
+            return self::choices($resolved->items, $resolver, false, $seen);
         }
         return null;
     }
@@ -238,25 +243,27 @@ final class Derived
      * What a node's rules make a field, or null for a oneOf of shapes.
      *
      * @param mixed $node
+     * @param array<int, \stdClass> $seen The nodes on the way, so a schema that comes back to itself, such as a list of such lists, stops.
      */
-    public static function kind($node, Store $resolver, int $depth = 0): ?string
+    public static function kind($node, Store $resolver, array $seen = []): ?string
     {
         $resolved = Engine::resolveNode($node, $resolver);
-        if ($resolved === null || $depth > self::MAX_DEPTH) return null;
+        if ($resolved === null || in_array($resolved, $seen, true)) return null;
+        $seen[] = $resolved;
         if (Values::isList(Values::get($resolved, 'enum')) || Values::has($resolved, 'const') || Engine::isConstList($resolved, $resolver)) {
             return self::isBooleanChoice(self::valuesOf($resolved, $resolver)) ? 'boolean' : 'select';
         }
         if (Values::isList(Values::get($resolved, 'oneOf'))) {
             // A nullable field is what its other branch is.
             $rules = self::nonNullBranch($resolved, $resolver);
-            return $rules === null ? null : self::kind($rules, $resolver, $depth + 1);
+            return $rules === null ? null : self::kind($rules, $resolver, $seen);
         }
         switch (Values::get($resolved, 'type')) {
             case 'string':
                 $format = Values::get($resolved, 'format');
                 return $format === 'date-time' ? 'date-time' : ($format === 'semver' ? 'version' : 'text');
             case 'array':
-                return self::kind(Values::get($resolved, 'items'), $resolver, $depth + 1) === 'select' ? 'multiselect' : 'list';
+                return self::kind(Values::get($resolved, 'items'), $resolver, $seen) === 'select' ? 'multiselect' : 'list';
             case 'integer':
             case 'number':
                 return 'number';
