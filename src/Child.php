@@ -51,9 +51,15 @@ class Child
 
     public function setContext(array $context, bool $replace = false): void
     {
+        $previous = $this->context;
         $this->context = $replace ? $context : array_merge($this->context, $context);
         $this->evaluationGeneration++;
-        $this->emitter->trigger('context_set', ['context' => $this->context, 'replaced' => $replace]);
+        $details = ['context' => $this->context, 'replaced' => $replace];
+        // Only a listener reads the changed keys, so only then are they worked out.
+        if (($this->emitter->listeners['context_set'] ?? []) !== []) {
+            $details['keys'] = Events::getChangedContextKeys($previous, $this->context, $replace ? null : $context);
+        }
+        $this->emitter->trigger('context_set', $details);
     }
 
     public function getContext(array $context = []): array

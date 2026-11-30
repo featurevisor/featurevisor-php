@@ -98,8 +98,8 @@ function validateCliArguments(array $options): void {
         throw new InvalidArgumentException('--n must be a positive integer');
     }
     validateInflateOption($options['inflate']);
-    if ($options['entityType'] !== null && !in_array($options['entityType'], ['feature', 'segment', 'variable', 'scenario'], true)) {
-        throw new InvalidArgumentException('--entity-type must be feature, segment, variable or scenario');
+    if ($options['entityType'] !== null && !in_array($options['entityType'], ['feature', 'segment', 'variable', 'scenario', 'schema'], true)) {
+        throw new InvalidArgumentException('--entity-type must be feature, segment, variable, scenario or schema');
     }
     if ($options['context'] !== null) {
         $context = json_decode($options['context'], false, 512, JSON_THROW_ON_ERROR);

@@ -1,56 +1,67 @@
 # Featurevisor PHP SDK <!-- omit in toc -->
 
-Use the Featurevisor PHP SDK to evaluate flags, variations and variables in PHP applications.
+The Featurevisor PHP SDK evaluates flags, variations and variables in PHP applications, from a datafile it holds in memory.
 
 ## Table of contents <!-- omit in toc -->
 
-- [Installation](#installation)
-- [Initialization](#initialization)
-  - [Public API](#public-api)
-  - [Evaluation types](#evaluation-types)
+- [Install](#install)
+- [Create an instance](#create-an-instance)
 - [Context](#context)
-  - [Setting initial context](#setting-initial-context)
-  - [Setting after initialization](#setting-after-initialization)
-  - [Replacing existing context](#replacing-existing-context)
-  - [Manually passing context](#manually-passing-context)
-- [Check if enabled](#check-if-enabled)
-- [Getting variation](#getting-variation)
-- [Getting variables](#getting-variables)
-  - [Getting feature variables](#getting-feature-variables)
-  - [Type specific methods](#type-specific-methods)
-  - [Getting global variables](#getting-global-variables)
-  - [Conditions and composition](#conditions-and-composition)
-- [Getting evaluations](#getting-evaluations)
-- [Sticky](#sticky)
-  - [Initialize with sticky](#initialize-with-sticky)
-  - [Set sticky afterwards](#set-sticky-afterwards)
-- [Setting datafile](#setting-datafile)
-  - [Merging by default](#merging-by-default)
-  - [Replacing](#replacing)
-  - [Loading datafiles on demand](#loading-datafiles-on-demand)
-  - [Updating datafile](#updating-datafile)
-- [Diagnostics](#diagnostics)
-  - [Levels](#levels)
-  - [Handler](#handler)
+- [Check a flag](#check-a-flag)
+- [Get a variation](#get-a-variation)
+- [Get a variable](#get-a-variable)
+  - [Typed methods](#typed-methods)
+  - [Composed variables](#composed-variables)
+- [Default values](#default-values)
+- [Evaluate everything at once](#evaluate-everything-at-once)
+  - [Hand results from server to client](#hand-results-from-server-to-client)
+- [Sticky values](#sticky-values)
+- [Update the datafile](#update-the-datafile)
+  - [Merge or replace](#merge-or-replace)
+  - [Refresh on an interval](#refresh-on-an-interval)
+- [Child instances](#child-instances)
 - [Events](#events)
   - [`datafile_set`](#datafile_set)
   - [`context_set`](#context_set)
-  - [`sticky_features_set` and `sticky_variables_set`](#sticky_features_set-and-sticky_variables_set)
+  - [`sticky_features_set`](#sticky_features_set)
+  - [`sticky_variables_set`](#sticky_variables_set)
   - [`error`](#error)
+- [Diagnostics](#diagnostics)
+  - [Evaluation errors](#evaluation-errors)
 - [Evaluation details](#evaluation-details)
+  - [Evaluation reasons](#evaluation-reasons)
 - [Modules](#modules)
-  - [Defining a module](#defining-a-module)
-  - [Registering modules](#registering-modules)
-- [Child instance](#child-instance)
+  - [Dependency evaluations](#dependency-evaluations)
+  - [Register a module](#register-a-module)
+  - [Read the datafile from a module](#read-the-datafile-from-a-module)
+- [Schemas](#schemas)
+  - [Create a schemas instance](#create-a-schemas-instance)
+  - [Validate a value](#validate-a-value)
+  - [Read the issues](#read-the-issues)
+  - [Get a handle](#get-a-handle)
+  - [Read constraints and choices](#read-constraints-and-choices)
+  - [Read annotations](#read-annotations)
+  - [Follow the values typed so far](#follow-the-values-typed-so-far)
+  - [Choose the messages](#choose-the-messages)
+  - [Check in code](#check-in-code)
+  - [Options from your application](#options-from-your-application)
+  - [Validate on the server](#validate-on-the-server)
+  - [Listen for changes](#listen-for-changes)
+  - [Patterns](#patterns)
 - [Close](#close)
 - [OpenFeature](#openfeature)
-  - [Installation](#installation-1)
+  - [Installation](#installation)
   - [Provider setup](#provider-setup)
   - [Flag key mapping](#flag-key-mapping)
   - [Context mapping](#context-mapping)
   - [Resolution details](#resolution-details)
   - [Tracking](#tracking)
   - [Using an existing Featurevisor instance](#using-an-existing-featurevisor-instance)
+- [Schemas](#schemas)
+  - [Handles](#handles)
+  - [Messages](#messages)
+  - [Checks in code](#checks-in-code)
+  - [Patterns](#patterns)
 - [CLI usage](#cli-usage)
   - [Test](#test)
   - [Benchmark](#benchmark)
@@ -64,19 +75,17 @@ Use the Featurevisor PHP SDK to evaluate flags, variations and variables in PHP 
 
 <!-- FEATUREVISOR_DOCS_BEGIN -->
 
-## Installation
-
-Upgrading an existing application? Follow the [PHP migration guide](https://featurevisor.com/docs/migrations/v4/php/).
-
-The Featurevisor PHP SDK requires PHP 8.0 or newer. Install it using [Composer](https://getcomposer.org/):
+## Install
 
 ```bash
 composer require featurevisor/featurevisor-php:^4.0
 ```
 
-## Initialization
+The SDK supports PHP 8.0 and later. Upgrading an existing application? Follow the [PHP migration guide](https://featurevisor.com/docs/migrations/v4/php/).
 
-The SDK can be initialized by passing [datafile](https://featurevisor.com/docs/building-datafiles/) content directly:
+## Create an instance
+
+Fetch a [datafile](https://featurevisor.com/docs/building-datafiles/) and create an instance with it:
 
 ```php
 <?php
@@ -85,7 +94,7 @@ use Featurevisor\Featurevisor;
 
 require 'vendor/autoload.php';
 
-$datafileUrl = "https://cdn.yoursite.com/featurevisor-all.json";
+$datafileUrl = "https://cdn.example.com/featurevisor-all.json";
 
 $datafileContent = @file_get_contents($datafileUrl);
 if ($datafileContent === false) {
@@ -99,740 +108,828 @@ $f = Featurevisor::createFeaturevisor([
   "datafile" => $datafileContent
 ]);
 try {
-  echo $f->isEnabled("checkout", ["userId" => "123"]) ? "true\n" : "false\n";
+  echo $f->isEnabled("checkout", ["userId" => "user-4"]) ? "true\n" : "false\n";
 } finally {
   $f->close();
 }
 ```
 
-The HTTP stream requires `allow_url_fopen` and rejects HTTP error responses by default. The explicit check turns a failed read into an exception. Invalid JSON also throws. Handle these exceptions at your application's startup boundary. For a local datafile, pass its path to `file_get_contents` instead.
+This example closes the instance at once. In a long running worker, keep it for every evaluation and close it at shutdown. `datafile` takes a JSON string, or the array `json_decode` returns with `true`. Every option is optional, so an instance can start without a datafile and [receive one later](#update-the-datafile):
 
-Passing the raw JSON string is recommended. It preserves the distinction between JSON objects and arrays, including empty objects and objects whose only key is numeric. This lets compiled mutation and variable condition paths follow JavaScript container semantics exactly. Detailed evaluations retain preserved JSON objects as `stdClass` values. Public getters and the OpenFeature provider recursively adapt them to PHP arrays for compatibility.
+| Option                              | Sets                             |
+| ----------------------------------- | -------------------------------- |
+| `datafile`                          | The datafile to evaluate         |
+| `context`                           | The [instance context](#context) |
+| `stickyFeatures`, `stickyVariables` | [Sticky values](#sticky-values)  |
+| `logLevel`, `onDiagnostic`          | [Diagnostics](#diagnostics)      |
+| `modules`                           | [Modules](#modules)              |
 
-The SDK also accepts decoded associative arrays. Non-list associative arrays are treated as objects and lists are treated as arrays, regardless of how a partial datafile was loaded. PHP cannot distinguish `{}` from `[]`, or `{"0": "value"}` from `["value"]`, after `json_decode($json, true)`. The same limitation applies to sticky values and other runtime values supplied as PHP arrays. Pass the raw JSON datafile or use `stdClass`, such as `(object) []`, for ambiguous native object values. This avoids evaluation behaviour changing when JSON and array datafile patches are mixed.
-
-### Public API
-
-The main runtime API is `Featurevisor::createFeaturevisor()`:
-
-```php
-use Featurevisor\Featurevisor;
-
-$f = Featurevisor::createFeaturevisor([
-  "datafile" => $datafileContent,
-]);
-```
-
-Most applications only need this factory and the returned `Featurevisor` instance. Public extension and observability APIs include modules, diagnostics, events, and the datafile arrays accepted by the factory.
-
-Treat an instance as request-owned in normal PHP applications. If a long-running parallel runtime shares an instance, serialize calls that mutate or close it. Module, event, and diagnostic callbacks are responsible for synchronizing mutable state that they capture.
-
-### Evaluation types
-
-Featurevisor evaluates four kinds of values:
-
-- [**Flag**](#check-if-enabled) (`bool`): whether the feature is enabled or not
-- [**Variation**](#getting-variation) (`string`): the variation of the feature (if any)
-- [**Feature variable**](#getting-feature-variables): a configuration value owned by a feature
-- [**Global variable**](#getting-global-variables): a configuration value evaluated independently of a feature
-
-These evaluations are run against the provided context.
+Create one instance and reuse it, per request or for the life of a worker, as in Octane, RoadRunner or FrankenPHP. On a server that handles many users in one process, give each request a [child instance](#child-instances).
 
 ## Context
 
-Contexts are [attribute](https://featurevisor.com/docs/attributes) values you pass to the SDK for evaluating [features](https://featurevisor.com/docs/features) against.
+Context is a plain array of [attribute](https://featurevisor.com/docs/attributes/) values. The instance keeps a context of its own, and each evaluation can add to it.
 
-Conditions compare these attributes using the [operators](https://featurevisor.com/docs/operators/), including `empty` and `notEmpty`.
-
-Date comparisons accept portable timestamp strings and `DateTimeInterface` values. Offsets must stay within 14 hours and both local and UTC years within 0001 to 9999. Fractions are truncated to milliseconds. Invalid values make both `before` and `after` return `false`.
-
-They are plain objects:
+Set it when creating the instance:
 
 ```php
-$context = [
-  "userId" => "123",
-  "country" => "nl",
-  // ...other attributes
-];
-```
-
-### Setting initial context
-
-Set context when you create the instance:
-
-```php
-use Featurevisor\Featurevisor;
-
 $f = Featurevisor::createFeaturevisor([
+  "datafile" => $datafileContent,
   "context" => [
-    "deviceId" => "123",
     "country" => "nl",
   ],
 ]);
 ```
 
-This is useful for values that don't change too frequently and available at the time of application startup.
-
-### Setting after initialization
-
-Add context later:
+Add to it later with `setContext`, or replace it by passing `true` as the second argument:
 
 ```php
 $f->setContext([
-  "userId" => "123",
-  "country" => "nl",
+  "userId" => "user-4",
 ]);
-```
 
-This will merge the new context with the existing one (if already set).
-
-### Replacing existing context
-
-Replace the context by passing `true` as the second argument:
-
-```php
 $f->setContext(
   [
-    "deviceId" => "123",
-    "userId" => "234",
+    "userId" => "user-2",
     "country" => "nl",
-    "browser" => "chrome",
   ],
-  true // replace existing context
+  true,
 );
 ```
 
-### Manually passing context
-
-Pass context to one evaluation without changing the instance context:
+Context passed to an evaluation is merged over the instance context for that call only:
 
 ```php
 $context = [
-  "userId" => "123",
+  "userId" => "user-4",
   "country" => "nl",
 ];
 
-$isEnabled = $f->isEnabled('checkout', $context);
-$variation = $f->getVariation('checkout', $context);
-$featureVariable = $f->getVariable('checkout', 'bgColor', $context);
-$globalVariable = $f->getVariable('supportEmail', $context);
+$f->isEnabled("checkout", $context);
 ```
 
-When manually passing context, it will merge with existing context set to the SDK instance before evaluating the specific value.
+`getContext()` returns the instance context, and `getContext(["country" => "de"])` shows it merged with extra values without storing them.
 
-## Check if enabled
+Dates compare as portable timestamp strings or `DateTimeInterface` values, by their instant, truncated to milliseconds. Offsets stay within 14 hours and years within 1 and 9999.
 
-Check whether a feature is enabled:
+## Check a flag
+
+`isEnabled` reads a [flag](https://featurevisor.com/docs/flags/). Dutch users have the new `checkout`:
 
 ```php
-$featureKey = 'checkout';
+$context = [
+  "userId" => "user-4",
+  "country" => "nl",
+];
 
-$isEnabled = $f->isEnabled($featureKey);
-
-if ($isEnabled) {
-  // do something
+if ($f->isEnabled("checkout", $context)) {
+  // show the new checkout
 }
 ```
 
-Pass additional context to one evaluation:
+## Get a variation
+
+`getVariation` returns the [variation](https://featurevisor.com/docs/variations/) of a feature, or `null` if the feature is disabled or has none:
 
 ```php
-$isEnabled = $f->isEnabled($featureKey, [
-  // ...additional context
-]);
-```
-
-## Getting variation
-
-Evaluate a feature's [variations](https://featurevisor.com/docs/features/#variations):
-
-```php
-$featureKey = 'checkout';
-
-$variation = $f->getVariation($featureKey);
+$variation = $f->getVariation("pricing", $context);
 
 if ($variation === "treatment") {
-  // do something for treatment variation
-} else {
-  // handle default/control variation
+  // show the new pricing
 }
 ```
 
-Pass additional context to one evaluation:
+For `user-4` it returns `"control"`, and for `user-2` it returns `"treatment"`.
+
+## Get a variable
+
+`getVariable` reads a [feature variable](https://featurevisor.com/docs/variables/#feature-variables) with a feature key and a variable key. For `user-4`, the `netherlands` rule sets the buy button's label to `"Nu kopen"`:
 
 ```php
-$variation = $f->getVariation($featureKey, [
-  // ...additional context
-]);
+$label = $f->getVariable("buyButton", "label", $context);
 ```
 
-## Getting variables
-
-### Getting feature variables
-
-Evaluate a feature's [variables](https://featurevisor.com/docs/features/#variables):
+With a context as its second argument, it reads a [global variable](https://featurevisor.com/docs/variables/#global-variables) instead. `supportEmail` returns `"support-nl@example.com"` for `user-4`:
 
 ```php
-$variableKey = 'bgColor';
-
-$bgColorValue = $f->getVariable($featureKey, $variableKey);
+$email = $f->getVariable("supportEmail", $context);
 ```
 
-Pass additional context to one evaluation:
+A string second argument means a feature variable, and an array means context for a global variable. The typed methods below follow the same rule.
+
+Arrays are values in PHP, so a returned array is yours to change. Objects inside it may be shared with the datafile, so copy one before changing it, and never change a datafile after passing it to the instance.
+
+### Typed methods
+
+Each typed method returns `null` when the value has a different type, and never converts it. `getVariableInteger` returns `null` for the string `"1"`, and `getVariableBoolean` returns `null` for `"true"`.
+
+`getVariableNumber` reads a variable of [type `number`](https://featurevisor.com/docs/variables/#number), and also `double` in datafiles built before v4.
+
+| Method               | Returns              |
+| -------------------- | -------------------- |
+| `getVariableBoolean` | `bool`               |
+| `getVariableString`  | `string`             |
+| `getVariableInteger` | `int`                |
+| `getVariableNumber`  | `int` or `float`     |
+| `getVariableArray`   | A list               |
+| `getVariableObject`  | An associative array |
+| `getVariableJSON`    | Any JSON value       |
 
 ```php
-$bgColorValue = $f->getVariable($featureKey, $variableKey, [
-  // ...additional context
-]);
+$settings = $f->getVariableObject("checkoutSettings", $context);
+// ["currency" => "EUR", "paymentMethods" => ["card"]]
 ```
 
-### Type specific methods
+### Composed variables
 
-Next to generic `getVariable()` methods, there are also type specific methods available for convenience:
+Read a [composed global variable](https://featurevisor.com/docs/variables/#compose-values) like any other global variable. For a string `compose` alias, choose the getter for the source's type, such as `getVariableString` for an alias of `supportEmail`. It returns what the source's own getter returns, including decoded JSON and `null`, with no wrapper.
+
+A composition is evaluated in this order:
+
+1. A sticky value for the whole variable, which skips everything after it.
+2. Root `conditions`. When they miss, no source is read and no override runs. The result is `disabledValue` when supplied, otherwise `null`, with reason `conditions_unmet`.
+3. The sources, with their own sticky values, the context and modules taking part as usual.
+4. The [overrides](https://featurevisor.com/docs/variables/#override-composed-values), which run as they do for any global variable.
+
+Compositions have no `defaultValue` or `useDefaultWhenDisabled`. With no override match, the reason is `variable_composed`, and a match reports `variable_override_rule`, with `variableOverridePaths` listing every override that changed the value. Cycles, and chains of more than 256 dependencies, fail the whole evaluation.
+
+## Default values
+
+Pass `defaultVariationValue` or `defaultVariableValue` in the options for when an evaluation produces no value, such as a feature missing from the datafile:
 
 ```php
-$f->getVariableBoolean($featureKey, $variableKey, $context = []);
-$f->getVariableString($featureKey, $variableKey, $context = []);
-$f->getVariableInteger($featureKey, $variableKey, $context = []);
-$f->getVariableNumber($featureKey, $variableKey, $context = []);
-$f->getVariableArray($featureKey, $variableKey, $context = []);
-$f->getVariableObject($featureKey, $variableKey, $context = []);
-$f->getVariableJSON($featureKey, $variableKey, $context = []);
+$label = $f->getVariable(
+  "buyButton",
+  "label",
+  $context,
+  ["defaultVariableValue" => "Buy"],
+);
 ```
 
-Type specific methods do not coerce values. `getVariableInteger()` returns `null` for the string `"1"`, and boolean getters return `null` for non-boolean values. Object and JSON type specific getters recursively adapt preserved JSON objects to associative PHP arrays.
+A default counts as given whenever the key is present, so `""`, `0`, `false` and `null` are all valid defaults.
 
-`getVariableNumber()` reads a variable of type `number` as a `float`, whether it holds `3` or `4.5`. Datafiles built before v4 call that type `double`, and it reads the same way. The v3 name `getVariableDouble()` was removed in v4.
+## Evaluate everything at once
 
-### Getting global variables
-
-Global variables use the same methods without a feature key:
+`getFeatureEvaluations` evaluates every loaded feature, or only the keys you pass:
 
 ```php
-$email = $f->getVariable('supportEmail', ['country' => 'nl']);
-$evaluation = $f->evaluateVariable('supportEmail', ['country' => 'nl']);
-$settings = $f->getVariableObject('checkoutSettings');
-```
-
-Conditions, composition and overrides are applied for you. See [Variables](https://featurevisor.com/docs/variables/#global-variables), [Conditions](https://featurevisor.com/docs/conditions/) and [Composition](https://featurevisor.com/docs/variables/#compose-values) for authoring guidance.
-
-When an override uses continuation, the SDK applies its mutations in order without changing the stored default. Supported operations are `set`, `append`, `prepend`, `appendUnique`, `removeValue`, `before`, `after`, and `remove`. Detailed evaluations expose every matched path in `variableOverridePaths`:
-
-```php
-$evaluation = $f->evaluateVariable('paymentPolicy', ['country' => 'nl']);
-
-$value = $evaluation['variableValue'];
-$matchedPaths = $evaluation['variableOverridePaths'] ?? [];
-```
-
-Module callbacks wrap the complete accumulated evaluation once. Sticky values and caller defaults continue to bypass or follow normal evaluation precedence.
-
-Treat sticky feature and variable maps, including nested values passed to the SDK or returned by modules, as read only during evaluation. Use the SDK setters to change owned sticky state. PHP module callbacks compare sticky arrays by value: a newly built array equal to the incoming one is treated as unchanged. If a setter then changes the owner's sticky state during that evaluation, nested prerequisites read the new owner state, not the equal array returned by the module. A different valued module replacement remains authoritative.
-
-Modules should return the same result for the same input during one evaluation. Pass values that change through context.
-
-### Conditions and composition
-
-Schema version `"4"` uses one condition language for segments, feature and global variable root gates, force entries, traffic and variable overrides. Leaves compare attributes, reference a literal segment key, check a feature's enabled state and optional variation, or compare an ordinary variable getter result. Variable leaves may name their feature owner and a compiled path such as `['items', 0, 'enabled']`.
-
-Arrays imply AND. Groups use `and`, `or` and `not`. NOT negates the AND of its direct children. Empty expressions are false. Authored order, short circuiting and explicit null values are preserved.
-
-Features evaluate sticky state, force, the root gate, traffic and variable overrides in that order. Global variables evaluate sticky state, the root gate, composition sources when present, then overrides. Unmet root gates report `conditions_unmet` and expose the normalized expression in `conditions`. Variation and feature variable disabled reasons are unchanged.
-
-A compiled global variable may assemble ordinary getter results or alias one source:
-
-```php
-$datafileContent = [
-    'schemaVersion' => '4',
-    'revision' => 'composition',
-    'segments' => [],
-    'features' => [],
-    'variables' => [
-        'policy' => ['type' => 'object', 'defaultValue' => (object) ['limit' => 50]],
-        'screen' => ['type' => 'object', 'compose' => [
-            ['key' => 'policy', 'variable' => 'policy'],
-        ]],
-        'policyAlias' => ['type' => 'object', 'compose' => 'policy'],
-    ],
-];
-$f = Featurevisor::createFeaturevisor(['datafile' => $datafileContent]);
-try {
-    $screen = $f->getVariable('screen');
-    $policy = $f->getVariable('policyAlias');
-} finally {
-    $f->close();
-}
-```
-
-The list form returns a fresh outer object with literal property names. References can read global variables, feature variables, flags or variations. The string form aliases one literal global variable key without wrapping its value. False, zero, empty strings, arrays and null remain source values. JSON is decoded exactly once, including alias chains and strings resembling JSON.
-
-Compositions have no `defaultValue` or `useDefaultWhenDisabled`. Optional root conditions and `disabledValue` are supported. A missed gate skips every source and override, returning the disabled value or null. Whole sticky state also bypasses source reads. Otherwise all sources are read before the existing override program runs. Evaluations report `variable_composed`, or `variable_override_rule` when an override matches.
-
-Sources use effective context, modules and child sticky state without inheriting an outer explicit default. The SDK preserves JSON object and array containers internally, including empty and numeric property `stdClass` objects. Detailed composition evaluations retain those objects. Ordinary public getters and the provider adapt them to PHP arrays as usual. Mutations copy changed paths without changing source, sibling or sticky values.
-
-Features, segments, variables and composition share request scoped cycle detection and a combined bound of 256 dependency handoffs. Dependency errors fail the whole evaluation, never publishing a partial composition. Completed ordinary getter null and false fallbacks remain ordinary values.
-
-Schema version `"2"` selectors normalize eagerly before merging, retaining informational version metadata and leaving caller data unchanged. Schema version `"4"` entities normalize lazily on their first read. Partial updates invalidate only incoming entities. Replacement clears all normalized entity caches.
-
-Malformed stringified selector JSON fails the whole selector, including through NOT and segment aliases, without rejecting the accepted datafile. The `conditions_parse_error` error diagnostic is reported once per selector per incoming entity load. It is eager for schema version `"2"` and lazy for schema version `"4"`. Details contain exactly `conditions`, `entityType` and `entityKey`. Accepted data is stored before eager diagnostics, and lazy results are cached before diagnostic callbacks, allowing safe reentry.
-
-## Getting evaluations
-
-Evaluate all features available in the instance:
-
-```php
-$allEvaluations = $f->getFeatureEvaluations($context = []);
-$globalVariables = $f->getVariableEvaluations($context = []);
-
-print_r($allEvaluations);
+$f->getFeatureEvaluations($context, ["checkout", "pricing", "buyButton"]);
 // [
-//   checkout: [
-//     enabled: true,
-//     variation: "control",
-//     variables: [
-//       myVariableKey: "myVariableValue",
-//     ],
+//   "checkout" => ["enabled" => true],
+//   "pricing" => ["enabled" => true, "variation" => "control"],
+//   "buyButton" => [
+//     "enabled" => true,
+//     "variation" => "treatment",
+//     "variables" => ["label" => "Nu kopen", "colour" => "#2563eb"],
 //   ],
-//
-//   anotherFeature: [
-//     enabled: true,
-//     variation: "treatment",
-//   ]
 // ]
 ```
 
-This is handy especially when you want to pass all evaluations from a backend application to the frontend.
-
-## Sticky
-
-Set sticky values to take precedence over feature evaluation against the [datafile](https://featurevisor.com/docs/building-datafiles/):
-
-Sticky values belong to an SDK or child instance. Evaluation options do not accept sticky overrides. Pass `stickyFeatures` or `stickyVariables` when a child needs its own state.
-
-### Initialize with sticky
+`getVariableEvaluations` does the same for global variables:
 
 ```php
-use Featurevisor\Featurevisor;
+$f->getVariableEvaluations($context, ["supportEmail", "checkoutSettings"]);
+```
 
+To see what is loaded without evaluating anything:
+
+- `getFeatureKeys()` lists every feature in the datafile, enabled or not.
+- `getVariableKeys()` lists global variables, and `getVariableKeys("buyButton")` lists that feature's variables.
+- `hasVariations("pricing")` is `true` when a feature has variations, and `false` for an unknown feature.
+
+### Hand results from server to client
+
+Both results have the shape [sticky values](#sticky-values) take. A server can evaluate once per request and pass the results to the browser, so the first render matches what the server saw. The JavaScript SDK's [sticky values](https://featurevisor.com/docs/sdks/javascript/#hand-results-from-server-to-client) read them there.
+
+## Sticky values
+
+Sticky values take precedence over the datafile. Use them to keep a user's result fixed, to answer before a datafile has loaded, or in unit tests:
+
+```php
 $f = Featurevisor::createFeaturevisor([
   "stickyFeatures" => [
-    "checkout" => [
+    "checkout" => ["enabled" => true],
+    "pricing" => [
       "enabled" => true,
-
-      // optional
-      "variation" => 'treatment',
-      "variables" => [
-        "myVariableKey" => 'myVariableValue',
-      ],
-    ],
-
-    "anotherFeatureKey" => [
-      "enabled" => false,
+      "variation" => "treatment",
     ],
   ],
   "stickyVariables" => [
-    "supportEmail" => "sticky@example.com",
+    "supportEmail" => "support@example.com",
   ],
 ]);
 ```
 
-Once initialized with sticky features, the SDK will look for values there first before evaluating the targeting conditions and going through the bucketing process.
-
-### Set sticky afterwards
-
-Set sticky features after initialization:
+A sticky feature can also set `variables`. Change sticky values later with `setStickyFeatures` and `setStickyVariables`. Both merge by default, and replace the whole map when the second argument is `true`:
 
 ```php
 $f->setStickyFeatures(
   [
-    "checkout" => [
-      "enabled" => true,
-      "variation" => 'treatment',
-      "variables" => [
-        "myVariableKey" => 'myVariableValue',
-      ],
-    ],
-    "anotherFeatureKey" => [
-      "enabled" => false,
-    ],
+    "checkout" => ["enabled" => false],
   ],
-
-  // replace existing sticky features (false by default)
-  true
-]);
+  true,
+);
 ```
 
-## Setting datafile
+## Update the datafile
 
-You may also initialize the SDK without passing `datafile`, and set it later on:
+`setDatafile` gives the instance a newer datafile, as a JSON string or a decoded array:
 
 ```php
 $f->setDatafile($datafileContent);
 ```
 
-`setDatafile` returns `true` when the datafile is accepted, including unchanged content. It returns `false` when the datafile is rejected or the instance is closed. Rejected datafiles leave the last accepted datafile in place. Diagnostics and events keep their existing behaviour.
+It returns `true` when the datafile is accepted, even if nothing changed, and `false` when it is rejected or the instance is closed. A rejected datafile leaves the previous one in place and is reported through [diagnostics](#diagnostics).
 
-### Merging by default
+### Merge or replace
 
-By default, `setDatafile($datafileContent)` merges the incoming datafile with the SDK instance's existing datafile:
+By default, the new datafile is merged into the current one:
 
-- incoming `features`, `segments`, and global `variables` override matching keys
-- existing `features`, `segments`, and global `variables` that are missing from the incoming datafile are kept
-- `revision`, `schemaVersion`, and `featurevisorVersion` are taken from the incoming datafile
+- Its features, segments and global variables replace those with the same keys.
+- Definitions it does not contain are kept.
+- Its `revision` and `schemaVersion` are taken.
 
-Call `setDatafile` with different datafiles to merge their features, segments, and global variables.
-
-### Replacing
-
-To replace the stored datafile completely, pass `true` as the second argument:
+Pass `true` to replace the current datafile entirely. Do this when refreshing a complete datafile, so definitions removed from it do not linger:
 
 ```php
-$f->setDatafile($datafileContent, true); // replace
+$f->setDatafile($datafileContent, true);
 ```
 
-### Loading datafiles on demand
+Merging is what lets one instance hold datafiles for several [targets](https://featurevisor.com/docs/targets/), loaded as each part of the application needs them. See [Loading datafiles on demand](https://featurevisor.com/docs/use-cases/on-demand-datafiles/).
 
-Merge datafiles for different [targets](https://featurevisor.com/docs/targets/) into the same instance. Here, the two datafile values have already been loaded and validated by your application from the same published release:
+### Refresh on an interval
+
+A request that builds its own instance reads the datafile each time, so cache it, such as in APCu for a few minutes. A long running worker refreshes in place, from its event loop or a timer:
 
 ```php
-$f->setDatafile($productsDatafile);
-$f->setDatafile($checkoutDatafile);
+function refreshDatafile(Featurevisor $f, string $datafileUrl): void
+{
+  $datafileContent = @file_get_contents($datafileUrl);
+  if ($datafileContent !== false) {
+    $f->setDatafile($datafileContent, true);
+  }
+}
 ```
 
-Use immutable release URLs, check HTTP responses and keep shared dependencies consistent. See [Loading datafiles on demand](https://featurevisor.com/docs/use-cases/on-demand-datafiles/) for the complete loading and refresh flow.
+A failed fetch keeps the previous datafile. `setDatafile` does not throw for an invalid datafile, it reports it through diagnostics. Each accepted update emits [`datafile_set`](#datafile-set).
 
-### Updating datafile
+## Child instances
 
-Each accepted datafile update emits a [`datafile_set`](#datafile-set) event. Subscribe to react to updates.
+A worker that handles many users gives each request a child with its own context:
 
-The triggers for setting the datafile again can be:
+```php
+$child = $f->spawn([
+  "userId" => "user-4",
+  "country" => "nl",
+]);
 
-- periodic updates based on an interval (like every 5 minutes), or
-- reacting to:
-  - a specific event in your application (like a user action), or
-  - an event served via websocket or server-sent events (SSE)
+$child->isEnabled("checkout");
+```
+
+- The child copies the parent's context keys when it is spawned, and its own values win. Keys the parent adds later still reach it.
+- Sticky values are not inherited. Pass `["stickyFeatures" => ...]` as the second argument when the child needs some.
+- A child has the parent's evaluation methods, plus `getContext`, `setContext`, `setStickyFeatures`, `setStickyVariables`, `on` and `close`.
+- `close()` removes the child's listeners, including the ones it registered on its parent.
+
+## Events
+
+`on` subscribes to an event and returns a function that unsubscribes.
+
+### `datafile_set`
+
+Emitted for every accepted datafile:
+
+```php
+$unsubscribe = $f->on("datafile_set", function (array $event) {
+  $revision = $event["revision"];
+  $previousRevision = $event["previousRevision"];
+  $revisionChanged = $event["revisionChanged"];
+  $replaced = $event["replaced"];
+  $features = $event["features"];
+  $variables = $event["variables"];
+  $segments = $event["segments"];
+
+  // evaluate the listed features and variables again
+});
+
+$unsubscribe();
+```
+
+`replaced` says whether the datafile replaced the previous one or merged into it. `features` and `variables` list the keys whose results may have changed: those added, updated or removed, and those that depend on them through conditions, segments and composition sources, however indirectly. Evaluate those again and you have everything that changed.
+
+`segments` lists the segments whose definitions were added, changed or, on a replace, removed. If a new datafile has the `netherlands` segment take Belgium too, `segments` is `["netherlands"]`, and `features` and `variables` include `checkout` and `supportEmail`, whose conditions read it. The first datafile lists every feature, global variable and segment. `sections` lists the changed entries of each [datafile section](#read-the-datafile-from-a-module), such as `schemas`.
+
+### `context_set`
+
+Emitted by `setContext`:
+
+```php
+$f->on("context_set", function (array $event) {
+  $context = $event["context"]; // the new instance context
+  $keys = $event["keys"]; // the top level keys whose values changed
+});
+```
+
+`keys` compares values, so a key set again to the value it already holds is not listed. Starting from the instance context `["userId" => "user-4", "country" => "nl"]`:
+
+```php
+$f->setContext([
+  "country" => "de",
+]);
+// keys: ["country"]
+
+$f->setContext([
+  "country" => "de",
+  "plan" => "paid",
+]);
+// keys: ["plan"]
+
+$f->setContext([
+  "userId" => "user-4",
+  "country" => "de",
+], true);
+// keys: ["plan"]
+```
+
+A replace also lists the keys it removed, as `plan` above. Arrays compare item by item, lists in order and other arrays by key, and numbers by value, so `30` and `30.0` are the same while `true` and `1` are not. An object given again as the same instance counts as changed, since it may have been changed in place.
+
+### `sticky_features_set`
+
+Emitted by `setStickyFeatures`, with `features`, every feature that had a sticky value before the call or has one after it, and `replaced`:
+
+```php
+$f->on("sticky_features_set", function (array $event) {
+  $features = $event["features"];
+});
+```
+
+### `sticky_variables_set`
+
+Emitted by `setStickyVariables`, with `variables` and `replaced`:
+
+```php
+$f->on("sticky_variables_set", function (array $event) {
+  $variables = $event["variables"];
+});
+```
+
+### `error`
+
+Emitted for every diagnostic at `error`:
+
+```php
+$f->on("error", function (array $event) {
+  error_log($event["diagnostic"]["message"]);
+});
+```
 
 ## Diagnostics
 
-By default, Featurevisor reports diagnostics to the console for `info` level and above with a `[Featurevisor]` prefix.
+The SDK reports what happens during evaluation as diagnostics, at one of five levels: `fatal`, `error`, `warn`, `info` and `debug`. By default, those at `info` and above go to the console with a `[Featurevisor]` prefix.
 
-### Levels
-
-Available diagnostic levels are `fatal`, `error`, `warn`, `info`, and `debug`.
-
-Set the level during initialization or update it afterwards:
+`debug` shows how each value was evaluated, which helps when a result surprises you. Set the level when creating the instance, or later:
 
 ```php
 $f = Featurevisor::createFeaturevisor([
   "logLevel" => "debug",
 ]);
 
-$f->setLogLevel("info");
+$f->setLogLevel("warn");
 ```
 
-### Handler
-
-Use `onDiagnostic` to send structured diagnostics to your observability system:
+To send diagnostics somewhere other than the console, pass a handler:
 
 ```php
 $f = Featurevisor::createFeaturevisor([
-  "logLevel" => "info",
   "onDiagnostic" => function (array $diagnostic) {
-    // send $diagnostic to your observability system
+    // send $diagnostic["level"], ["code"], ["message"] and ["details"] to your observability system
   },
 ]);
 ```
 
-Every diagnostic has `level`, `code`, `message`, and an object-shaped `details` value. Optional `module`, `moduleName`, and `originalError` fields describe provenance. Evaluation metadata belongs in `details`.
+Every diagnostic has `level`, `code`, `message` and a `details` array. Values about an evaluation, such as `featureKey`, `variableKey`, `reason` and `evaluation`, are in `details`. `module`, `moduleName` and `originalError` say where an error came from, when known. A handler that throws stops neither other handlers nor evaluations.
 
-Diagnostic handlers are isolated from SDK behaviour. An exception in a handler does not stop other handlers or evaluations.
+### Evaluation errors
 
-## Events
+`conditions_parse_error` is an `error` diagnostic for malformed stringified conditions. It fires once per selector per datafile load, on first read for v4 datafiles and during `setDatafile` for v3 datafiles. Its `details` contain `conditions` with the raw string, `entityType` and `entityKey`.
 
-Subscribe to SDK events to respond to context, sticky state and datafile changes.
+The whole malformed selector evaluates to `false`, even under `not`, while other entities keep working and `setDatafile` returns `true` for an otherwise valid datafile. A malformed root gate is unmet and reports `conditions_unmet`.
 
-Subscribe to instance lifecycle events:
-
-### `datafile_set`
-
-```php
-$unsubscribe = $f->on('datafile_set', function ($event) {
-  $revision = $event['revision']; // new revision
-  $previousRevision = $event['previousRevision'];
-  $revisionChanged = $event['revisionChanged']; // true if revision has changed
-  $replaced = $event['replaced']; // true if datafile was replaced instead of merged
-
-  // list of feature keys that have new updates,
-  // and you should re-evaluate them
-  $features = $event['features'];
-
-  // handle here
-});
-
-// stop listening to the event
-$unsubscribe();
-```
-
-The `features` array will contain keys of features that have either been:
-
-- added, or
-- updated, or
-- removed
-
-compared to the previous datafile content that existed in the SDK instance.
-
-### `context_set`
-
-```php
-$unsubscribe = $f->on('context_set', function ($event) {
-  $replaced = $event['replaced']; // true if context was replaced
-  $context = $event['context']; // the new context
-
-  echo "Context set";
-});
-```
-
-### `sticky_features_set` and `sticky_variables_set`
-
-```php
-$unsubscribe = $f->on('sticky_features_set', function ($event) {
-  $replaced = $event['replaced']; // true if sticky features got replaced
-  $features = $event['features']; // list of all affected feature keys
-
-  echo "Sticky features set";
-});
-
-$unsubscribeVariables = $f->on('sticky_variables_set', function ($event) {
-  $variables = $event['variables'];
-});
-```
-
-### `error`
-
-```php
-$unsubscribe = $f->on('error', function ($event) {
-  echo $event['diagnostic']['message'];
-});
-```
-
-The `error` event is emitted for diagnostics whose level is `error`.
+Dependency cycles fail the whole evaluation with reason `error`. SDK evaluation errors return the ordinary false or `null` result, and other entities keep working.
 
 ## Evaluation details
 
-Inspect how variations and variables are evaluated against a context:
+The `evaluate` methods return how a value was reached, not only the value:
 
 ```php
-// flag
-$evaluation = $f->evaluateFlag($featureKey, $context = []);
-
-// variation
-$evaluation = $f->evaluateVariation($featureKey, $context = []);
-
-// variable
-$evaluation = $f->evaluateVariable($featureKey, $variableKey, $context = []);
+$f->evaluateFlag("checkout", $context);
+$f->evaluateVariation("pricing", $context);
+$f->evaluateVariable("buyButton", "label", $context);
+$f->evaluateVariable("supportEmail", $context);
 ```
 
-For global variables, omit the feature key:
+For `user-4`, `evaluateFlag` returns:
 
 ```php
-$evaluation = $f->evaluateVariable('supportEmail', $context = []);
+[
+  "type" => "flag",
+  "featureKey" => "checkout",
+  "reason" => "rule",
+  "bucketKey" => "user-4.checkout",
+  "bucketValue" => 89312,
+  "ruleKey" => "netherlands",
+  "enabled" => true,
+]
 ```
 
-The returned object always contains `reason`. Feature evaluations also contain `featureKey`. Global variable evaluations contain `variableKey` without a `featureKey`.
+Every evaluation has a `type` and a `reason`. Others appear when they apply:
 
-- `featureKey`: the feature key
-- `reason`: the reason how the value was evaluated
+- `featureKey`, absent for global variables, so check for it before using it
+- `bucketKey` and `bucketValue`, from 0 to 100,000, and the `ruleKey` that matched
+- `enabled`, `variation` and `variationValue`
+- `variableKey`, `variableValue`, `variableSchema` and `variable`, the global variable's definition
+- `variableOverrideKey` and `variableOverrideIndex` when a keyed override matched, and `variableOverridePath` for a nested one
+- `variableOverridePaths`, every override path matched in order, for [accumulating overrides](https://featurevisor.com/docs/mutations/#accumulate-overrides). The singular fields describe the last match
+- `conditions` when a [root gate](https://featurevisor.com/docs/conditions/) stopped the evaluation
+- `error` when evaluation failed
 
-And optionally these properties depending on whether you are evaluating a feature variation or a variable:
+### Evaluation reasons
 
-- `bucketValue`: the bucket value between 0 and 100,000
-- `ruleKey`: the rule key
-- `error`: the error object
-- `enabled`: if feature itself is enabled or not
-- `variation`: the variation object
-- `variationValue`: the variation value
-- `variableKey`: the variable key
-- `variableValue`: the variable value
-- `variableSchema`: the variable schema
-- `variableOverrideKey`: the matched override key
-- `variableOverridePath`: the full path of a matched nested override
-- `variableOverridePaths`: all matched paths in an accumulating global variable program
-- `variableOverrideIndex`: the flattened override index
-- `conditions`: the normalized root expression when its gate prevents evaluation
-- `variable`: the global variable definition when available
+[Test specs](https://featurevisor.com/docs/testing/) can assert them.
+
+| Reason                        | Meaning                                                                          |
+| ----------------------------- | -------------------------------------------------------------------------------- |
+| `feature_not_found`           | The feature is not in the datafile                                               |
+| `disabled`                    | The feature is disabled                                                          |
+| `no_variations`               | A variation was requested from a feature without variations                      |
+| `variation_disabled`          | A disabled feature returned its `disabledVariationValue`                         |
+| `variable_not_found`          | The feature variable or global variable is not in the datafile                   |
+| `variable_default`            | The variable returned its default value                                          |
+| `variable_composed`           | A global variable read its composition sources with no override match            |
+| `variable_disabled`           | A disabled feature returned the variable's disabled value                        |
+| `variable_override_variation` | A feature variable override matched inside a variation                           |
+| `variable_override_rule`      | A feature variable override or global variable override matched                  |
+| `conditions_unmet`            | Root conditions did not match. See `conditions`                                  |
+| `no_match`                    | No rule, allocation or variation matched, or the bucket fell outside the rollout |
+| `forced`                      | A `force` entry supplied the result                                              |
+| `sticky`                      | A sticky value supplied the result                                               |
+| `rule`                        | A matching rule supplied the result                                              |
+| `allocated`                   | Bucketing allocated the result                                                   |
+| `error`                       | Evaluation failed. See `error`                                                   |
 
 ## Modules
 
-The before evaluation and after evaluation phases each use the module membership at the start of that phase. Where an evaluation uses bucketing, the bucket key and bucket value phases each use their own starting membership. Adding or removing a module during a phase does not change the iteration already in progress. The next phase uses the membership then installed. A module added before the after phase can receive after callbacks for evaluations already in progress, even if it did not receive their before callbacks. A module removed before the after phase receives no after callback.
-
-Module options expose `dependencyOf` on prerequisite reads. It identifies the immediate requesting evaluation with `type`, optional `featureKey` and optional `variableKey`. Application calls have no requester marker.
-
-Modules allow you to intercept the evaluation process, report diagnostics, and customize behaviour further as per your needs.
-
-### Defining a module
-
-A module is a simple array with optional lifecycle callbacks. A `name` is optional, but when provided it must be unique:
-
-If `setup` throws, the module is not registered. Featurevisor removes subscriptions created during setup, reports `module_setup_error`, and calls `close` when present.
+A module hooks into evaluation. It can change the context before an evaluation, change the result after it, or decide how users are bucketed. Every part is optional:
 
 ```php
-$myCustomModule = [
-  // only required property
-  'name' => 'my-custom-module',
+$auditModule = [
+  "name" => "audit",
 
-  // rest of the properties below are all optional per module
-
-  // setup receives a module API
-  'setup' => function ($api) {
-    $revision = $api['getRevision']();
-
-    $unsubscribe = $api['onDiagnostic'](function (array $diagnostic) {
-      // observe diagnostics reported by other modules or the SDK
+  "setup" => function (array $api) {
+    $api["onDiagnostic"](function (array $diagnostic) {
+      // diagnostics at this module's own level
     });
-
-    $api['reportDiagnostic']([
-      'level' => 'info',
-      'code' => 'custom_module_ready',
-      'message' => 'Custom module is ready',
+    $api["reportDiagnostic"]([
+      "level" => "info",
+      "code" => "module_ready",
+      "message" => "Ready for revision " . $api["getRevision"](),
     ]);
   },
 
-  // before any feature or global variable evaluation
-  'beforeEvaluation' => function ($options) {
-    $type = $options['type']; // `flag` | `variation` | `variable`
-    $featureKey = $options['featureKey'] ?? null;
-    $variableKey = $options['variableKey']; // if type is `variable`
-    $context = $options['context'];
-
-    // update context before evaluation
-    $options['context'] = array_merge($options['context'], [
-      'someAdditionalAttribute' => 'value',
-    ]);
-
+  "beforeEvaluation" => function (array $options): array {
+    // type, featureKey, variableKey and context
+    $options["context"]["plan"] = "paid";
     return $options;
   },
 
-  // after any feature or global variable evaluation
-  'afterEvaluation' => function ($evaluation, $options) {
-    $reason = $evaluation['reason']; // `error` | `feature_not_found` | `variable_not_found` | ...
-
-    if ($reason === "error") {
-      // log error
-
-      return;
-    }
+  "afterEvaluation" => function (array $evaluation, array $options): array {
+    // log $evaluation["error"] when the reason is error
+    return $evaluation;
   },
 
-  // configure bucket key
-  'bucketKey' => function ($options) {
-    $featureKey = $options['featureKey'];
-    $context = $options['context'];
-    $bucketBy = $options['bucketBy'];
-    $bucketKey = $options['bucketKey']; // default bucket key
+  "bucketKey" => fn (array $options): string => $options["bucketKey"],
 
-    // return custom bucket key
-    return $bucketKey;
-  },
+  // between 0 and 100,000
+  "bucketValue" => fn (array $options): int => $options["bucketValue"],
 
-  // configure bucket value (between 0 and 100,000)
-  'bucketValue' => function ($options) {
-    $featureKey = $options['featureKey'];
-    $context = $options['context'];
-    $bucketKey = $options['bucketKey'];
-    $bucketValue = $options['bucketValue']; // default bucket value
-
-    // return custom bucket value
-    return $bucketValue;
-  },
-
-  // cleanup
-  'close' => function () {
-    // release module resources
+  "close" => function () {
+    // clean up when the instance closes
   },
 ];
 ```
 
-All `beforeEvaluation` callbacks run in registration order. After evaluation and caller defaults, all `afterEvaluation` callbacks run in registration order. Condition and composition dependencies use the same module pipeline. A global accumulation program still invokes each callback only once for its final result.
+`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. A variable evaluation without a `featureKey` is a global one.
 
-Internal reads carry `dependencyOf` identifying the immediate requester and `dependencyPurpose` set to `condition` or `composition`. Direct application calls carry neither. Memoization separates purposes, requesters, context and state changes. Condition snapshots are owned. Composition memoization follows ordinary getter ownership without an additional deep copy. Tracking callbacks should normally skip condition reads, while composition reads consume real values. Private request state is never exposed to callbacks.
+`beforeEvaluation` also runs when a [schema](#schemas) validates, with `type` `schema` and the schema's `key` instead of a `featureKey`, so context it adds reaches the schema's conditions too. `afterEvaluation` does not run then, since a validation's result is not an evaluation. Check `type` before reading the keys.
 
-### Registering modules
+The before evaluation and after evaluation phases each use the module membership at the start of that phase, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress.
 
-Register modules when you create the instance:
+If `setup` throws, the module is not registered. The SDK removes the diagnostic subscriptions it made, reports `module_setup_error`, and calls its `close` if it has one.
+
+### Dependency evaluations
+
+[Conditions](https://featurevisor.com/docs/conditions/) and [composition members](https://featurevisor.com/docs/variables/#compose-values) are evaluated through modules too. Their options include `dependencyOf`, naming the requesting evaluation by `type`, `featureKey` and `variableKey`. `dependencyPurpose` is `"condition"` for an eligibility check and `"composition"` for a consumed member value. Direct calls have neither.
+
+When tracking consumed evaluations, skip eligibility checks, not every read with `dependencyOf`, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs and purpose are memoized, so callbacks can run fewer times than there are reads. Return the same result for the same input during one evaluation, and pass values that change through the context.
+
+### Register a module
+
+Pass modules when creating the instance, or add them later:
 
 ```php
-use Featurevisor\Featurevisor;
-
 $f = Featurevisor::createFeaturevisor([
-  'modules' => [
-    $myCustomModule
-  ],
+  "modules" => [$auditModule],
+]);
+
+$remove = $f->addModule($trackingModule);
+
+// later
+$remove();
+$f->removeModule("audit");
+```
+
+### Read the datafile from a module
+
+A package, such as [schemas](#schemas), reads the datafile through the API `setup` receives:
+
+- `$api["getEntry"]($section, $key)` returns an entry of a section, a top level key besides Featurevisor's own whose value is an object, such as `schemas`. `$api["getEntryKeys"]($section)` lists a section's keys.
+- `$api["matchConditions"]($conditions, $context, $options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. Its `readers` answer leaves only the package knows, such as `input`.
+- `$api["evaluate"](["type" => ..., "key" => ..., "context" => ...], $callback)` evaluates the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `type` and `key` naming the entry, and the conditions the callback answers with `$scope->matchConditions($conditions, $readers)` read the context the modules leave, in one dependency session. The callback's result is returned.
+
+Feature and variable leaves reach modules as dependencies, with `dependencyOf` naming the package's entry. A module with no evaluation callbacks, such as a package's, costs evaluations nothing.
+
+## Schemas
+
+Schemas validate data against the [schemas](https://featurevisor.com/docs/schemas/#validate-application-data) your datafiles deliver, with the instance you already have, and the same rules, messages and conditions as `@featurevisor/schemas` in JavaScript.
+
+Schemas are experimental, so their API may change in a minor release, as in JavaScript.
+
+### Create a schemas instance
+
+They ship in this package, under `Featurevisor\Schemas`, so there is nothing else to install. Create it from the SDK instance. Call it `$s`, as the SDK instance is `$f`:
+
+```php
+use Featurevisor\Schemas\Schemas;
+
+$s = Schemas::create($f);
+```
+
+It holds no copy of the schemas. Every call reads the datafile `$f` has now, so a [new datafile](#update-the-datafile) applies at the next validation. Compiled schemas are kept until a datafile changes them, so a worker can keep one for its life.
+
+### Validate a value
+
+```php
+$value = [
+  "email" => "user-1@example.com",
+  "displayName" => "A",
+  "country" => "nl",
+];
+
+$result = $s->validate("signUp", $value);
+
+if (!$result->isValid()) {
+  // show $result->issues beside the form's fields
+}
+```
+
+- `$s->validate($key, $value)` returns a `ValidationResult` with the value itself and its `issues`. It never coerces, fills defaults or strips keys.
+- `$s->isValid($key, $value)` returns a boolean.
+- `$s->parse($key, $value)` returns the value, or throws `Featurevisor\Schemas\ValidationException`, for a controller or a script that wants a value or a stop.
+- All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/#read-the-context) a schema's rules read.
+- A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with `type` `schema` and the schema's `key`, and context the module adds reaches every condition, as it does for flags.
+- `$s->keys()` lists the schemas the datafile has, and `$s->has($key)` says whether it has one.
+
+A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list.
+
+A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `warn`, once per key and datafile revision. A field that a schema in the datafile lacks reports only its `schemaNotFound` issue. The instance keeps no handle for a key the datafile lacks.
+
+### Read the issues
+
+Every issue has a `message`, a `path` of object keys and list indices, the `code` of the rule that failed, its `params`, and the `schema` validated. `$issue->field()` gives its path as a form names a field, such as `items.0.name`.
+
+Validation reports every issue it finds, so a form can mark every field at once. An issue about a field with a [title](https://featurevisor.com/docs/schemas/#title-the-fields) carries it in `params["title"]`, and one whose rule a [mutation](https://featurevisor.com/docs/schemas/#mutations) set names it in `mutation`.
+
+| Code                               | Raised when                                                           |
+| ---------------------------------- | --------------------------------------------------------------------- |
+| `type`                             | The value has another type                                            |
+| `const`, `enum`                    | The value is not one allowed                                          |
+| `minimum`, `maximum`               | A number is out of range                                              |
+| `minLength`, `maxLength`           | A string is too short or too long                                     |
+| `pattern`, `format`                | A string has the wrong shape                                          |
+| `minItems`, `maxItems`             | A list has too few or too many items                                  |
+| `uniqueItems`                      | A list repeats an item                                                |
+| `required`, `additionalProperties` | A key is missing, or there is one it does not allow                   |
+| `oneOf`                            | No branch matches, or more than one does                              |
+| `refine`                           | An `issues` entry matches, or a [check in code](#check-in-code) fails |
+| `refineError`                      | A check in code throws, or the schema itself cannot be applied        |
+| `schemaNotFound`                   | The datafile has no such schema or field                              |
+
+`$result->flatten()` groups the messages by field, in the shape of Zod's `flattenError`, and serializes to JSON as `formErrors` and `fieldErrors`. `flatten()` on a `ValidationException` does the same, for an error response.
+
+### Get a handle
+
+A handle is one schema as an object your code holds: it validates, and describes the schema's fields, constraints, choices and annotations for a form. `$s->get($key)` gives one:
+
+```php
+$signUp = $s->get("signUp");
+```
+
+A handle is stable, and reads the current datafile whenever it is used, so keep one for the life of a worker.
+
+| Member                                          | What it is                                                                                                          |
+| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `validate`, `isValid`, `parse`                  | As on `$s`, without the key                                                                                         |
+| `field($path)`                                  | The handle of one field, such as `field("displayName")`                                                             |
+| `fields()`                                      | An object's fields' handles, in [order](#read-annotations), each with its `name()`                                  |
+| `constraints()`, `fieldConstraints()`           | HTML validation attributes, `fieldConstraints()` by field path on an object, [below](#read-constraints-and-choices) |
+| `options()`, `fieldOptions()`, `option($value)` | Its choices, `fieldOptions()` by field path on an object, and one choice by value                                   |
+| `renderAs()`                                    | What its rules say the field renders as, such as `"select"`                                                         |
+| `annotations()`                                 | Its [annotations](#read-annotations)                                                                                |
+| `withInput($input)`                             | The same handle with an [input](#follow-the-values-typed-so-far)                                                    |
+| `reads()`                                       | The fields its rules' conditions read                                                                               |
+| `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                |
+| `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                 |
+
+`required` holds for every key it lists, whether or not `properties` names it, so an object with only `additionalProperties`, or with no `properties` at all, still reports each missing key.
+
+`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references and stops at `oneOf`. A path the schema lacks fails closed with `schemaNotFound`. PHP has no "no value" for a field handle, since `null` is a JSON value, so a field handle validates the value it is given.
+
+### Read constraints and choices
+
+`constraints()` are named after HTML attributes:
+
+```php
+$constraints = $signUp->field("displayName")->constraints();
+$constraints->required;  // true
+$constraints->minLength; // 2
+$constraints->maxLength; // 40
+
+$constraints->attributes();
+// ["required" => true, "minlength" => 2, "maxlength" => 40], for a template
+```
+
+- `required`, when the key is required, so an input left empty fails
+- `minLength` and `maxLength`, from the same rules on a string
+- `min` and `max`, from `minimum` and `maximum` on a number
+- `step` of 1, for an `integer`
+- `multiple`, for a list, such as a multiple select
+
+`options()` lists a field's choices in the order of its rules, each with what its [annotations](https://featurevisor.com/docs/schemas/#label-the-choices) say, and `option($value)` finds one, for showing a value saved earlier:
+
+```php
+$country = $signUp->field("country");
+
+$country->options();             // nl, de and be, each a SchemaOption
+$country->option("nl")->title;   // "Netherlands"
+$country->option("fr");          // null
+```
+
+A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `renderAs()` answers the switch every generic form writes, from the field's rules alone: `"text"`, `"date-time"`, `"version"`, `"number"`, `"boolean"`, `"select"`, `"multiselect"`, `"object"` or `"list"`. Your own annotation, such as `input: select`, still wins over it.
+
+### Read annotations
+
+A handle's `annotations()` are its node's own, and `fields()` gives an object's fields in its `order`:
+
+```php
+$signUp->annotations()["title"]; // "Create your account"
+
+array_map(fn ($field) => $field->path(), $signUp->fields());
+// ["displayName", "email", "country"]
+```
+
+`default` is the value a form starts a field with, and a handle from `withInput` has the one a [mutation sets](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value). Fields an `order` annotation leaves out come after it, in name order by Unicode code point, as in every SDK. A field or schema the datafile lacks has no annotations. [Annotations](https://featurevisor.com/docs/schemas/#annotations) on Schemas writes them.
+
+### Follow the values typed so far
+
+A handle's constraints and choices describe the schema's own rules, which no condition changes. `withInput($input)` gives the same handle with an input, such as a form's values, with the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match it applied, so a tax ID shows as required once a business account is chosen:
+
+```php
+$values = [
+  "accountType" => "business",
+  "country" => "nl",
+];
+
+$signUp->field("taxId")->constraints()->required;                     // false
+$signUp->withInput($values)->field("taxId")->constraints()->required; // true
+```
+
+Every member follows the input, at every depth. `reads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
+
+### Choose the messages
+
+`messages` on `Schemas::create` words every schema's issues, per code, as a template or a function of the params:
+
+```php
+$s = Schemas::create($f, messages: [
+  "required" => "This field is required",
+  "maxLength" => fn (array $params) => "{$params['length']} of {$params['maxLength']} characters",
 ]);
 ```
 
-Or after initialization:
+`messages` on `$s->get` words one form, by field and code, such as `["displayName" => ["maxLength" => "Names fit {maxLength} characters"]]`. For each issue, the first of these that words it wins:
+
+1. A check in code's own message, then the form's.
+2. The schema's own, and then the `message` of its [issues](https://featurevisor.com/docs/schemas/#issues) entry.
+3. The application's, from `messages` on `Schemas::create`.
+4. The default, in English.
+
+`translate` on `Schemas::create` gets each issue, with the message chosen, and returns what the issue says, or `null` to keep it. With translations, `messages` holds keys, such as `errors.required`, and `translate` turns each into text:
 
 ```php
-$removeModule = $f->addModule($myCustomModule);
-
-// $removeModule()
-
-// or remove later by name
-$f->removeModule('my-custom-module');
+$s = Schemas::create($f, translate: fn ($issue, $info) => __($issue->message, $issue->params));
 ```
 
-## Child instance
+### Check in code
 
-A child snapshots the parent keys that exist when it is spawned. Child values win for those keys. Parent keys introduced later are still inherited. Calling `close()` removes both child-owned listeners and subscriptions delegated to the parent.
-
-When dealing with purely client-side applications, it is understandable that there is only one user involved, like in browser or mobile applications.
-
-But when using Featurevisor SDK in server-side applications, where a single server instance can handle multiple user requests simultaneously, it is important to isolate the context for each request.
-
-That's where child instances come in handy:
+Some checks need your application, such as whether a display name is taken. Give them to a handle in `refine`, each a `Refinement` with a `key` and a `check`, and the `path` it checks, a `message` and `reads` as it needs them:
 
 ```php
-$childF = $f->spawn([
-  // user or request specific context
-  'userId' => '123',
+use Featurevisor\Schemas\Refinement;
+
+$signUp = $s->get("signUp", refine: [
+  new Refinement(
+    key: "nameAvailable",
+    path: "displayName",
+    check: fn ($displayName, $info) => !User::where("display_name", $displayName)->exists(),
+    message: "That display name is taken",
+  ),
 ]);
+
+$result = $signUp->validate($value);
 ```
 
-Pass the child instance to the request handler to evaluate features for that user:
+- `check` gets the value at its path, and a `CheckInfo` with the whole `input` and the `context`, where `$info->read("country")` reads another field. It returns `true` when the value passes.
+- In a field's handle, `check` gets the field's value as its input, where a handle from a view at the root gets the whole input with the field's value in its place.
+- A check that throws fails the value closed with `refineError`, and reports one `schema_check_error` [diagnostic](#diagnostics) at `error` for that schema and check, once per datafile revision.
+- It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
+- Without a `path`, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
+- Its issue has code `refine` and `params["refine"]` `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed.
+- Checks run in order, synchronously.
+
+### Options from your application
+
+Some lists only your application can answer for, such as cities for a `city` field. Give a handle an `OptionSource` in `optionSources`, with a `key`, a `path`, and a `search`, a `lookup` or both:
 
 ```php
-$isEnabled = $childF->isEnabled('checkout');
-$variation = $childF->getVariation('checkout');
-$variableValue = $childF->getVariable('checkout', 'bgColor');
-$globalVariableValue = $childF->getVariable('supportEmail');
+use Featurevisor\Schemas\OptionSource;
+
+$cities = new OptionSource(
+  key: "cities",
+  path: "city",
+  search: fn ($query, $info) => City::where("country", $info->read("country"))->search($query)->pluck("name")->all(),
+  lookup: fn ($city, $info) => City::where("country", $info->read("country"))->firstWhere("name", $city)?->only("title"),
+  reads: ["country"],
+  message: "Choose a city from the list",
+);
+
+$signUp = $s->get("signUp", optionSources: [$cities]);
+$city = $signUp->withInput(["country" => "nl"])->field("city");
+
+$city->search("am");
+// Amsterdam and Amersfoort
 ```
 
-Similar to parent SDK, child instances also support several additional methods:
+- `search` returns choices shaped like `options()`, or values alone. A handle's `search` passes it the values given to `withInput`, so the cities follow the country. `isSearchable()` says whether a field has one.
+- `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup($value)` returns the schema's own choice first, then the source's.
+- Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by `message`.
 
-- `setContext`
-- `setStickyFeatures`
-- `setStickyVariables`
-- `evaluateFlag`
-- `isEnabled`
-- `evaluateVariation`
-- `getVariation`
-- `evaluateVariable`
-- `getVariable`
-- `getVariableBoolean`
-- `getVariableString`
-- `getVariableInteger`
-- `getVariableNumber`
-- `getVariableArray`
-- `getVariableObject`
-- `getVariableJSON`
-- `getFeatureEvaluations`
-- `getVariableEvaluations`
-- `on`
-- `close`
+### Validate on the server
+
+`parse` answers a request with a value or a `ValidationException`, whose `flatten()` gives the issues by field:
+
+```php
+use Featurevisor\Schemas\ValidationException;
+
+Route::post("/sign-up", function (Request $request) use ($s) {
+  try {
+    $value = $s->parse("signUp", $request->all());
+  } catch (ValidationException $error) {
+    return response()->json($error->flatten(), 422);
+  }
+
+  return createAccount($value);
+});
+```
+
+A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree.
+
+### Listen for changes
+
+`subscribe` calls back when a new datafile changes the schema, through a schema it references too, and returns a function that stops it:
+
+```php
+$stop = $s->get("signUp")->field("country")->subscribe(fn () => renderChoices());
+```
+
+A datafile whose schema is unchanged calls nothing. `$s->close()` stops every listener the instance started and removes its module from the Featurevisor instance.
+
+### Patterns
+
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic. Validation follows at most 128 references inside one another, which limits how deep a value can nest through them, so a tree whose nodes each reference the tree's schema can be 128 levels deep. The node at the 129th fails closed with `refineError` and one `schema_reference_depth` diagnostic, whose message says the value is nested more than 128 references deep. A `type` the package does not know fails every value with a `type` issue. These error diagnostics, and `schema_not_found`, are reported once per datafile revision.
 
 ## Close
 
-Both primary and child instances support a `.close()` method. The primary instance also closes registered modules and removes diagnostic subscriptions.
+`close()` removes event listeners and closes modules, on the instance and on a child:
 
 ```php
 $f->close();
@@ -867,7 +964,7 @@ $client = $api->getClient();
 $enabled = $client->getBooleanValue(
     'checkout',
     false,
-    new EvaluationContext('user-123', new Attributes(['country' => 'nl']))
+    new EvaluationContext('user-4', new Attributes(['country' => 'nl']))
 );
 
 $f->setStickyVariables(['supportEmail' => 'new@example.com']);
@@ -877,12 +974,12 @@ The current OpenFeature PHP SDK does not expose provider shutdown through its AP
 
 ### Flag key mapping
 
-| OpenFeature key | Featurevisor evaluation |
-| --- | --- |
-| `checkout` | Boolean flag for `checkout` |
-| `checkout:variation` | Variation value for `checkout` |
-| `checkout:title` | Variable `title` for `checkout` |
-| `variable:supportEmail` | Global variable `supportEmail` |
+| OpenFeature key         | Featurevisor evaluation          |
+| ----------------------- | -------------------------------- |
+| `checkout`              | Boolean flag for `checkout`      |
+| `checkout:variation`    | Variation value for `checkout`   |
+| `buyButton:label`       | Variable `label` for `buyButton` |
+| `variable:supportEmail` | Global variable `supportEmail`   |
 
 Boolean variables use the boolean resolver. Integer and double variables use their matching numeric resolvers. Arrays, objects, and JSON variables use the object resolver.
 
@@ -896,7 +993,7 @@ $provider = new OpenFeatureProvider(
 );
 ```
 
-This makes `checkout/$variation` the variation key and `checkout/title` a variable key.
+This makes `checkout/$variation` the variation key and `buyButton/label` a variable key.
 
 Global variables use the `variable` prefix by default. Configure `globalVariablePrefix` when that word is already meaningful in your project:
 
@@ -928,16 +1025,16 @@ The provider distinguishes an absent targeting key from an explicitly empty one 
 
 The provider maps Featurevisor evaluation results to OpenFeature details:
 
-| Featurevisor result | OpenFeature result |
-| --- | --- |
-| Composed variable, forced, sticky or rule match | `TARGETING_MATCH` |
-| Traffic allocation | `SPLIT` |
-| Unmet root conditions, disabled variation or disabled variable | `DISABLED` |
-| No match or variable default | `DEFAULT` |
-| Missing feature, variable, or variations | `ERROR` with `FLAG_NOT_FOUND` |
-| Wrong resolver type | `ERROR` with `TYPE_MISMATCH` |
-| Invalid datafile | `ERROR` with `PARSE_ERROR` |
-| Evaluation failure | `ERROR` with `GENERAL` |
+| Featurevisor result                                            | OpenFeature result            |
+| -------------------------------------------------------------- | ----------------------------- |
+| Composed variable, forced, sticky or rule match                | `TARGETING_MATCH`             |
+| Traffic allocation                                             | `SPLIT`                       |
+| Unmet root conditions, disabled variation or disabled variable | `DISABLED`                    |
+| No match or variable default                                   | `DEFAULT`                     |
+| Missing feature, variable, or variations                       | `ERROR` with `FLAG_NOT_FOUND` |
+| Wrong resolver type                                            | `ERROR` with `TYPE_MISMATCH`  |
+| Invalid datafile                                               | `ERROR` with `PARSE_ERROR`    |
+| Evaluation failure                                             | `ERROR` with `GENERAL`        |
 
 Errors return the default value supplied to OpenFeature. A malformed datafile uses the stable message `Could not parse datafile`. A later successful `setDatafile()` call clears the parse error.
 
@@ -981,7 +1078,7 @@ composer require featurevisor/featurevisor-php:^4.0
 
 Run the commands below from the directory containing `vendor`.
 
-The native test runner requires `@featurevisor/cli` 4.0.0 or later and Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
+The native test runner requires Node.js 24 or later. Install the Node.js CLI in your Featurevisor project:
 
 ```bash
 npm install --save-dev @featurevisor/cli@^4.0.0
@@ -1008,7 +1105,7 @@ See [Testing](https://featurevisor.com/docs/testing/) for authoring specs and [C
 Useful test options:
 
 - `--key-pattern=<pattern>` and `--assertion-pattern=<pattern>` filter tests.
-- `--entity-type=scenario` selects scenarios. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
+- `--entity-type=scenario` selects scenarios, and `--entity-type=schema` schema specs, which validate their values with `Featurevisor\Schemas` as the JavaScript CLI does. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
 - `--case=<id>` reruns one expanded case. Copy the opaque ID or rerun command from a failure report.
 - `--json --pretty` produces an indented JSON report.
 - `--coverage` reports observed rule and override selections. `--uncovered` lists features and global variables without associated specs.
@@ -1053,11 +1150,15 @@ The PHP CLI also accepts `--variation` or `--variable=<key>` to assess a variati
 
 <a id="getting-all-evaluations"></a>
 
-The aggregate evaluation reference has moved to [Getting evaluations](#getting-evaluations).
+<a id="getting-evaluations"></a>
+
+The aggregate evaluation reference has moved to [Evaluate everything at once](#evaluate-everything-at-once).
 
 <a id="sticky-features-and-variables"></a>
 
-The sticky state reference has moved to [Sticky](#sticky).
+<a id="sticky"></a>
+
+The sticky state reference has moved to [Sticky values](#sticky-values).
 
 ## Development of this package
 
@@ -1095,7 +1196,7 @@ $ make test-example-1
 
 ### Releasing
 
-The next breaking release is `4.0.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
+The next release is `4.1.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
 
 - Manually create a new release on [GitHub](https://github.com/featurevisor/featurevisor-php/releases)
 - Tag it with a prefix of `v`, like `vX.Y.Z`

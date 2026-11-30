@@ -19,6 +19,8 @@ for ($i = 0; $i < $count; $i++) {
 }
 $datafile['variables']['source'] = ['hash' => '1', 'type' => 'integer', 'defaultValue' => 1];
 $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']);
+// The index this probe counts exists for datafile_set details, which a listener reads.
+$sdk->on('datafile_set', function (array $details): void {});
 $counts = [$GLOBALS['selectorParses']];
 for ($i = 2; $i <= 3; $i++) {
     $GLOBALS['selectorParses'] = 0;

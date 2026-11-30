@@ -282,7 +282,11 @@ function arrayIsList(array $value): bool {
  * Test
  */
 function getTests(string $featurevisorProjectPath, array $cliOptions, ?string $set = null, bool $includeCase = true): array {
+    // Whether the Node.js CLI lists schema specs, which one from before them does not.
+    static $listsSchemaSpecs = true;
+    // Schema specs come too, validated with Featurevisor\Schemas.
     $arguments = ['list', '--tests', '--execution-protocol', '--json'];
+    if ($listsSchemaSpecs) $arguments[] = '--with-schemas';
     if ($cliOptions['keyPattern'] !== null) {
         $arguments[] = '--keyPattern='.$cliOptions['keyPattern'];
     }
@@ -294,7 +298,16 @@ function getTests(string $featurevisorProjectPath, array $cliOptions, ?string $s
     }
     if ($includeCase && $cliOptions['case'] !== null) $arguments[] = '--case='.$cliOptions['case'];
 
-    $testsOutput = executeCommand(nodeCommand($featurevisorProjectPath, array_merge($arguments, setArguments($set))), $featurevisorProjectPath);
+    try {
+        $testsOutput = executeCommand(nodeCommand($featurevisorProjectPath, array_merge($arguments, setArguments($set))), $featurevisorProjectPath);
+    } catch (RuntimeException $error) {
+        // A CLI from before schema specs rejects the option, and has none to list.
+        $message = $error->getMessage();
+        if (!$listsSchemaSpecs || !str_contains($message, 'Unknown argument') || !str_contains($message, 'with-schemas')) throw $error;
+        $listsSchemaSpecs = false;
+        $arguments = array_values(array_filter($arguments, static fn(string $argument): bool => $argument !== '--with-schemas'));
+        $testsOutput = executeCommand(nodeCommand($featurevisorProjectPath, array_merge($arguments, setArguments($set))), $featurevisorProjectPath);
+    }
     return decodeTestExecutionEnvelope($testsOutput);
 }
 
@@ -407,6 +420,113 @@ function selectTestExecutions(string $projectPath, array $cliOptions, array $set
 }
 
 /** @param mixed $expected @param mixed $actual @return array<string,mixed> */
+/**
+ * A schema spec's assertion: validates its value with Featurevisor\Schemas against the
+ * datafile its environment and Target build, under its context, as the JavaScript CLI
+ * does, so a test proves what applications see.
+ *
+ * @param array<string, mixed> $assertion
+ * @param string|array<string, mixed>|null $datafile The datafile's JSON as built, or its decoded content.
+ * @param array<int, string|int> $pathBase
+ */
+function testSchema(array $assertion, string $schema, $datafile, array $pathBase): array {
+    $started = microtime(true);
+    $errors = [];
+    $fail = static function (string $message, $expected, $actual) use (&$errors, $pathBase): void {
+        $errors[] = testFailure('schema', $pathBase, $expected, $actual, [], $message);
+    };
+    $environment = $assertion['environment'] ?? null;
+    $target = $assertion['target'] ?? null;
+    if ($datafile === null) {
+        if (is_string($environment) && $environment !== '') {
+            $message = "datafile not found for environment \"$environment\"".(is_string($target) ? " and target \"$target\"" : '');
+        } elseif (is_string($target)) {
+            $message = "datafile not found for target \"$target\"";
+        } else {
+            $message = 'No datafile without an environment. When the project configures environments, add environment to the assertion.';
+        }
+        $fail($message, 'datafile', null);
+    } elseif (!array_key_exists($schema, (array) ((is_string($datafile) ? json_decode($datafile, true) : $datafile)['schemas'] ?? []))) {
+        $fail('Target "'.(is_string($target) ? $target : 'undefined')."\" does not deliver schema \"$schema\". Tag the schema for it, or list it in its includeSchemas.", $schema, null);
+    } else {
+        $f = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'context' => $assertion['context'] ?? [], 'logLevel' => 'fatal']);
+        $schemas = \Featurevisor\Schemas\Schemas::create($f);
+        try {
+            $issues = array_map('describeSchemaIssue', $schemas->validate($schema, $assertion['value'] ?? null)->issues);
+        } finally {
+            $schemas->close();
+            $f->close();
+        }
+        $valid = count($issues) === 0;
+        $expectedValid = $assertion['expectedToBeValid'] ?? null;
+        if (is_bool($expectedValid) && $expectedValid !== $valid) {
+            if ($valid) {
+                $message = 'Expected the value to be invalid, and it is valid.';
+            } else {
+                $count = count($issues) === 1 ? 'an issue' : count($issues).' issues';
+                $lines = array_map(static fn(array $issue): string => '       '.schemaIssueJson($issue), $issues);
+                $message = "Expected the value to be valid, and it has $count:\n".implode("\n", $lines);
+            }
+            $fail($message, $expectedValid, $valid);
+        }
+        if (is_array($assertion['expectedIssues'] ?? null)) {
+            // Each expected issue pairs with one issue found, and every issue found must be expected.
+            $left = $issues;
+            $missing = [];
+            foreach ($assertion['expectedIssues'] as $expected) {
+                $index = null;
+                foreach ($left as $candidate => $actual) {
+                    if (schemaIssueMatches($expected, $actual)) { $index = $candidate; break; }
+                }
+                if ($index === null) $missing[] = $expected;
+                else unset($left[$index]);
+            }
+            if (count($missing) > 0 || count($left) > 0) {
+                $lines = array_merge(
+                    array_map(static fn($issue): string => '       missing: '.schemaIssueJson($issue), $missing),
+                    array_map(static fn(array $issue): string => '       unexpected: '.schemaIssueJson($issue), array_values($left))
+                );
+                $fail("The issues differ from expectedIssues:\n".implode("\n", $lines), $assertion['expectedIssues'], $issues);
+            }
+        }
+    }
+    return ['hasError' => count($errors) > 0, 'errors' => $errors, 'duration' => (microtime(true) - $started) * 1000];
+}
+
+/** An issue as a test result shows it, without the schema key every issue repeats. */
+function describeSchemaIssue(\Featurevisor\Schemas\Issue $issue): array {
+    $described = ['path' => $issue->path, 'code' => $issue->code];
+    if ($issue->mutation !== null) $described['mutation'] = $issue->mutation;
+    $described['message'] = $issue->message;
+    $described['params'] = count($issue->params) === 0 ? (object) [] : $issue->params;
+    return $described;
+}
+
+/** Whether an issue has every field an expected issue gives, params by JSON equality. @param mixed $expected */
+function schemaIssueMatches($expected, array $actual): bool {
+    if (!is_array($expected)) return false;
+    if (array_key_exists('path', $expected) && schemaIssueJson($expected['path']) !== schemaIssueJson($actual['path'])) return false;
+    foreach (['code', 'mutation', 'message'] as $field) {
+        if (array_key_exists($field, $expected) && $expected[$field] !== ($actual[$field] ?? null)) return false;
+    }
+    $params = (array) $actual['params'];
+    foreach ((array) ($expected['params'] ?? []) as $name => $value) {
+        if (!array_key_exists($name, $params) || schemaIssueJson($value) !== schemaIssueJson($params[$name])) return false;
+    }
+    return true;
+}
+
+/** JSON as JavaScript's JSON.stringify writes it, whole numbers without a fraction. @param mixed $value */
+function schemaIssueJson($value): string {
+    $plain = static function ($item) use (&$plain) {
+        if (is_float($item) && floor($item) === $item && abs($item) < 9007199254740992) return (int) $item;
+        if (is_array($item)) return array_map($plain, $item);
+        if ($item instanceof stdClass) return (object) array_map($plain, get_object_vars($item));
+        return $item;
+    };
+    return json_encode($plain($value), JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE) ?: 'null';
+}
+
 function testFailure(string $type, array $path, $expected, $actual, array $details = [], ?string $message = null): array {
     return [
         'type' => $type,
@@ -843,20 +963,21 @@ function coverageSelectionKey(array $selection): string {
 }
 
 function executeTestAssertion(array $test, array $assertion, array $datafiles, array $segments, array $cliOptions, ?string $set, array &$coverageSelections): array {
-    $discriminators = array_values(array_filter(['feature', 'variable', 'segment', 'scenario'], static fn(string $key): bool => array_key_exists($key, $test)));
+    $discriminators = array_values(array_filter(['feature', 'variable', 'segment', 'scenario', 'schema'], static fn(string $key): bool => array_key_exists($key, $test)));
     $type = count($discriminators) === 1 ? $discriminators[0] : 'test';
     $assertionIndex = (int) ($assertion['_case']['assertionIndex'] ?? 0);
     $pathBase = $type === 'scenario' ? [] : ['assertions', $assertionIndex];
     if (!empty($assertion['__invalidDiscriminator'])) {
         $actual = [];
-        foreach (['feature', 'variable', 'segment', 'scenario'] as $key) $actual[$key] = array_key_exists($key, $test);
+        foreach (['feature', 'variable', 'segment', 'scenario', 'schema'] as $key) $actual[$key] = array_key_exists($key, $test);
         return [
             'hasError' => true,
-            'errors' => [testFailure('check', [], 'exactly one discriminator', $actual, [], 'test spec requires exactly one of feature, variable, segment or scenario')],
+            'errors' => [testFailure('check', [], 'exactly one discriminator', $actual, [], 'test spec requires exactly one of feature, variable, segment, scenario or schema')],
             'duration' => 0,
         ];
     }
     $datafile = getDatafileForAssertion($assertion, $datafiles);
+    if ($type === 'schema') return testSchema($assertion, (string) $test['schema'], $datafile, $pathBase);
     if (!$datafile && $type === 'segment' && !isset($assertion['environment']) && !isset($assertion['target'])) {
         $datafile = ['schemaVersion' => '4', 'revision' => 'segment-test', 'segments' => [], 'features' => [], 'variables' => []];
     }
@@ -986,13 +1107,13 @@ function runTestSet(string $projectPath, array $config, array $cliOptions, ?stri
     $datafiles = buildDatafiles($projectPath, $config, $targetsToBuild, $set, $cliOptions['inflate'] ?? null);
     $results = [];
     foreach ($tests as $test) {
-        $discriminators = array_values(array_filter(['feature', 'variable', 'segment', 'scenario'], static fn($key) => array_key_exists($key, $test)));
+        $discriminators = array_values(array_filter(['feature', 'variable', 'segment', 'scenario', 'schema'], static fn($key) => array_key_exists($key, $test)));
         $type = $discriminators[0] ?? 'test';
         $invalid = count($discriminators) !== 1;
         $assertions = $test['assertions'] ?? [];
         if ($invalid) $assertions = [['description' => 'malformed test spec', '__invalidDiscriminator' => true]];
         elseif ($type === 'scenario' && count($assertions) === 0) $assertions = [['description' => 'malformed scenario spec', '__missingAssertions' => true]];
-        if (!$invalid && in_array($type, ['feature', 'variable', 'scenario'], true) && count($cliOptions['targets']) > 0) {
+        if (!$invalid && in_array($type, ['feature', 'variable', 'scenario', 'schema'], true) && count($cliOptions['targets']) > 0) {
             $assertions = array_values(array_filter($assertions, static function (array $assertion) use ($cliOptions): bool {
                 return !isset($assertion['target']) || in_array($assertion['target'], $cliOptions['targets'], true);
             }));

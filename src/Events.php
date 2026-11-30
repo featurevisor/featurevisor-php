@@ -24,6 +24,7 @@ final class Events
                 'revisionChanged' => $previous['revision'] !== $current['revision'],
                 'features' => array_keys($current['features'] ?? []),
                 'variables' => array_keys($current['variables'] ?? []),
+                'segments' => array_keys($current['segments'] ?? []),
                 'replaced' => $replace,
             ];
         }
@@ -55,8 +56,115 @@ final class Events
             'revisionChanged' => $previous['revision'] !== $current['revision'],
             'features' => $features,
             'variables' => $variables,
+            // The dependency changes add features and variables only, so these are the changed definitions.
+            'segments' => $changedSegments,
             'replaced' => $replace,
         ];
+    }
+
+    /** How deep two context values are compared. A value nested deeper counts as changed. */
+    private const ATTRIBUTE_VALUE_DEPTH = 64;
+
+    /**
+     * The top level keys whose values differ between two contexts, compared by value. A merge
+     * can change only the keys it carries, given as $incoming, and a replace any key of either
+     * context. null is a value, so a key set to null where it was absent has changed.
+     *
+     * @param array<string|int, mixed> $previous
+     * @param array<string|int, mixed> $next
+     * @param array<string|int, mixed>|null $incoming
+     * @return array<int, string>
+     */
+    public static function getChangedContextKeys(array $previous, array $next, ?array $incoming = null): array
+    {
+        $keys = [];
+        if ($incoming !== null) {
+            foreach ($incoming as $key => $_) {
+                if (!array_key_exists($key, $previous) || !self::sameAttributeValue($previous[$key], $next[$key] ?? null, 0)) {
+                    $keys[] = (string) $key;
+                }
+            }
+            return $keys;
+        }
+        foreach ($previous as $key => $value) {
+            if (!array_key_exists($key, $next) || !self::sameAttributeValue($value, $next[$key], 0)) $keys[] = (string) $key;
+        }
+        foreach ($next as $key => $_) {
+            if (!array_key_exists($key, $previous)) $keys[] = (string) $key;
+        }
+        return $keys;
+    }
+
+    /**
+     * Whether an attribute keeps its value. Numbers compare by numeric value, though a bool is
+     * never a number, lists item by item and other arrays key by key. An object given again as
+     * the same instance counts as changed, since it may have been changed in place.
+     *
+     * @param mixed $before
+     * @param mixed $after
+     */
+    private static function sameAttributeValue($before, $after, int $depth): bool
+    {
+        if ($depth > self::ATTRIBUTE_VALUE_DEPTH) return false;
+        if (is_bool($before) || is_bool($after)) return $before === $after;
+        if ((is_int($before) || is_float($before)) && (is_int($after) || is_float($after))) return $before == $after;
+        if (is_array($before)) {
+            if (!is_array($after) || count($before) !== count($after)) return false;
+            $list = Internal\Normalize::isList($before);
+            if ($list !== Internal\Normalize::isList($after)) return false;
+            if ($list) {
+                foreach ($before as $index => $item) {
+                    if (!self::sameAttributeValue($item, $after[$index], $depth + 1)) return false;
+                }
+                return true;
+            }
+            foreach ($before as $key => $value) {
+                if (!array_key_exists($key, $after) || !self::sameAttributeValue($value, $after[$key], $depth + 1)) return false;
+            }
+            return true;
+        }
+        if ($before instanceof \DateTimeInterface) return $after instanceof \DateTimeInterface && $before == $after;
+        if (is_object($before)) {
+            if ($before === $after || !is_object($after) || get_class($before) !== get_class($after)) return false;
+            return self::sameAttributeValue(get_object_vars($before), get_object_vars($after), $depth + 1);
+        }
+        return $before === $after;
+    }
+
+    /**
+     * The entries of each section whose hash changed, by section name, for packages that cache by entry.
+     *
+     * @param array<string, array<string|int, mixed>> $previous
+     * @param array<string, array<string|int, mixed>> $current
+     * @return array<string, array<int, string>>
+     */
+    public static function getChangedSections(array $previous, array $current): array
+    {
+        $changed = [];
+        foreach (array_unique(array_merge(array_keys($previous), array_keys($current))) as $name) {
+            $before = $previous[$name] ?? [];
+            $after = $current[$name] ?? [];
+            $keys = [];
+            foreach ($before as $key => $entry) {
+                $next = $after[$key] ?? null;
+                if (!array_key_exists($key, $after) || self::entryHash($entry) === '' || self::entryHash($next) === ''
+                    || self::entryHash($entry) !== self::entryHash($next)) {
+                    $keys[] = (string) $key;
+                }
+            }
+            foreach ($after as $key => $_) {
+                if (!array_key_exists($key, $before)) $keys[] = (string) $key;
+            }
+            $changed[(string) $name] = $keys;
+        }
+        return $changed;
+    }
+
+    /** @param mixed $entry */
+    private static function entryHash($entry): string
+    {
+        $hash = $entry instanceof \stdClass ? ($entry->hash ?? null) : (is_array($entry) ? ($entry['hash'] ?? null) : null);
+        return is_string($hash) ? $hash : '';
     }
 
     /** @param array<string,array<string,mixed>> $previous @param array<string,array<string,mixed>> $current */

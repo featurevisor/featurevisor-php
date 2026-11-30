@@ -128,6 +128,20 @@ jobs:
           php -r 'require "vendor/autoload.php"; $f = Featurevisor\Featurevisor::createFeaturevisor(["logLevel" => "fatal"]); if ($f->getSchemaVersion() !== "2" || class_exists("Featurevisor\\Logger") || class_exists("Featurevisor\\Internal\\Logger") || class_exists(OpenFeature\OpenFeatureAPI::class)) { exit(1); }'
           if composer show psr/log --no-interaction >/dev/null 2>&1; then exit 1; fi
 
+      - name: Verify Schemas from the installed package
+        shell: bash
+        run: |
+          cd "${{ runner.temp }}/featurevisor-base-consumer"
+          cat > schemas-check.php <<'PHP'
+          <?php
+          require 'vendor/autoload.php';
+          $datafile = '{"schemaVersion":"4","revision":"1","segments":{},"features":{},"schemas":{"signUp":{"hash":"s1","type":"object","properties":{"email":{"type":"string"}},"required":["email"]}}}';
+          $f = Featurevisor\Featurevisor::createFeaturevisor(['logLevel' => 'fatal', 'datafile' => $datafile]);
+          $codes = array_map(fn ($issue) => $issue->code, Featurevisor\Schemas\Schemas::create($f)->validate('signUp', [])->issues);
+          exit($codes === ['required'] ? 0 : 1);
+          PHP
+          php schemas-check.php
+
       - name: Verify SDK with OpenFeature
         shell: bash
         run: |

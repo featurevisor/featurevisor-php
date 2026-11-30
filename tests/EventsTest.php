@@ -59,6 +59,7 @@ final class EventsTest extends TestCase
             'revisionChanged' => true,
             'features' => ['feature1', 'feature2'],
             'variables' => [],
+            'segments' => [],
             'replaced' => false,
         ], $result);
     }

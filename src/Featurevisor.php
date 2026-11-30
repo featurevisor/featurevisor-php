@@ -8,6 +8,8 @@ class Featurevisor
 {
     private const DEFAULT_LOG_LEVEL = 'info';
     private const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug'];
+    /** The datafile's own keys. Every other top level key is a section, or carried as it is. */
+    private const DATAFILE_KEYS = ['schemaVersion', 'revision', 'featurevisorVersion', 'segments', 'features', 'variables'];
     private const EMPTY_DATAFILE = [
         'schemaVersion' => '2',
         'revision' => 'unknown',
@@ -26,6 +28,8 @@ class Featurevisor
     private array $regexCache;
     /** @var array<string, mixed> */
     private array $expressionCache;
+    /** @var array<string, mixed> A package's conditions as JSON text, parsed once per text for the current datafile. */
+    private array $packageConditions = [];
     private int $evaluationGeneration = 0;
     private array $entityCache = [];
     private ?array $dependencyIndex = null;
@@ -79,6 +83,7 @@ class Featurevisor
         $this->datafile = self::EMPTY_DATAFILE;
         $this->regexCache = [];
         $this->expressionCache = [];
+        $this->packageConditions = [];
         $this->modulesManager = ModulesManager::createFromOptions([
             'modules' => $options['modules'] ?? [],
             'reportDiagnostic' => function(array $diagnostic, ?array $module = null): void {
@@ -178,7 +183,16 @@ class Featurevisor
             $storedDatafile = $replace
                 ? $incomingDatafile
                 : $this->mergeDatafiles($this->datafile, $incomingDatafile);
-            $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace, $this->dependencyIndex, $incomingDatafile);
+            // Only a datafile_set listener or an info diagnostic receiver reads the details, so
+            // only then are they and the dependency closure worked out. Without them the index
+            // is dropped, and the next update that is read builds it again from the datafile it has.
+            $details = null;
+            if (($this->emitter->listeners['datafile_set'] ?? []) !== [] || $this->diagnosticIsObserved('info')) {
+                $details = Events::getParamsForDatafileSetEvent($this->datafile, $storedDatafile, $replace, $this->dependencyIndex, $incomingDatafile);
+                $details['sections'] = Events::getChangedSections(self::sectionsOf($this->datafile), self::sectionsOf($storedDatafile));
+            } else {
+                $this->dependencyIndex = null;
+            }
 
             if ($replace) $this->entityCache = [];
             else foreach (['features', 'segments', 'variables'] as $kind) {
@@ -188,15 +202,18 @@ class Featurevisor
             $this->evaluationGeneration++;
             $this->regexCache = [];
             $this->expressionCache = [];
+            $this->packageConditions = [];
             foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
 
-            $this->reportDiagnostic([
-                'level' => 'info',
-                'code' => 'datafile_set',
-                'message' => 'Datafile set',
-                'details' => $details,
-            ]);
-            $this->emitter->trigger('datafile_set', $details);
+            if ($details !== null) {
+                $this->reportDiagnostic([
+                    'level' => 'info',
+                    'code' => 'datafile_set',
+                    'message' => 'Datafile set',
+                    'details' => $details,
+                ]);
+                $this->emitter->trigger('datafile_set', $details);
+            }
             return true;
         } catch (\Throwable $e) {
             $this->reportDiagnostic([
@@ -365,6 +382,7 @@ class Featurevisor
         $this->modulesManager->closeAll();
         $this->moduleDiagnosticSubscriptions = [];
         $this->expressionCache = [];
+        $this->packageConditions = [];
         $this->regexCache = [];
         $this->emitter->clearAll();
     }
@@ -378,6 +396,7 @@ class Featurevisor
             return;
         }
 
+        $previous = $this->context;
         if ($replace) {
             $this->context = $context;
         } else {
@@ -385,19 +404,19 @@ class Featurevisor
         }
         $this->evaluationGeneration++;
 
-        $this->emitter->trigger('context_set', [
-            'context' => $this->context,
-            'replaced' => $replace
-        ]);
+        $details = ['context' => $this->context, 'replaced' => $replace];
+        // Only a listener or a debug diagnostic receiver reads the changed keys, so only then
+        // are they worked out.
+        if (($this->emitter->listeners['context_set'] ?? []) !== [] || $this->diagnosticIsObserved('debug')) {
+            $details['keys'] = Events::getChangedContextKeys($previous, $this->context, $replace ? null : $context);
+        }
+        $this->emitter->trigger('context_set', $details);
 
         $this->reportDiagnostic([
             'level' => 'debug',
             'code' => 'context_set',
             'message' => $replace ? 'Context replaced' : 'Context updated',
-            'details' => [
-                'context' => $this->context,
-                'replaced' => $replace,
-            ],
+            'details' => $details,
         ]);
     }
 
@@ -429,6 +448,28 @@ class Featurevisor
             },
             'reportDiagnostic' => function(array $diagnostic) use ($module): void {
                 $this->reportDiagnostic($diagnostic, $module);
+            },
+            // An entry of a datafile section, such as ('schemas', 'signUp'), as the datafile holds it, so treat it as read only.
+            'getEntry' => function(string $section, string $key) {
+                $entries = $this->getSection($section);
+                return $entries !== null && array_key_exists($key, $entries) ? $entries[$key] : null;
+            },
+            // The keys of a section's entries, or an empty list for a missing section.
+            'getEntryKeys' => function(string $section): array {
+                return array_map('strval', array_keys($this->getSection($section) ?? []));
+            },
+            // Answers a package's conditions with this instance's engine. Readers
+            // answer leaves only the package knows, such as input, returning
+            // Conditions::missingValue() for no value.
+            'matchConditions' => function($conditions, array $context = [], array $options = []) use ($module): bool {
+                return $this->matchPackageConditions($conditions, $context, $options, $module);
+            },
+            // Evaluates a package's own entry as a getter evaluates a feature: every
+            // module's beforeEvaluation runs first, with type and key naming the entry,
+            // and the callback answers conditions with the context the modules leave,
+            // in one dependency session. The callback's result is returned.
+            'evaluate' => function(array $request, callable $callback) use ($module) {
+                return $this->evaluatePackage($request, $callback, $module);
             },
         ];
     }
@@ -538,7 +579,156 @@ class Featurevisor
             $merged['featurevisorVersion'] = $incoming['featurevisorVersion'];
         }
 
+        // Sections merge by entry, as segments do. A top level value that is not an object is replaced whole.
+        foreach ([$previous, $incoming] as $index => $source) {
+            foreach ($source as $key => $value) {
+                if (in_array($key, self::DATAFILE_KEYS, true)) continue;
+                $current = $index === 1 && array_key_exists($key, $merged) ? self::sectionEntries($merged[$key]) : null;
+                $next = $current === null ? null : self::sectionEntries($value);
+                $merged[$key] = $next === null ? $value : array_replace($current, $next);
+            }
+        }
+
         return $merged;
+    }
+
+    /**
+     * The entries of a section, a top level value that is an object, or null for any other value.
+     *
+     * @param mixed $value
+     * @return array<string|int, mixed>|null
+     */
+    private static function sectionEntries($value): ?array
+    {
+        if ($value instanceof \stdClass) return get_object_vars($value);
+        return is_array($value) && ($value === [] || !Internal\Normalize::isList($value)) ? $value : null;
+    }
+
+    /**
+     * @param array<string, mixed> $datafile
+     * @return array<string, array<string|int, mixed>>
+     */
+    private static function sectionsOf(array $datafile): array
+    {
+        $sections = [];
+        foreach ($datafile as $key => $value) {
+            if (in_array($key, self::DATAFILE_KEYS, true)) continue;
+            $entries = self::sectionEntries($value);
+            if ($entries !== null) $sections[(string) $key] = $entries;
+        }
+        return $sections;
+    }
+
+    /** @return array<string|int, mixed>|null */
+    private function getSection(string $name): ?array
+    {
+        return in_array($name, self::DATAFILE_KEYS, true) || !array_key_exists($name, $this->datafile)
+            ? null
+            : self::sectionEntries($this->datafile[$name]);
+    }
+
+    /**
+     * Answers a package's conditions with this instance's engine, in one
+     * dependency session whose root is the package's entry.
+     *
+     * @param mixed $conditions
+     * @param array<string, mixed> $context
+     * @param array<string, mixed> $options
+     * @param array<string, mixed> $module
+     */
+    private function matchPackageConditions($conditions, array $context, array $options, array $module): bool
+    {
+        $type = (string) ($options['type'] ?? $module['name'] ?? 'package');
+        $key = isset($options['key']) ? (string) $options['key'] : null;
+        try {
+            $dependencies = $this->getEvaluationDependencies($context);
+            $session = $dependencies['__featurevisorSession'] ?? new EvaluationSession();
+            $dependencies['__featurevisorSession'] = $session;
+            $walker = new Internal\PackageConditions(
+                $options['readers'] ?? [],
+                fn($leaf): bool => $this->matchConditions($leaf, $dependencies),
+                $this->regexResolver,
+                fn(string $text) => $this->parsePackageConditions($text)
+            );
+            $root = ['type' => $type];
+            if ($key !== null) $root['__featurevisorEntryKey'] = $key;
+            return $session->run($root, false, fn(): array => ['matched' => $walker->matches($conditions)])['matched'];
+        } catch (\Throwable $error) {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'evaluation_error',
+                'message' => 'matchConditions failed',
+                'originalError' => $error,
+                'details' => array_filter(['type' => $type, 'key' => $key], static fn($value): bool => $value !== null),
+            ], $module);
+            return false;
+        }
+    }
+
+    /**
+     * A package's own entry, evaluated with the module phases a getter runs before
+     * evaluating. A module that throws reports evaluation_error, and the evaluation
+     * goes on with the options before the modules.
+     *
+     * @param array<string, mixed> $request
+     * @param array<string, mixed> $module
+     * @return mixed
+     */
+    private function evaluatePackage(array $request, callable $callback, array $module)
+    {
+        $type = (string) ($request['type'] ?? 'package');
+        $key = isset($request['key']) ? (string) $request['key'] : null;
+        $details = array_filter(['type' => $type, 'key' => $key], static fn($value): bool => $value !== null);
+        $report = function (string $message, \Throwable $error) use ($details, $module): void {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'evaluation_error',
+                'message' => $message,
+                'originalError' => $error,
+                'details' => $details,
+            ], $module);
+        };
+        $dependencies = $this->getEvaluationDependencies(is_array($request['context'] ?? null) ? $request['context'] : []);
+        $session = $dependencies['__featurevisorSession'] ?? new EvaluationSession();
+        $dependencies['__featurevisorSession'] = $session;
+        $root = ['type' => $type];
+        if ($key !== null) $root['__featurevisorEntryKey'] = $key;
+        // One session for every condition the package answers in this evaluation.
+        return $session->run($root, false, function () use ($dependencies, $root, $key, $session, $callback, $report): array {
+            $options = array_merge($dependencies, $root, ['key' => $key]);
+            try {
+                $evaluated = $this->modulesManager->runBeforeEvaluationModules($options);
+            } catch (\Throwable $error) {
+                $report('beforeEvaluation failed', $error);
+                $evaluated = $options;
+            }
+            $evaluated['__featurevisorSession'] = $session;
+            foreach (['stickyFeatures', 'stickyVariables'] as $field) {
+                $sourceKey = '__featurevisor'.ucfirst($field).'Source';
+                if (($evaluated[$field] ?? null) !== ($options[$field] ?? null)) {
+                    $value = $evaluated[$field];
+                    $evaluated[$sourceKey] = static fn(): array => $value;
+                }
+            }
+            $scope = new PackageEvaluationScope(
+                is_array($evaluated['context'] ?? null) ? $evaluated['context'] : [],
+                function ($conditions, array $readers) use ($evaluated, $report): bool {
+                    try {
+                        $walker = new Internal\PackageConditions(
+                            $readers,
+                            fn($leaf): bool => $this->matchConditions($leaf, $evaluated),
+                            $this->regexResolver,
+                            fn(string $text) => $this->parsePackageConditions($text)
+                        );
+                        return $walker->matches($conditions);
+                    } catch (\Throwable $error) {
+                        $report('matchConditions failed', $error);
+                        return false;
+                    }
+                }
+            );
+            return ['result' => $callback($scope)];
+        })['result'];
     }
 
     private function validateLogLevel(string $level): string
@@ -615,15 +805,31 @@ class Featurevisor
             }
         }
 
-        $this->regexCache[$cacheKey] = '~(*UTF)'.str_replace('~', '\\~', self::normalizePortableRegex($pattern)).'~'.$pcreFlags;
+        // D ends $ at the end of the value, never before a final line break, unless m makes it every line's.
+        $this->regexCache[$cacheKey] = '~(*UTF)'.str_replace('~', '\\~', self::normalizePortableRegex($pattern, $flags)).'~'.$pcreFlags.'D';
 
         return $this->regexCache[$cacheKey];
     }
 
-    private static function normalizePortableRegex(string $pattern): string
+    /** JavaScript's whitespace and line terminators, for \s. */
+    private const PORTABLE_SPACES = '\\t\\n\\x{0B}\\f\\r \\x{A0}\\x{1680}\\x{2000}-\\x{200A}\\x{2028}\\x{2029}\\x{202F}\\x{205F}\\x{3000}\\x{FEFF}';
+    /** Everything else, for \S inside a class. */
+    private const PORTABLE_NOT_SPACES = '\\x{00}-\\x{08}\\x{0E}-\\x{1F}\\x{21}-\\x{9F}\\x{A1}-\\x{167F}\\x{1681}-\\x{1FFF}\\x{200B}-\\x{2027}\\x{202A}-\\x{202E}'
+        .'\\x{2030}-\\x{205E}\\x{2060}-\\x{2FFF}\\x{3001}-\\x{FEFE}\\x{FF00}-\\x{10FFFF}';
+
+    /**
+     * A portable pattern in PCRE's syntax, meaning what it means in JavaScript
+     * with the same flags: \d and \w are ASCII, \s is JavaScript's whitespace,
+     * and without s a dot refuses only JavaScript's line terminators, where
+     * PCRE's takes \r, U+2028 and U+2029.
+     */
+    private static function normalizePortableRegex(string $pattern, string $flags = ''): string
     {
-        $inside = ['d' => '0-9', 'D' => '\\x{0}-\\x{2F}\\x{3A}-\\x{10FFFF}', 'w' => 'A-Za-z0-9_', 'W' => '\\x{0}-\\x{2F}\\x{3A}-\\x{40}\\x{5B}-\\x{5E}\\x{60}\\x{7B}-\\x{10FFFF}'];
-        $outside = ['d' => '[0-9]', 'D' => '[^0-9]', 'w' => '(?-i:[A-Za-z0-9_])', 'W' => '(?-i:[^A-Za-z0-9_])'];
+        $dotAll = strpos($flags, 's') !== false;
+        $inside = ['d' => '0-9', 'D' => '\\x{0}-\\x{2F}\\x{3A}-\\x{10FFFF}', 'w' => 'A-Za-z0-9_', 'W' => '\\x{0}-\\x{2F}\\x{3A}-\\x{40}\\x{5B}-\\x{5E}\\x{60}\\x{7B}-\\x{10FFFF}',
+            's' => self::PORTABLE_SPACES, 'S' => self::PORTABLE_NOT_SPACES];
+        $outside = ['d' => '[0-9]', 'D' => '[^0-9]', 'w' => '(?-i:[A-Za-z0-9_])', 'W' => '(?-i:[^A-Za-z0-9_])',
+            's' => '['.self::PORTABLE_SPACES.']', 'S' => '[^'.self::PORTABLE_SPACES.']'];
         $result = '';
         $inClass = false;
         for ($index = 0, $length = strlen($pattern); $index < $length; ++$index) {
@@ -635,9 +841,40 @@ class Featurevisor
             }
             if ($char === '[' && !$inClass) $inClass = true;
             elseif ($char === ']' && $inClass) $inClass = false;
+            elseif ($char === '.' && !$inClass && !$dotAll) {
+                $result .= '[^\\n\\r\\x{2028}\\x{2029}]';
+                continue;
+            }
             $result .= $char;
         }
         return $result;
+    }
+
+    /**
+     * A package's conditions as JSON text, parsed once per text for the current
+     * datafile. Text that does not parse is reported on every call, as
+     * JavaScript does, never kept, and the exception goes on to the caller.
+     *
+     * @return mixed
+     */
+    private function parsePackageConditions(string $text)
+    {
+        if (array_key_exists($text, $this->packageConditions)) return $this->packageConditions[$text];
+        try {
+            $parsed = json_decode(ltrim($text), false, 512, JSON_THROW_ON_ERROR);
+        } catch (\JsonException $error) {
+            $this->reportDiagnostic([
+                'level' => 'error',
+                'code' => 'conditions_parse_error',
+                'message' => 'Error parsing conditions',
+                'originalError' => $error,
+                'details' => ['conditions' => $text],
+            ]);
+            throw $error;
+        }
+        // Text a package makes up at run time cannot grow the cache without bound.
+        if (count($this->packageConditions) >= 1000) $this->packageConditions = [];
+        return $this->packageConditions[$text] = $parsed;
     }
 
     /** @param mixed $conditions @return mixed */
@@ -980,8 +1217,10 @@ class Featurevisor
 
     private function evaluateDependencyFeature(string $type, string $key, array $dependencies, string $purpose = 'condition'): array
     {
+        // A package's entry key stays with the package, never with the features its conditions read.
         unset($dependencies['type'], $dependencies['featureKey'], $dependencies['variableKey'],
-              $dependencies['defaultVariableValue'], $dependencies['defaultVariationValue']);
+              $dependencies['defaultVariableValue'], $dependencies['defaultVariationValue'],
+              $dependencies['key'], $dependencies['__featurevisorEntryKey']);
         return Evaluate::evaluateWithModules(array_merge($dependencies, [
             'type' => $type, 'featureKey' => $key, '__featurevisorPrerequisite' => true, 'dependencyPurpose' => $purpose,
         ]));

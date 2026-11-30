@@ -30,6 +30,12 @@ class CompareVersions
         return 0;
     }
 
+    /** Whether a value is a version the semver operators accept, for packages that check versions. */
+    public static function isValidVersion($value): bool
+    {
+        return is_string($value) && preg_match(self::$semver, $value, $match) === 1 && $match[0] === $value;
+    }
+
     private static function validateAndParse(string $version): array
     {
         if (!preg_match(self::$semver, $version, $match, PREG_UNMATCHED_AS_NULL) || $match[0] !== $version) {

@@ -10,8 +10,8 @@ final class ReadmeInitializationTest extends TestCase
     {
         $root = dirname(__DIR__);
         $readme = file_get_contents($root . '/README.md');
-        self::assertSame(1, preg_match('/## Initialization\n.*?```php\n(.*?)\n```/s', $readme, $match));
-        self::assertSame(1, substr_count($match[1], 'https://cdn.yoursite.com/featurevisor-all.json'));
+        self::assertSame(1, preg_match('/## Create an instance\n.*?```php\n(.*?)\n```/s', $readme, $match));
+        self::assertSame(1, substr_count($match[1], 'https://cdn.example.com/featurevisor-all.json'));
         self::assertStringContainsString(
             'https://github.com/featurevisor/featurevisor-example-php', $readme
         );
@@ -45,7 +45,7 @@ final class ReadmeInitializationTest extends TestCase
                 usleep(20000);
             }
             self::assertTrue($ready, 'Local HTTP fixture did not start');
-            $source = str_replace('https://cdn.yoursite.com/featurevisor-all.json',
+            $source = str_replace('https://cdn.example.com/featurevisor-all.json',
                 'http://' . $address . '/datafile.json', $match[1]);
             $script = $directory . '/main.php';
             file_put_contents($script, $source);

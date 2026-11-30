@@ -109,6 +109,8 @@ final class EvaluationSession
         $identity = ['type' => $options['type']];
         if (isset($options['featureKey'])) $identity['featureKey'] = $options['featureKey'];
         if (isset($options['variableKey'])) $identity['variableKey'] = $options['variableKey'];
+        // A package's entry, such as a schema, is the requester of the leaves its conditions read.
+        if (isset($options['__featurevisorEntryKey'])) $identity['key'] = $options['__featurevisorEntryKey'];
         return $identity;
     }
 

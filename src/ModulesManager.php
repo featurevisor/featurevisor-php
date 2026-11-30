@@ -5,6 +5,12 @@ namespace Featurevisor;
 class ModulesManager
 {
     private array $modules = [];
+
+    /** Whether any module has a beforeEvaluation hook, so a getter without one skips the phase. */
+    private bool $hasBeforeEvaluation = false;
+
+    /** Whether any module has an afterEvaluation hook. */
+    private bool $hasAfterEvaluation = false;
     /** @var callable|null */
     private $reportDiagnostic;
     /** @var callable|null */
@@ -93,6 +99,7 @@ class ModulesManager
         }
 
         $this->modules[] = $module;
+        $this->refreshPhases();
 
         return function() use ($module) {
             $this->remove($module);
@@ -120,6 +127,7 @@ class ModulesManager
         }
 
         $this->modules = $remainingModules;
+        $this->refreshPhases();
 
         foreach ($removedModules as $module) {
             if ($this->clearModuleDiagnosticSubscriptions) {
@@ -136,7 +144,7 @@ class ModulesManager
 
     public function runBeforeEvaluationModules(array $options): array
     {
-        if ($this->modules === []) return $options;
+        if (!$this->hasBeforeEvaluation) return $options;
         $private = array_filter($options, static fn($key): bool => str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
         foreach ($this->modules as $module) {
             if (isset($module['beforeEvaluation']) && is_callable($module['beforeEvaluation'])) {
@@ -179,7 +187,7 @@ class ModulesManager
 
     public function runAfterEvaluationModules(array $evaluation, array $options): array
     {
-        if ($this->modules === []) return $evaluation;
+        if (!$this->hasAfterEvaluation) return $evaluation;
         $options = array_filter($options, static fn($key): bool => !str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
         foreach ($this->modules as $module) {
             if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) {
@@ -199,6 +207,22 @@ class ModulesManager
         }
 
         $this->modules = [];
+        $this->refreshPhases();
+    }
+
+    /**
+     * Which phases any module takes part in. Modules are arrays, so their hooks
+     * cannot change once added, and a module without hooks, such as a
+     * package's, costs evaluations nothing.
+     */
+    private function refreshPhases(): void
+    {
+        $this->hasBeforeEvaluation = false;
+        $this->hasAfterEvaluation = false;
+        foreach ($this->modules as $module) {
+            if (isset($module['beforeEvaluation']) && is_callable($module['beforeEvaluation'])) $this->hasBeforeEvaluation = true;
+            if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) $this->hasAfterEvaluation = true;
+        }
     }
 
     /**

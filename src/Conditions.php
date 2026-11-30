@@ -224,17 +224,20 @@ final class Conditions
         }
 
         if ((is_int($contextValue) || is_float($contextValue)) && (is_int($value) || is_float($value))) {
+            // Doubles, as JavaScript reads numbers, so integers above 2^53 compare as JavaScript compares them.
+            $left = (float) $contextValue;
+            $right = (float) $value;
             if ($operator === 'greaterThan') {
-                return $contextValue > $value;
+                return $left > $right;
             }
             if ($operator === 'greaterThanOrEquals') {
-                return $contextValue >= $value;
+                return $left >= $right;
             }
             if ($operator === 'lessThan') {
-                return $contextValue < $value;
+                return $left < $right;
             }
             if ($operator === 'lessThanOrEquals') {
-                return $contextValue <= $value;
+                return $left <= $right;
             }
         }
 
@@ -266,6 +269,28 @@ final class Conditions
         }
 
         return false;
+    }
+
+    /**
+     * The value a reader returns for no value, which differs from null.
+     */
+    public static function missingValue(): object
+    {
+        static $missing = null;
+        return $missing ??= new class {
+        };
+    }
+
+    /**
+     * Milliseconds since the epoch of a portable timestamp, as `before` and
+     * `after` read one, or null for a value that is not one.
+     *
+     * @param mixed $value
+     */
+    public static function getPortableTimestamp($value): ?float
+    {
+        $date = self::portableDate($value);
+        return $date === null ? null : $date->getTimestamp() * 1000.0 + (int) $date->format('v');
     }
 
     private static function portableDate($value): ?\DateTimeInterface
