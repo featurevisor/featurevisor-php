@@ -350,6 +350,39 @@ final class UnsupportedConditionsTest extends TestCase
         ));
     }
 
+    public function testPackageMemoriesStartOverAtTheirBound(): void
+    {
+        $diagnostics = [];
+        $f = self::instance(self::datafile([]), $diagnostics);
+        $api = null;
+        $f->addModule(['name' => 'package', 'setup' => static function (array $moduleApi) use (&$api): void { $api = $moduleApi; }]);
+        $match = $api['matchConditions'];
+        $sizes = static fn(): array => (fn(): array => [count($this->packageTexts), count($this->packageObjects),
+            count($this->packageArrays), count($this->packageReports)])->call($f);
+        $construct = static fn(int $index): string => json_encode([['attribute' => 'a', 'operator' => 'nearly'.$index]]);
+        // Every construct not seen before reports, past the bound too, and no memory holds more than the bound.
+        $bound = 4096;
+        for ($index = 0; $index < $bound + 2; $index++) self::assertFalse($match($construct($index), [], ['key' => 'a']));
+        self::assertCount($bound + 2, $diagnostics);
+        self::assertSame([2, 0, 0, 2], $sizes());
+        // A construct from before the reports started over reports again, once.
+        $diagnostics = [];
+        for ($round = 0; $round < 3; $round++) {
+            self::assertFalse($match($construct(0), [], ['key' => 'a']));
+            self::assertFalse($match($construct($bound + 1), [], ['key' => 'a']));
+        }
+        self::assertSame(['operator nearly0'], array_map(static fn(array $item): string => $item['details']['construct'], $diagnostics));
+        // Objects and arrays start over too, and keep answering.
+        $objects = [];
+        for ($index = 0; $index < $bound + 2; $index++) {
+            $objects[] = $object = (object) ['attribute' => 'country', 'operator' => 'equals', 'value' => 'nl'];
+            self::assertTrue($match($object, ['country' => 'nl'], ['key' => 'a']));
+            self::assertTrue($match([self::DUTCH], ['country' => 'nl'], ['key' => 'entry '.$index]));
+        }
+        [, $kept, $arrays] = $sizes();
+        self::assertSame([2, 2], [$kept, $arrays]);
+    }
+
     public function testAnEmptyObjectInAPackagesConditionsFailsClosed(): void
     {
         $diagnostics = [];

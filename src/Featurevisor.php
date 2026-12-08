@@ -29,9 +29,11 @@ class Featurevisor
     /** @var array<string, mixed> */
     private array $expressionCache;
     /**
-     * Bounds the checks kept for conditions a package makes up at run time, by text,
-     * by object and by entry each. Past it, new conditions are parsed and checked on
-     * each call. Nothing is cleared until the datafile changes.
+     * Bounds each memory of a package's conditions: the checks kept by text, by
+     * object and by entry, and the reports made. A memory that reaches it is cleared
+     * and starts over, so conditions a package makes up at run time cannot grow it,
+     * and a construct reports again at most once each time its memory starts over.
+     * Every memory is cleared when the datafile changes.
      */
     private const PACKAGE_CHECKS_LIMIT = 4096;
     /** @var array<string, Internal\PackageCheck> A package's conditions as JSON text, parsed and checked once per text. */
@@ -900,9 +902,8 @@ class Featurevisor
             // Equal arrays hold the same constructs, and are answered as given.
             if ($check === null || $check->conditions !== $conditions) {
                 $check = new Internal\PackageCheck($conditions);
-                if (isset($this->packageArrays[$entry]) || count($this->packageArrays) < self::PACKAGE_CHECKS_LIMIT) {
-                    $this->packageArrays[$entry] = $check;
-                }
+                if (!isset($this->packageArrays[$entry]) && count($this->packageArrays) >= self::PACKAGE_CHECKS_LIMIT) $this->packageArrays = [];
+                $this->packageArrays[$entry] = $check;
             }
         } elseif (is_string($conditions)) {
             $check = $this->packageTexts[$conditions] ?? null;
@@ -914,14 +915,16 @@ class Featurevisor
                 } catch (\JsonException $error) {
                     return false;
                 }
-                if (count($this->packageTexts) < self::PACKAGE_CHECKS_LIMIT) $this->packageTexts[$conditions] = $check;
+                if (count($this->packageTexts) >= self::PACKAGE_CHECKS_LIMIT) $this->packageTexts = [];
+                $this->packageTexts[$conditions] = $check;
             }
         } elseif ($conditions instanceof \stdClass) {
             $id = spl_object_id($conditions);
             $check = $this->packageObjects[$id] ?? null;
             if ($check === null) {
                 $check = new Internal\PackageCheck($conditions);
-                if (count($this->packageObjects) < self::PACKAGE_CHECKS_LIMIT) $this->packageObjects[$id] = $check;
+                if (count($this->packageObjects) >= self::PACKAGE_CHECKS_LIMIT) $this->packageObjects = [];
+                $this->packageObjects[$id] = $check;
             }
         } else {
             return $this->conditionsAreMatched($conditions, $dependencies);
@@ -937,8 +940,9 @@ class Featurevisor
     /**
      * Reports a package's conditions holding a construct neither this SDK nor the
      * readers know, once for each entry, set of readers apart from their order and
-     * construct, until the datafile changes. Reports are kept apart from the checks,
-     * so a construct is never reported twice past the checks' bound.
+     * construct, until the datafile changes or the reports start over at their
+     * bound. Reports are kept apart from the checks, so checks starting over at
+     * theirs report nothing again.
      *
      * @param array<string, callable> $readers
      */
@@ -948,6 +952,7 @@ class Featurevisor
         sort($names);
         $report = $type."\n".($key ?? "\0")."\n".implode("\0", $names)."\n".$found;
         if (isset($this->packageReports[$report])) return;
+        if (count($this->packageReports) >= self::PACKAGE_CHECKS_LIMIT) $this->packageReports = [];
         $this->packageReports[$report] = true;
         $version = $this->datafile['featurevisorVersion'] ?? null;
         $this->reportDiagnostic(Internal\Supported::diagnostic($type, $key, $found, is_string($version) ? $version : null));

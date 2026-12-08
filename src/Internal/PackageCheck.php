@@ -16,6 +16,9 @@ final class PackageCheck
      */
     public $conditions;
 
+    /** Bounds the sets of reader names kept, which start over once it is reached. */
+    private const NAMES_LIMIT = 4096;
+
     /** @var array<string, string> The construct found for each set of reader names, '' when the SDK knows them all. */
     public array $found = [];
 
@@ -27,12 +30,14 @@ final class PackageCheck
 
     /**
      * The construct found with these readers, looked for on the first call with
-     * their names and kept for later calls.
+     * their names and kept for later calls, until the sets kept start over.
      *
      * @param array<string, callable> $readers
      */
     public function found(array $readers, string $names): string
     {
-        return $this->found[$names] ??= Supported::find($this->conditions, $readers === [] ? null : $readers) ?? '';
+        if (isset($this->found[$names])) return $this->found[$names];
+        if (count($this->found) >= self::NAMES_LIMIT) $this->found = [];
+        return $this->found[$names] = Supported::find($this->conditions, $readers === [] ? null : $readers) ?? '';
     }
 }
