@@ -5,6 +5,7 @@ namespace Featurevisor\Tests;
 use Featurevisor\Conditions;
 use Featurevisor\EvaluationSession;
 use Featurevisor\Featurevisor;
+use Featurevisor\PackageEvaluationScope;
 use PHPUnit\Framework\TestCase;
 
 /** Comparisons whose other side is read through valueFrom. */
@@ -202,5 +203,57 @@ final class ValueFromTest extends TestCase
         ]]);
         self::assertTrue($f->isEnabled('subject', ['shipping' => 'nl', 'billing' => 'de', 'userId' => 'user-1']));
         self::assertFalse($f->isEnabled('subject', ['shipping' => 'nl', 'billing' => 'nl', 'userId' => 'user-1']));
+    }
+
+    /** @return array<string, callable> */
+    private static function packageApi(): array
+    {
+        $f = Featurevisor::createFeaturevisor(['logLevel' => 'warn', 'context' => ['country' => 'nl'], 'datafile' => self::datafile([
+            'priced' => ['bucketBy' => 'userId', 'traffic' => [['key' => 'everyone', 'conditions' => '*', 'percentage' => 100000]],
+                'variablesSchema' => ['minimum' => ['type' => 'integer', 'defaultValue' => 20]]],
+        ])]);
+        $api = null;
+        $f->addModule(['name' => 'package', 'setup' => static function (array $moduleApi) use (&$api): void { $api = $moduleApi; }]);
+        return $api;
+    }
+
+    public function testAPackageReadsEitherSideFromItsReadersTheContextAndVariables(): void
+    {
+        $match = self::packageApi()['matchConditions'];
+        $input = ['country' => 'nl', 'guests' => 5, 'total' => 30];
+        $readers = ['readers' => ['input' => static fn(string $path) => array_key_exists($path, $input) ? $input[$path] : Conditions::missingValue()]];
+        self::assertTrue($match(['input' => 'country', 'operator' => 'equals', 'valueFrom' => ['attribute' => 'country']], [], $readers));
+        self::assertTrue($match(['attribute' => 'country', 'operator' => 'equals', 'valueFrom' => ['input' => 'country']], [], $readers));
+        self::assertTrue($match(['variable' => 'limit', 'operator' => 'greaterThan', 'valueFrom' => ['input' => 'guests']], [], $readers));
+        self::assertTrue($match(['input' => 'guests', 'operator' => 'lessThan', 'valueFrom' => ['variable' => 'limit']], [], $readers));
+        self::assertTrue($match(['input' => 'total', 'operator' => 'greaterThan', 'valueFrom' => ['feature' => 'priced', 'variable' => 'minimum']], [], $readers));
+        self::assertTrue($match(['feature' => 'priced', 'variable' => 'minimum', 'operator' => 'lessThan', 'valueFrom' => ['input' => 'total']], [], $readers));
+        // A missing input on the left matches nothing, and a missing one on the other side follows the safe rule.
+        self::assertFalse($match(['input' => 'missing', 'operator' => 'notEquals', 'valueFrom' => ['attribute' => 'country']], [], $readers));
+        self::assertTrue($match(['attribute' => 'country', 'operator' => 'notEquals', 'valueFrom' => ['input' => 'missing']], [], $readers));
+        self::assertTrue($match(['input' => 'country', 'operator' => 'notEquals', 'valueFrom' => ['feature' => 'off', 'variable' => 'limit']], [], $readers));
+        // Two of a package's reads keep their answers: nothing equals nothing.
+        self::assertTrue($match(['input' => 'missing', 'operator' => 'equals', 'valueFrom' => ['input' => 'absent']], [], $readers));
+    }
+
+    public function testEachCallReadsThroughItsOwnReaders(): void
+    {
+        $api = self::packageApi();
+        $answers = $api['evaluate'](['type' => 'schema', 'key' => 'signUp'], static function (PackageEvaluationScope $scope): array {
+            $inner = ['input' => static fn(string $path) => 'inner'];
+            $outer = ['input' => static function (string $path) use ($scope, $inner) {
+                // A reader answering a match of its own, with other readers, mid way through the outer match.
+                $scope->matchConditions(['input' => 'x', 'operator' => 'equals', 'value' => 'inner'], $inner);
+                return 'outer';
+            }];
+            return [
+                $scope->matchConditions(['and' => [
+                    ['input' => 'a', 'operator' => 'equals', 'value' => 'outer'],
+                    ['input' => 'b', 'operator' => 'equals', 'value' => 'outer'],
+                ]], $outer),
+                $scope->matchConditions(['input' => 'c', 'operator' => 'equals', 'value' => 'inner'], $inner),
+            ];
+        });
+        self::assertSame([true, true], $answers);
     }
 }

@@ -223,4 +223,83 @@ final class UnsupportedConditionsTest extends TestCase
         self::assertSame('conditions_unmet', $evaluation['reason']);
         self::assertSame(['or' => []], $evaluation['conditions']);
     }
+
+    /** @param array<int, array<string, mixed>> $diagnostics @return array<string, callable> */
+    private static function packageApi(array &$diagnostics): array
+    {
+        $f = self::instance(self::datafile(['paid' => self::flag('*')]), $diagnostics);
+        $api = null;
+        $f->addModule(['name' => 'package', 'setup' => static function (array $moduleApi) use (&$api): void { $api = $moduleApi; }]);
+        return $api;
+    }
+
+    public function testAPackageReportsOncePerEntryAndSetOfReaders(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        $text = json_encode(['not' => [self::UNKNOWN_OPERATOR]]);
+        for ($round = 0; $round < 3; $round++) {
+            self::assertFalse($match($text, ['country' => 'be'], ['type' => 'schema', 'key' => 'signUp']));
+        }
+        self::assertCount(1, $diagnostics);
+        // Another entry with the same conditions reports its own.
+        self::assertFalse($match($text, [], ['type' => 'schema', 'key' => 'checkout']));
+        // Without a key the detail is left out, and the module's name is the type.
+        self::assertFalse($match($text));
+        self::assertSame(['level' => 'warn', 'code' => 'condition_unsupported',
+            'message' => 'Conditions with operator equalsIgnoringCase are newer than this SDK, so they do not match',
+            'details' => ['entityType' => 'schema', 'entityKey' => 'signUp', 'construct' => 'operator equalsIgnoringCase',
+                'featurevisorVersion' => '4.99.0']], $diagnostics[0]);
+        self::assertSame([
+            ['entityType' => 'schema', 'entityKey' => 'checkout'],
+            ['entityType' => 'package'],
+        ], array_map(static fn(array $item): array => array_intersect_key($item['details'], ['entityType' => 0, 'entityKey' => 0]), array_slice($diagnostics, 1)));
+    }
+
+    public function testAPackageReaderMakesItsLeavesKnownWhateverTheReadersOrder(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        $input = static fn(string $path) => $path === 'accountType' ? 'business' : Conditions::missingValue();
+        $other = static fn(string $path) => Conditions::missingValue();
+        $text = '{"input":"accountType","operator":"equals","value":"business"}';
+        // Without a reader for its kind, the leaf is a construct this SDK does not know.
+        self::assertFalse($match($text, [], ['key' => 'a']));
+        self::assertSame(['condition_unsupported'], self::codes($diagnostics));
+        self::assertTrue($match($text, [], ['key' => 'a', 'readers' => ['input' => $input]]));
+        self::assertTrue($match($text, [], ['key' => 'a', 'readers' => ['input' => $input, 'other' => $other]]));
+        self::assertTrue($match($text, [], ['key' => 'a', 'readers' => ['other' => $other, 'input' => $input]]));
+        self::assertFalse($match($text, [], ['key' => 'a']));
+        self::assertSame(['condition_unsupported'], self::codes($diagnostics));
+    }
+
+    public function testConditionsGivenAsArraysOrObjectsAreCheckedAndReportedOnce(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        $conditions = ['not' => [self::UNKNOWN_OPERATOR]];
+        $object = json_decode((string) json_encode($conditions));
+        for ($round = 0; $round < 3; $round++) {
+            self::assertFalse($match($conditions, ['country' => 'be'], ['key' => 'a']));
+            self::assertFalse($match($object, ['country' => 'be'], ['key' => 'a']));
+        }
+        self::assertSame(['condition_unsupported'], self::codes($diagnostics));
+        // Objects as JSON decodes them nest in the engine's shape.
+        self::assertTrue($match(json_decode('{"or":[{"attribute":"country","operator":"equals","valueFrom":{"attribute":"home"}}]}'),
+            ['country' => 'nl', 'home' => 'nl']));
+    }
+
+    public function testReportsHoldPastTheBoundOfTheChecksKept(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        // More texts than the checks kept, each holding the same construct.
+        for ($index = 0; $index <= 4100; $index++) {
+            self::assertFalse($match(json_encode([array_merge(self::UNKNOWN_OPERATOR, ['value' => 'NL'.$index])]), [], ['key' => 'a']));
+        }
+        self::assertFalse($match(json_encode([self::UNKNOWN_OPERATOR]), [], ['key' => 'a']));
+        self::assertSame(['condition_unsupported'], self::codes($diagnostics));
+        // Known conditions past the bound still match.
+        self::assertTrue($match(json_encode([self::DUTCH]), ['country' => 'nl'], ['key' => 'a']));
+    }
 }
