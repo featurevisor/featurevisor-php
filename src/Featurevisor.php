@@ -44,6 +44,8 @@ class Featurevisor
     private Closure $regexResolver;
     private Closure $diagnosticReporter;
     private Closure $segmentResolver;
+    /** Conditions::missingValue(), for a read that found nothing. */
+    private object $missing;
     private bool $closed;
 
     /**
@@ -80,6 +82,7 @@ class Featurevisor
         $this->onDiagnostic = $options['onDiagnostic'] ?? null;
         $this->moduleDiagnosticSubscriptions = [];
         $this->closed = false;
+        $this->missing = Conditions::missingValue();
         $this->datafile = self::EMPTY_DATAFILE;
         $this->regexCache = [];
         $this->expressionCache = [];
@@ -1155,11 +1158,18 @@ class Featurevisor
         catch (Internal\ConditionsParseFailure $error) { return false; }
     }
 
+    /** @param mixed $source */
+    private static function readsAttribute($source): bool
+    {
+        return is_array($source) && is_string($source['attribute'] ?? null);
+    }
+
     private static function attributeOnlyConditions($conditions): bool
     {
         if (!is_array($conditions)) return false;
+        // A comparison whose other side reads a variable or a feature needs the dependency session.
+        if (isset($conditions['attribute'])) return !isset($conditions['valueFrom']) || self::readsAttribute($conditions['valueFrom']);
         if (array_key_exists('variable', $conditions) || array_key_exists('feature', $conditions)) return false;
-        if (array_key_exists('attribute', $conditions)) return true;
         if (!Internal\Normalize::isList($conditions)) {
             foreach (['and', 'or', 'not'] as $operator) {
                 if (array_key_exists($operator, $conditions)) {
@@ -1173,6 +1183,7 @@ class Featurevisor
         return true;
     }
 
+    /** @param mixed $conditions */
     private function matchConditions($conditions, array $dependencies): bool
     {
         if ($conditions instanceof Internal\InvalidConditions) throw new Internal\ConditionsParseFailure();
@@ -1187,7 +1198,31 @@ class Featurevisor
             );
         }
         if (!is_array($conditions)) return false;
-        if (array_key_exists('variable', $conditions)) return $this->variableConditionIsMatched($conditions, $dependencies);
+        // Attributes first: after the unknown check nothing else sits beside one.
+        if (isset($conditions['attribute'])) {
+            // Two attributes compared need only the context. Anything else on the other
+            // side is read through the dependency session.
+            if (!isset($conditions['valueFrom']) || self::readsAttribute($conditions['valueFrom'])) {
+                try {
+                    return Conditions::conditionIsMatched($conditions, $dependencies['context'], $this->regexResolver);
+                } catch (\Throwable $error) {
+                    $this->reportDiagnostic([
+                        'level' => 'warn',
+                        'code' => 'condition_match_error',
+                        'message' => $error->getMessage(),
+                        'originalError' => $error,
+                        'details' => ['condition' => $conditions, 'context' => $dependencies['context']],
+                    ]);
+                    return false;
+                }
+            }
+            return $this->comparisonIsMatched($conditions, $dependencies);
+        }
+        if (array_key_exists('variable', $conditions)) {
+            return isset($conditions['valueFrom'])
+                ? $this->comparisonIsMatched($conditions, $dependencies)
+                : $this->variableConditionIsMatched($conditions, $dependencies);
+        }
         if (isset($conditions['feature'])) {
             $flag = $this->evaluateDependencyFeature('flag', $conditions['feature'], $dependencies);
             if ((($flag['enabled'] ?? false) === true) !== ($conditions['enabled'] ?? true)) return false;
@@ -1196,7 +1231,6 @@ class Featurevisor
             $actual = array_key_exists('variationValue', $variation) ? $variation['variationValue'] : ($variation['variation']['value'] ?? null);
             return $actual === $conditions['variation'];
         }
-        if (isset($conditions['attribute'])) return $this->allConditionsAreMatched($conditions, $dependencies['context']);
         foreach (['and', 'or', 'not'] as $operator) {
             if (!isset($conditions[$operator]) || !Internal\Normalize::isList($conditions[$operator])) continue;
             $items = $conditions[$operator];
@@ -1214,6 +1248,43 @@ class Featurevisor
             return true;
         }
         return false;
+    }
+
+    /**
+     * An attribute, a variable or a feature's variable compared with what its
+     * valueFrom reads, with the safe rule for a missing side. Nothing on the other
+     * side is read when the left side is missing, since nothing can match.
+     *
+     * @param array<string, mixed> $leaf
+     */
+    private function comparisonIsMatched(array $leaf, array $dependencies): bool
+    {
+        try {
+            $value = $this->read($leaf, $dependencies);
+            return $value !== $this->missing
+                && Internal\Reads::areMatched($value, $this->read($leaf['valueFrom'], $dependencies), $leaf['operator'] ?? null);
+        } catch (\Throwable $error) {
+            throw $error instanceof RequirementError ? $error : new RequirementError($error->getMessage(), 0, $error);
+        }
+    }
+
+    /**
+     * What one side of a comparison reads: an attribute from the context, or a
+     * global or feature's variable through the dependency session, with its
+     * compiled path. A variable with no value reads as missing, as does a path that
+     * finds nothing.
+     *
+     * @param mixed $source
+     * @return mixed
+     */
+    private function read($source, array $dependencies)
+    {
+        if (!is_array($source)) return $this->missing;
+        $attribute = $source['attribute'] ?? null;
+        if (is_string($attribute)) return Internal\Reads::attribute($dependencies['context'], $attribute);
+        if (!is_string($source['variable'] ?? null)) return $this->missing;
+        $value = $this->evaluateRequiredVariable($source, $dependencies);
+        return array_key_exists('path', $source) ? $this->valueAtPath($value, $source['path']) : $value;
     }
 
     private function evaluateDependencyFeature(string $type, string $key, array $dependencies, string $purpose = 'condition'): array
@@ -1239,6 +1310,8 @@ class Featurevisor
             '__featurevisorPrerequisite' => true,
             'dependencyPurpose' => $purpose,
             '__featurevisorEffectiveContext' => true,
+            // A condition tells a variable with no value from null. A composition holds null.
+            '__featurevisorNoValue' => $purpose === 'condition',
         ];
         $evaluate = fn() => isset($required['feature'])
             ? $this->getVariable($required['feature'], $required['variable'], $dependencies['context'], $options)
@@ -1249,65 +1322,69 @@ class Featurevisor
         return $dependencies['__featurevisorSession']->memoizeGetter($memoOptions, $evaluate);
     }
 
+    /**
+     * A variable compared with a literal value. A variable with no value has always
+     * compared as null with a literal, read whole, with no path or an empty one.
+     */
     private function variableConditionIsMatched($requirements, array $dependencies): bool
     {
         $value = $this->evaluateRequiredVariable($requirements, $dependencies);
         try {
-        $present = true;
-        if (array_key_exists('path', $requirements)) {
-            if (!is_array($requirements['path'])) throw new \RuntimeException('Variable requirement path must be compiled');
-            foreach ($requirements['path'] as $part) {
-                if (is_string($part) && in_array($part, ['__proto__', 'prototype', 'constructor'], true)) {
-                    throw new \RuntimeException('Unsafe variable requirement path');
-                }
-                $isNumericPart = is_int($part) || is_float($part);
-                $isIndex = $isNumericPart
-                    && is_finite((float) $part)
-                    && $part >= 0
-                    && $part <= 9007199254740991
-                    && floor((float) $part) === (float) $part;
-                if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) {
-                    throw new \RuntimeException('Invalid variable requirement path');
-                }
-                $index = $isIndex ? (int) $part : null;
-                if ($value instanceof \stdClass) {
-                    if ($index !== null || !property_exists($value, $part)) {
-                        $present = false;
-                        $value = null;
-                        break;
-                    }
-                    $value = $value->{$part};
-                    continue;
-                }
-
-                $isListValue = is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
-                if (is_string($part) && $isListValue && $part === 'length') {
-                    $value = count($value);
-                    continue;
-                }
-                $arrayStringIndex = is_string($part) && $isListValue && preg_match('/^(0|[1-9][0-9]*)$/', $part) === 1;
-                $validContainer = is_array($value) && (($isIndex && $isListValue) || (is_string($part) && !$isListValue) || $arrayStringIndex);
-                $lookup = $arrayStringIndex ? (int) $part : ($index ?? $part);
-                if (!$validContainer || !array_key_exists($lookup, $value)) {
-                    $present = false;
-                    $value = null;
-                    break;
-                }
-                $value = $value[$lookup];
+            if (array_key_exists('path', $requirements)) $value = $this->valueAtPath($value, $requirements['path']);
+            $present = true;
+            if ($value === $this->missing) {
+                $present = empty($requirements['path']);
+                $value = null;
             }
-        }
-
-        return Conditions::valueIsMatched(
-            $value,
-            $requirements,
-            function (string $pattern, string $flags): string {
-                return $this->getRegex($pattern, $flags);
-            },
-            $present
-        );
+            return Conditions::valueIsMatched($value, $requirements, $this->regexResolver, $present);
         } catch (\Throwable $error) {
             throw $error instanceof RequirementError ? $error : new RequirementError($error->getMessage(), 0, $error);
         }
+    }
+
+    /**
+     * A compiled path into a variable's value, Conditions::missingValue() where it
+     * reads nothing.
+     *
+     * @param mixed $value
+     * @param mixed $path
+     * @return mixed
+     */
+    private function valueAtPath($value, $path)
+    {
+        if (!is_array($path)) throw new \RuntimeException('Variable requirement path must be compiled');
+        foreach ($path as $part) {
+            if (is_string($part) && in_array($part, ['__proto__', 'prototype', 'constructor'], true)) {
+                throw new \RuntimeException('Unsafe variable requirement path');
+            }
+            $isNumericPart = is_int($part) || is_float($part);
+            $isIndex = $isNumericPart
+                && is_finite((float) $part)
+                && $part >= 0
+                && $part <= 9007199254740991
+                && floor((float) $part) === (float) $part;
+            if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) {
+                throw new \RuntimeException('Invalid variable requirement path');
+            }
+            $index = $isIndex ? (int) $part : null;
+            if ($value instanceof \stdClass) {
+                if ($index !== null || !property_exists($value, $part)) return $this->missing;
+                $value = $value->{$part};
+                continue;
+            }
+
+            $isListValue = is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
+            if (is_string($part) && $isListValue && $part === 'length') {
+                $value = count($value);
+                continue;
+            }
+            $arrayStringIndex = is_string($part) && $isListValue && preg_match('/^(0|[1-9][0-9]*)$/', $part) === 1;
+            $validContainer = is_array($value) && (($isIndex && $isListValue) || (is_string($part) && !$isListValue) || $arrayStringIndex);
+            $lookup = $arrayStringIndex ? (int) $part : ($index ?? $part);
+            if (!$validContainer || !array_key_exists($lookup, $value)) return $this->missing;
+            $value = $value[$lookup];
+        }
+        return $value;
     }
 
     private function evaluateGlobalVariable(string $variableKey, array $context = [], array $options = []): array
@@ -1482,7 +1559,8 @@ class Featurevisor
                     ? $evaluation['variableValue']
                     : Helpers::objectValueToArray($evaluation['variableValue']);
             }
-            return null;
+            // A condition reading the variable tells no value from null.
+            return empty($getterOptions['__featurevisorNoValue']) ? null : $this->missing;
         } catch (\Throwable $e) {
             $getterOptions = is_string($variableKeyOrContext) ? $options : $contextOrOptions;
             if ($e instanceof RequirementError && !empty($getterOptions['__featurevisorPrerequisite'])) throw $e;

@@ -203,6 +203,13 @@ final class Events
             } else foreach (['and', 'or', 'not'] as $operator) {
                 if (isset($conditions[$operator])) self::visitConditions($index, $conditions[$operator], $dependent);
             }
+            return;
+        }
+        // What a comparison reads through valueFrom is a dependency too.
+        $source = $conditions['valueFrom'] ?? null;
+        if (is_array($source)) {
+            if (is_string($source['feature'] ?? null)) self::addEdge($index, 'feature', $source['feature'], $dependent);
+            elseif (is_string($source['variable'] ?? null)) self::addEdge($index, 'variable', $source['variable'], $dependent);
         }
     }
 
