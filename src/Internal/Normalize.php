@@ -34,18 +34,19 @@ final class Normalize
         $errors = [];
         $unsupported = null;
         $parse = static function ($conditions) use ($kind, $key, &$errors, &$unsupported) {
+            $found = null;
             if (is_string($conditions) && preg_match('/^\s*[\{\[\"]/', $conditions) === 1) {
                 try {
-                    $conditions = JsonValues::normalizeConditionsValue(json_decode($conditions, false, 512, JSON_THROW_ON_ERROR), true);
+                    // Normalized and checked in one walk.
+                    $conditions = Supported::fromJson(json_decode($conditions, false, 512, JSON_THROW_ON_ERROR), $found);
                 } catch (\Throwable $error) {
                     $errors[] = ['level' => 'error', 'code' => 'conditions_parse_error', 'message' => 'Error parsing conditions',
                         'originalError' => $error, 'details' => ['conditions' => $conditions, 'entityType' => $kind, 'entityKey' => $key]];
                     return new InvalidConditions();
                 }
+            } elseif (is_array($conditions) || $conditions instanceof \stdClass) {
+                $found = Supported::find($conditions);
             }
-            // An object reaching here is one that would read as a list, such as {}.
-            if (!is_array($conditions) && !$conditions instanceof \stdClass) return $conditions;
-            $found = Supported::find($conditions);
             if ($found === null) return $conditions;
             $unsupported ??= $found;
             return new InvalidConditions();

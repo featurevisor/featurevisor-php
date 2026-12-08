@@ -27,6 +27,8 @@ final class Supported
 
     /** The keys each kind of comparison may have. */
     private const ATTRIBUTE_KEYS = ['attribute' => true, 'operator' => true, 'value' => true, 'valueFrom' => true, 'regexFlags' => true];
+    /** An attribute compared with a value, without valueFrom, which reads another side. */
+    private const PLAIN_KEYS = ['attribute' => true, 'operator' => true, 'value' => true, 'regexFlags' => true];
     private const VARIABLE_KEYS = ['variable' => true, 'feature' => true, 'path' => true, 'operator' => true, 'value' => true,
         'valueFrom' => true, 'regexFlags' => true];
     private const FEATURE_KEYS = ['feature' => true, 'enabled' => true, 'variation' => true];
@@ -106,6 +108,66 @@ final class Supported
         if (array_key_exists('feature', $conditions)) return self::leaf($conditions, self::FEATURE_KEYS, null, $readers);
         if (array_key_exists('attribute', $conditions)) return self::leaf($conditions, self::ATTRIBUTE_KEYS, null, $readers);
         return 'comparison '.implode(',', array_keys($conditions));
+    }
+
+    /**
+     * Conditions as JSON decodes them to objects, normalized as
+     * JsonValues::normalizeConditionsValue($decoded, true) does, with the first
+     * construct this SDK does not know in them, or null, as find() gives it for the
+     * result. One walk does both for lists, groups and the most common leaf, an
+     * attribute compared with a value. Anything else is normalized and checked as
+     * before, from where it is met.
+     *
+     * @param mixed $decoded
+     * @return mixed
+     */
+    public static function fromJson($decoded, ?string &$found)
+    {
+        if (is_array($decoded)) {
+            // A list, as JSON decodes one, of conditions, segment keys or other values.
+            foreach ($decoded as $index => $item) {
+                if (is_array($item) || $item instanceof \stdClass) $decoded[$index] = self::fromJson($item, $found);
+            }
+            return $decoded;
+        }
+        if (!$decoded instanceof \stdClass) return $decoded;
+        $leaf = get_object_vars($decoded);
+        if (is_string($leaf['attribute'] ?? null)) {
+            // Normalized, such a leaf is its keys as they are, when each is one it may
+            // have and holds no object, and only its value holds a list.
+            if (self::isPlainAttributeLeaf($leaf)) return $leaf;
+        } elseif (count($leaf) === 1) {
+            $group = array_key_first($leaf);
+            if (($group === 'and' || $group === 'or' || $group === 'not') && is_array($leaf[$group])) {
+                return [$group => self::fromJson($leaf[$group], $found)];
+            }
+        }
+        $normalized = JsonValues::normalizeConditionsValue($decoded, true);
+        $found ??= self::find($normalized);
+        return $normalized;
+    }
+
+    /**
+     * Whether an attribute leaf has only keys an attribute compared with a value may
+     * have, a known operator if it is text, and no object anywhere, with a list of
+     * values that are not lists only as its value. Such a leaf is known, and
+     * normalizing it changes nothing.
+     *
+     * @param array<string|int, mixed> $leaf
+     */
+    private static function isPlainAttributeLeaf(array $leaf): bool
+    {
+        foreach ($leaf as $key => $item) {
+            if (!isset(self::PLAIN_KEYS[$key])) return false;
+            if (is_array($item)) {
+                if ($key !== 'value') return false;
+                foreach ($item as $value) if (is_array($value) || is_object($value)) return false;
+            } elseif (is_object($item)) {
+                return false;
+            }
+        }
+        $operator = $leaf['operator'] ?? null;
+        return !is_string($operator) || isset(self::OPERATORS[$operator]);
     }
 
     /**
