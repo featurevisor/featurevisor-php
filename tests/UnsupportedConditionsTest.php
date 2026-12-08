@@ -336,6 +336,24 @@ final class UnsupportedConditionsTest extends TestCase
         self::assertSame(['condition_unsupported', 'condition_unsupported'], self::codes($diagnostics));
     }
 
+    public function testAnObjectIsAnsweredAsItIsWhenMatched(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        $leaf = json_decode('{"attribute":"country","operator":"equals","value":"nl"}');
+        $group = json_decode('{"or":[{"attribute":"country","operator":"equals","value":"nl"}]}');
+        foreach ([$leaf, $group] as $conditions) {
+            self::assertTrue($match($conditions, ['country' => 'nl']));
+        }
+        $leaf->value = 'de';
+        $group->or[0]->value = 'de';
+        foreach ([$leaf, $group] as $conditions) {
+            self::assertFalse($match($conditions, ['country' => 'nl']));
+            self::assertTrue($match($conditions, ['country' => 'de']));
+        }
+        self::assertSame([], $diagnostics);
+    }
+
     public function testReportsHoldPastTheBoundOfTheChecksKept(): void
     {
         $diagnostics = [];
