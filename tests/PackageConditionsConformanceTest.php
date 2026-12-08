@@ -10,15 +10,16 @@ use PHPUnit\Framework\TestCase;
 /** Runs conformance/sdk-package-conditions.json: conditions in a package evaluation, as packages answer them. */
 final class PackageConditionsConformanceTest extends TestCase
 {
-    /** @return array<string, array{0: bool}> */
+    /** @return array<string, array{0: string}> */
     public function modes(): array
     {
-        // Each case's conditions as PHP arrays, and as objects, as JSON decodes them.
-        return ['arrays' => [false], 'objects' => [true]];
+        // Each case's conditions as PHP arrays, as objects, as JSON decodes them, and
+        // as JSON text, as Core writes them. Text stays as written.
+        return ['arrays' => ['arrays'], 'objects' => ['objects'], 'JSON text' => ['text']];
     }
 
     /** @dataProvider modes */
-    public function testEveryCase(bool $objects): void
+    public function testEveryCase(string $mode): void
     {
         $text = (string) file_get_contents(__DIR__.'/../conformance/sdk-package-conditions.json');
         $fixture = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
@@ -29,7 +30,10 @@ final class PackageConditionsConformanceTest extends TestCase
         $unsupported = 0;
         foreach ($fixture['cases'] as $index => $case) {
             $name = $case['name'];
-            $conditions = $objects ? $raw->cases[$index]->conditions : $case['conditions'];
+            $conditions = $mode === 'arrays' ? $case['conditions'] : $raw->cases[$index]->conditions;
+            if ($mode === 'text' && !is_string($conditions)) {
+                $conditions = json_encode($conditions, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            }
             $diagnostics = [];
             $f = Featurevisor::createFeaturevisor([
                 'datafile' => $fixture['datafile'],
