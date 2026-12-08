@@ -1210,6 +1210,15 @@ The next release is `4.2.0`. Composer derives the package version from the Git t
 - Tag it with a prefix of `v`, like `vX.Y.Z`
 - The Packagist workflow notifies [Packagist](https://packagist.org/packages/featurevisor/featurevisor-php) after the tag is pushed
 
+### Release notes for 4.2.0
+
+Changes in 4.2.0 that an application may notice:
+
+- Conditions written for a newer release than the SDK, such as an operator, a key or a `valueFrom` source it does not know, fail closed and report `condition_unsupported`, in definitions and in a package's conditions alike.
+- A comparison can read its other side through `valueFrom`, from the context, a global variable or a feature's variable, and in a package's conditions from its readers.
+- A variable comparison through a path holding a negative number, a fraction, a number past 2^53 or a part that is neither text nor a number failed the evaluation with reason `error`. It now reads nothing, so the comparison does not match. A path that is not compiled, or that names `__proto__`, `prototype` or `constructor`, still fails the evaluation.
+- Any other comparison lint refuses, which Core never writes, already did not match, and still never fails the evaluation.
+
 ## License
 
 MIT © [Fahad Heylaal](https://fahad19.com)
