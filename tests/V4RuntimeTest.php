@@ -312,11 +312,15 @@ final class V4RuntimeTest extends TestCase
         self::assertSame('matched', $f->getVariable('gate'));
         $f->close();
 
+        // A path part no list or object has reads nothing, so the comparison does not
+        // match, and the evaluation goes on rather than failing.
         foreach ([-1, 1.5, 9007199254740992, 9007199254740992.0, true, NAN, INF] as $part) {
             $invalid = $datafile;
             $invalid['variables']['gate']['conditions'][0]['path'] = [$part];
             $f = Featurevisor::createFeaturevisor(['datafile' => $invalid, 'logLevel' => 'fatal']);
-            self::assertSame(Evaluation::ERROR, $f->evaluateVariable('gate')['reason']);
+            $evaluation = $f->evaluateVariable('gate');
+            self::assertSame(Evaluation::CONDITIONS_UNMET, $evaluation['reason']);
+            self::assertSame('miss', $evaluation['variableValue']);
             $f->close();
         }
     }

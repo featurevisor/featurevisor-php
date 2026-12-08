@@ -25,24 +25,29 @@ final class ConditionsValueFromConformanceTest extends TestCase
         $text = (string) file_get_contents(__DIR__.'/../conformance/conditions-value-from.json');
         $fixture = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         $raw = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
-        self::assertSame(2, $fixture['version']);
-        self::assertCount(88, $fixture['cases']);
+        self::assertSame(3, $fixture['version']);
+        self::assertNotEmpty($fixture['cases']);
         self::assertCount(count($fixture['cases']), array_unique(array_column($fixture['cases'], 'name')));
         $groups = array_values(array_unique(array_column($fixture['cases'], 'group')));
-        self::assertSame(['unsupported', 'attribute', 'variable', 'feature', 'known', 'update'], $groups);
+        self::assertSame(['unsupported', 'attribute', 'variable', 'feature', 'known', 'malformed', 'update'], $groups);
 
         $updates = 0;
+        $cases = 0;
         foreach ($fixture['cases'] as $index => $case) {
             $name = $case['name'];
+            // Warnings the case tolerates, which an SDK may make any number of times, or never.
+            $tolerated = $case['tolerated'] ?? [];
             // Diagnostics go to the step running now: the case itself, then each of its updates.
             $step = (object) ['expected' => $case['expected'], 'unsupported' => [], 'others' => []];
             $datafile = $arrays ? $case['datafile'] : self::text($raw->cases[$index]->datafile);
             $f = Featurevisor::createFeaturevisor([
                 'datafile' => $datafile,
                 'logLevel' => 'warn',
-                'onDiagnostic' => static function (array $diagnostic) use ($step): void {
+                'onDiagnostic' => static function (array $diagnostic) use ($step, $tolerated): void {
                     if ($diagnostic['code'] === 'condition_unsupported') {
                         $step->unsupported[] = $diagnostic;
+                    } elseif ($diagnostic['level'] === 'warn' && in_array($diagnostic['code'], $tolerated, true)) {
+                        return;
                     // No other warning or error, except an error where the evaluation is one.
                     } elseif (!($diagnostic['level'] === 'error' && ($step->expected['reason'] ?? null) === 'error')) {
                         $step->others[] = $diagnostic['code'];
@@ -66,7 +71,9 @@ final class ConditionsValueFromConformanceTest extends TestCase
             self::assertSame([], $step->others, $name);
             if (!$arrays) self::assertSame($datafile, self::text($raw->cases[$index]->datafile), $name);
             $f->close();
+            $cases++;
         }
+        self::assertSame(count($fixture['cases']), $cases);
         self::assertSame(array_sum(array_map(static fn(array $case): int => count($case['updates'] ?? []), $fixture['cases'])), $updates);
         self::assertGreaterThan(0, $updates);
     }

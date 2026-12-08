@@ -1535,7 +1535,8 @@ class Featurevisor
 
     /**
      * A compiled path into a variable's value, Conditions::missingValue() where it
-     * reads nothing.
+     * reads nothing. A path that is not compiled, or names __proto__, prototype or
+     * constructor, fails the evaluation, as in JavaScript.
      *
      * @param mixed $value
      * @param mixed $path
@@ -1554,9 +1555,9 @@ class Featurevisor
                 && $part >= 0
                 && $part <= 9007199254740991
                 && floor((float) $part) === (float) $part;
-            if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) {
-                throw new \RuntimeException('Invalid variable requirement path');
-            }
+            // A negative number, a fraction or a part neither text nor a number reads nothing,
+            // so the comparison does not match rather than failing the evaluation.
+            if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) return $this->missing;
             $index = $isIndex ? (int) $part : null;
             if ($value instanceof \stdClass) {
                 if ($index !== null || !property_exists($value, $part)) return $this->missing;

@@ -521,6 +521,8 @@ The whole malformed selector evaluates to `false`, even under `not`, while other
 
 `condition_unsupported` is a `warn` diagnostic for conditions written for a newer release than the SDK, such as an operator or a `valueFrom` source it does not know. Its `details` contain `entityType`, `entityKey`, `construct`, naming what the SDK did not know, and the datafile's `featurevisorVersion`. It fires once per definition and datafile, and a package's conditions, such as a schema's, report it too, once per entry, set of readers and construct. The SDK remembers 4096 of those reports and then starts over, so conditions a package makes up at run time cannot grow its memory, and a construct may report once more after that. The whole conditions block that holds the construct evaluates to `false`, even under `not`, as a parse failure does. Upgrade the SDK, or keep the construct out of the datafile with [`engines`](https://featurevisor.com/docs/targets/#applications-on-older-sdks) on its target.
 
+A comparison written wrongly, such as one with no `operator`, a group whose value is not a list, or a negative number or a fraction in a variable's `path`, does not match and never fails the evaluation: the next rule is tried, and `not` around it matches.
+
 Dependency cycles fail the whole evaluation with reason `error`. SDK evaluation errors return the ordinary false or `null` result, and other entities keep working.
 
 ## Evaluation details
