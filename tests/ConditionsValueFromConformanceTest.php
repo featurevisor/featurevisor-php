@@ -26,7 +26,7 @@ final class ConditionsValueFromConformanceTest extends TestCase
         $fixture = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         $raw = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
         self::assertSame(1, $fixture['version']);
-        self::assertCount(80, $fixture['cases']);
+        self::assertCount(81, $fixture['cases']);
         $groups = array_values(array_unique(array_column($fixture['cases'], 'group')));
         self::assertSame(['unsupported', 'attribute', 'variable', 'feature', 'known'], $groups);
 
