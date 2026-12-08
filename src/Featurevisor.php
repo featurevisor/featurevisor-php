@@ -41,6 +41,12 @@ class Featurevisor
     /** @var array<string, true> The package constructs reported for the current datafile. */
     private array $packageReports = [];
     private int $evaluationGeneration = 0;
+    /**
+     * Definitions as normalized, by kind and key, and under attributeOnly, whether a
+     * segment's conditions read attributes alone, so it needs no dependency session.
+     *
+     * @var array<string, array<string, mixed>>
+     */
     private array $entityCache = [];
     private ?array $dependencyIndex = null;
     private ModulesManager $modulesManager;
@@ -207,8 +213,14 @@ class Featurevisor
             }
 
             if ($replace) $this->entityCache = [];
-            else foreach (['features', 'segments', 'variables'] as $kind) {
-                foreach ($incomingDatafile[$kind] ?? [] as $key => $_) unset($this->entityCache[$kind][$key]);
+            else {
+                foreach (['features', 'segments', 'variables'] as $kind) {
+                    foreach ($incomingDatafile[$kind] ?? [] as $key => $_) unset($this->entityCache[$kind][$key]);
+                }
+                // Only segments evaluated since have an answer kept, usually far fewer than an update brings.
+                foreach ($this->entityCache['attributeOnly'] ?? [] as $key => $_) {
+                    if (isset($incomingDatafile['segments'][$key])) unset($this->entityCache['attributeOnly'][$key]);
+                }
             }
             $this->datafile = $storedDatafile;
             $this->evaluationGeneration++;
@@ -875,7 +887,6 @@ class Featurevisor
      */
     private function answerPackageConditions($conditions, array $dependencies, array $readers, string $type, ?string $key): bool
     {
-        // Names as given, so a call builds nothing to sort. One reader, the usual case, is its own name.
         if (is_array($conditions)) {
             // Arrays have no identity, so they are checked on each call and answered as given.
             $found = Internal\Supported::find($conditions, $readers === [] ? null : $readers) ?? '';
@@ -883,6 +894,7 @@ class Featurevisor
             $this->reportPackageUnsupported($type, $key, $readers, $found);
             return false;
         }
+        // Names as given, so a call builds nothing to sort. One reader, the usual case, is its own name.
         $names = $readers === [] ? '' : (count($readers) === 1 ? (string) array_key_first($readers) : implode("\0", array_keys($readers)));
         if (is_string($conditions)) {
             $check = $this->packageTexts[$conditions] ?? null;
@@ -1275,10 +1287,13 @@ class Featurevisor
         if ($conditions === '*') return true;
         if (is_string($conditions)) {
             $segment = $this->getSegment($conditions);
-            if ($segment !== null && self::attributeOnlyConditions($segment['conditions'] ?? null)) {
+            if ($segment === null) return false;
+            // Whether a segment reads attributes alone is worked out once, and kept beside its
+            // parsed conditions until an update replaces it.
+            if ($this->entityCache['attributeOnly'][$conditions] ??= self::attributeOnlyConditions($segment['conditions'] ?? null)) {
                 return $this->matchConditions($segment['conditions'] ?? null, $dependencies);
             }
-            return $segment !== null && $dependencies['__featurevisorSession']->segment(
+            return $dependencies['__featurevisorSession']->segment(
                 $conditions, fn(): bool => $this->matchConditions($segment['conditions'] ?? null, $dependencies)
             );
         }

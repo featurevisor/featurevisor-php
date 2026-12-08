@@ -77,6 +77,41 @@ final class EvaluationPerformanceContractTest extends TestCase
         self::assertSame([], $this->expressionCache($sdk));
     }
 
+    public function testSegmentKeepsWhetherItReadsAttributesAloneUntilAnUpdateReplacesIt(): void
+    {
+        $datafile = static fn(string $revision, array $segments): array => [
+            'schemaVersion' => '4',
+            'revision' => $revision,
+            'segments' => $segments,
+            'features' => [
+                'enabled' => [
+                    'bucketBy' => 'userId',
+                    'traffic' => [['key' => 'local', 'conditions' => 'local', 'percentage' => 100000]],
+                ],
+            ],
+            'variables' => ['home' => ['type' => 'string', 'defaultValue' => 'nl']],
+        ];
+        $country = ['conditions' => [['attribute' => 'country', 'operator' => 'equals', 'value' => 'nl']]];
+        $sdk = Featurevisor::createFeaturevisor(['datafile' => $datafile('1', ['local' => $country]), 'logLevel' => 'fatal']);
+        $context = ['country' => 'nl', 'userId' => 'user-1'];
+        self::assertTrue($sdk->isEnabled('enabled', $context));
+        self::assertTrue($sdk->isEnabled('enabled', $context));
+        self::assertSame(['local' => true], $this->expressionCache($sdk)['attributeOnly']);
+
+        // A partial update that replaces the segment works its answer out again.
+        $home = ['conditions' => [['attribute' => 'country', 'operator' => 'equals', 'valueFrom' => ['variable' => 'home']]]];
+        self::assertTrue($sdk->setDatafile($datafile('2', ['local' => $home])));
+        self::assertSame([], $this->expressionCache($sdk)['attributeOnly']);
+        self::assertTrue($sdk->isEnabled('enabled', $context));
+        self::assertFalse($sdk->isEnabled('enabled', ['country' => 'de', 'userId' => 'user-1']));
+        self::assertSame(['local' => false], $this->expressionCache($sdk)['attributeOnly']);
+
+        // One that leaves it alone keeps it.
+        self::assertTrue($sdk->setDatafile(['schemaVersion' => '4', 'revision' => '3', 'segments' => ['other' => $country], 'features' => []]));
+        self::assertSame(['local' => false], $this->expressionCache($sdk)['attributeOnly']);
+        $sdk->close();
+    }
+
     public function testStableEvaluationCallablesRemainLiveAcrossDatafileReplacement(): void
     {
         $sdk = Featurevisor::createFeaturevisor(['datafile' => $this->datafile(), 'logLevel' => 'fatal']);
