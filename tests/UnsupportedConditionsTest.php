@@ -31,8 +31,11 @@ final class UnsupportedConditionsTest extends TestCase
         ], 'features' => $features, 'variables' => []];
     }
 
-    /** @param array<int, array<string, mixed>> $diagnostics */
-    private static function instance(array $datafile, array &$diagnostics): Featurevisor
+    /**
+     * @param array<string, mixed>|string $datafile
+     * @param array<int, array<string, mixed>> $diagnostics
+     */
+    private static function instance($datafile, array &$diagnostics): Featurevisor
     {
         return Featurevisor::createFeaturevisor([
             'datafile' => $datafile,
@@ -224,6 +227,39 @@ final class UnsupportedConditionsTest extends TestCase
         self::assertSame(['or' => []], $evaluation['conditions']);
     }
 
+    public function testAnEmptyObjectIsAConstructThisSdkDoesNotKnowWhereverJsonDecodesIt(): void
+    {
+        $context = ['userId' => 'user-1'];
+        $rule = static fn($conditions): array => self::datafile(['subject' => self::flag($conditions)]);
+        $datafiles = [
+            'stringified in a rule' => $rule('{"not":[{}]}'),
+            'an object in a datafile given as JSON' => json_encode($rule(json_decode('{"not":[{}]}'))),
+            'alone, stringified' => $rule('{}'),
+        ];
+        foreach ($datafiles as $name => $datafile) {
+            $diagnostics = [];
+            $f = self::instance($datafile, $diagnostics);
+            self::assertFalse($f->isEnabled('subject', $context), $name);
+            self::assertSame(['condition_unsupported'], self::codes($diagnostics), $name);
+            self::assertSame('comparison ', $diagnostics[0]['details']['construct'], $name);
+        }
+        // A schema "2" force entry of one empty object forced the flag on for everyone, as an empty list does.
+        $legacy = ['schemaVersion' => '2', 'revision' => '1', 'segments' => [], 'features' => ['subject' => [
+            'bucketBy' => 'userId', 'traffic' => [], 'force' => [['conditions' => '[{}]', 'enabled' => true]],
+        ]]];
+        foreach (['stringified' => $legacy, 'in a datafile given as JSON' => json_encode(array_replace_recursive($legacy,
+            ['features' => ['subject' => ['force' => [['conditions' => [new \stdClass()]]]]]]))] as $name => $datafile) {
+            $diagnostics = [];
+            $f = self::instance($datafile, $diagnostics);
+            self::assertFalse($f->isEnabled('subject', $context), $name);
+            self::assertSame(['condition_unsupported'], self::codes($diagnostics), $name);
+        }
+        // Arrays cannot tell an empty object from an empty list, so a datafile given as arrays reads one as a list.
+        $diagnostics = [];
+        self::assertTrue(self::instance($rule(['not' => [[]]]), $diagnostics)->isEnabled('subject', $context));
+        self::assertSame([], $diagnostics);
+    }
+
     /** @param array<int, array<string, mixed>> $diagnostics @return array<string, callable> */
     private static function packageApi(array &$diagnostics): array
     {
@@ -287,6 +323,17 @@ final class UnsupportedConditionsTest extends TestCase
         // Objects as JSON decodes them nest in the engine's shape.
         self::assertTrue($match(json_decode('{"or":[{"attribute":"country","operator":"equals","valueFrom":{"attribute":"home"}}]}'),
             ['country' => 'nl', 'home' => 'nl']));
+    }
+
+    public function testAnEmptyObjectInAPackagesConditionsFailsClosed(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        foreach (['{"not":[{}]}', '{}', ' [{}]'] as $text) {
+            self::assertFalse($match($text, [], ['key' => 'a']), $text);
+            self::assertFalse($match(json_decode($text), [], ['key' => 'b']), $text);
+        }
+        self::assertSame(['condition_unsupported', 'condition_unsupported'], self::codes($diagnostics));
     }
 
     public function testReportsHoldPastTheBoundOfTheChecksKept(): void

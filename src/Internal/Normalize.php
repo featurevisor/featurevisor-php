@@ -43,7 +43,8 @@ final class Normalize
                     return new InvalidConditions();
                 }
             }
-            if (!is_array($conditions)) return $conditions;
+            // An object reaching here is one that would read as a list, such as {}.
+            if (!is_array($conditions) && !$conditions instanceof \stdClass) return $conditions;
             $found = Supported::find($conditions);
             if ($found === null) return $conditions;
             $unsupported ??= $found;
