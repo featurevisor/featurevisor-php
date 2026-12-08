@@ -8,10 +8,11 @@ use Featurevisor\Internal\Supported;
 use PHPUnit\Framework\TestCase;
 
 /**
- * The unknown check's fast paths answer as its full walk does. Conditions parsed
- * from JSON, every leaf below alone, in lists and in groups, are normalized and
- * checked in one walk as they are in two, and as a walk that takes no shortcut
- * checks them.
+ * The unknown check's fast paths answer as its full walk does. Every leaf below is
+ * checked by Supported and by a walk that takes no shortcut, alone, in lists and in
+ * groups, as arrays and as objects built in code, with several sets of readers, and
+ * conditions parsed from JSON are normalized and checked in one walk as they are in
+ * two.
  */
 final class SupportedFastPathsTest extends TestCase
 {
@@ -72,6 +73,25 @@ final class SupportedFastPathsTest extends TestCase
         $list = $value === [] || array_keys($value) === range(0, count($value) - 1);
         $mapped = array_map([self::class, 'toObjects'], $value);
         return $list ? $mapped : (object) $mapped;
+    }
+
+    public function testFindAnswersAsTheWalkWithoutShortcuts(): void
+    {
+        $reader = static fn(string $path) => Conditions::missingValue();
+        $sets = [null, ['input'], ['input', 'other'], ['other', 'input'], ['operator', 'input'], ['input', 'value'],
+            ['attribute'], ['variable', 'input'], ['and']];
+        $checked = 0;
+        foreach (self::leaves() as $leaf) {
+            foreach (self::forms($leaf) as $form) {
+                foreach ($sets as $names) {
+                    $readers = $names === null ? null : array_fill_keys($names, $reader);
+                    $expected = self::reference($form, $readers);
+                    self::assertSame($expected, Supported::find($form, $readers), json_encode([$form, $names]));
+                    $checked++;
+                }
+            }
+        }
+        self::assertGreaterThan(50000, $checked);
     }
 
     public function testConditionsFromJsonAreNormalizedAndCheckedAsInTwoWalks(): void

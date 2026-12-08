@@ -79,10 +79,19 @@ final class Supported
                     break;
                 }
                 if (is_array($item)) {
-                    // An attribute compared with a value, the most common leaf, is known without
-                    // a call when it has only those keys and its operator is known.
-                    if (isset($item['attribute']) && count($item) === 3 && array_key_exists('value', $item)
-                        && is_string($operator = $item['operator'] ?? null) && isset(self::OPERATORS[$operator])) continue;
+                    // A comparison, the most common leaf, is known without a call when it has
+                    // only an attribute, or one reader's key, beside an operator it knows and
+                    // a value or nothing. A reader named operator or value could take those,
+                    // so then the call decides.
+                    $count = count($item);
+                    if (($count === 3 ? array_key_exists('value', $item) : $count === 2)
+                        && is_string($operator = $item['operator'] ?? null) && isset(self::OPERATORS[$operator])) {
+                        if (isset($item['attribute'])) continue;
+                        if ($readers !== null && !isset($readers['operator']) && !isset($readers['value'])) {
+                            foreach ($item as $key => $_) if ($key !== 'operator' && $key !== 'value') break;
+                            if (isset($readers[$key])) continue;
+                        }
+                    }
                 } elseif (!$item instanceof \stdClass) {
                     // Segment keys and other values that are not objects keep their answers.
                     continue;
@@ -94,8 +103,16 @@ final class Supported
         }
         // A package's leaves next, when it has readers. A reader's key beside another kind's
         // is unknown whichever is found first.
-        $own = $readers === null ? null : self::readerKey($conditions, $readers);
-        if ($own !== null) return self::leaf($conditions, self::READER_KEYS, $own, $readers);
+        if ($readers !== null) {
+            foreach ($readers as $own => $_) {
+                if (!array_key_exists($own, $conditions)) continue;
+                // A reader's key with an operator it knows, and a value or nothing, has no other key.
+                $count = count($conditions);
+                if ($own !== 'operator' && $own !== 'value' && ($count === 3 ? array_key_exists('value', $conditions) : $count === 2)
+                    && is_string($operator = $conditions['operator'] ?? null) && isset(self::OPERATORS[$operator])) return null;
+                return self::leaf($conditions, self::READER_KEYS, (string) $own, $readers);
+            }
+        }
         $group = array_key_exists('and', $conditions) ? 'and'
             : (array_key_exists('or', $conditions) ? 'or' : (array_key_exists('not', $conditions) ? 'not' : null));
         if ($group !== null) {
