@@ -12,7 +12,15 @@ use PHPUnit\Framework\TestCase;
  */
 final class ConditionsValueFromConformanceTest extends TestCase
 {
-    public function testEveryCase(): void
+    /** @return array<string, array{0: bool}> */
+    public function modes(): array
+    {
+        // Each datafile as JSON text, and as PHP arrays, as json_decode with true gives it.
+        return ['JSON text' => [false], 'arrays' => [true]];
+    }
+
+    /** @dataProvider modes */
+    public function testEveryCase(bool $arrays): void
     {
         $text = (string) file_get_contents(__DIR__.'/../conformance/conditions-value-from.json');
         $fixture = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
@@ -25,7 +33,7 @@ final class ConditionsValueFromConformanceTest extends TestCase
         foreach ($fixture['cases'] as $index => $case) {
             $name = $case['name'];
             $diagnostics = [];
-            $datafile = json_encode($raw->cases[$index]->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            $datafile = $arrays ? $case['datafile'] : json_encode($raw->cases[$index]->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
             $f = Featurevisor::createFeaturevisor([
                 'datafile' => $datafile,
                 'logLevel' => 'warn',
@@ -59,7 +67,7 @@ final class ConditionsValueFromConformanceTest extends TestCase
             $others = array_filter($diagnostics, static fn(array $item): bool => $item['code'] !== 'condition_unsupported'
                 && !($item['level'] === 'error' && ($expected['reason'] ?? null) === 'error'));
             self::assertSame([], array_column($others, 'code'), $name);
-            self::assertSame($datafile, json_encode($raw->cases[$index]->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), $name);
+            if (!$arrays) self::assertSame($datafile, json_encode($raw->cases[$index]->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), $name);
             $f->close();
         }
     }
