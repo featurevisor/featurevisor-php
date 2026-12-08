@@ -100,6 +100,8 @@ final class V4RuntimeTest extends TestCase
                 $options,
                 ['datafile' => $datafile]
             ));
+            // A datafile that fails to load must never pass as an evaluation error.
+            self::assertSame($case['datafile']['revision'], $featurevisor->getRevision(), $case['name'].' datafile loaded');
 
             for ($attempt = 1; $attempt <= 2; $attempt++) {
                 $context = $case['context'] ?? [];
