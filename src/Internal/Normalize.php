@@ -6,7 +6,9 @@ final class Normalize
 {
     public static function isList($value): bool
     {
-        return is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
+        // PHP 8.1 tells a list without building its keys, which the engine asks of every list and group.
+        return is_array($value) && (PHP_VERSION_ID >= 80100 ? array_is_list($value) // @phpstan-ignore function.notFound
+            : ($value === [] || array_keys($value) === range(0, count($value) - 1)));
     }
 
     public static function legacy($value, bool $features = false)
