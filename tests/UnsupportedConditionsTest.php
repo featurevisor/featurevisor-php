@@ -325,6 +325,31 @@ final class UnsupportedConditionsTest extends TestCase
             ['country' => 'nl', 'home' => 'nl']));
     }
 
+    public function testAnArrayAnEntryGivesAgainIsCheckedAgainWhenItDiffers(): void
+    {
+        $diagnostics = [];
+        $match = self::packageApi($diagnostics)['matchConditions'];
+        $known = [self::DUTCH, ['not' => [['attribute' => 'plan', 'operator' => 'equals', 'value' => 'free']]]];
+        $unknown = $known;
+        $unknown[1]['not'][0]['operator'] = 'nearly';
+        $context = ['country' => 'nl', 'plan' => 'pro'];
+        foreach ([[$known, true], [$unknown, false], [$known, true], [json_decode((string) json_encode($known), true), true],
+            [$unknown, false]] as $index => [$conditions, $expected]) {
+            self::assertSame($expected, $match($conditions, $context, ['key' => 'a']), "call $index");
+        }
+        // Values are read from the array given, which an equal array kept for the entry never stands in for.
+        $german = $known;
+        $german[0]['value'] = 'de';
+        self::assertFalse($match($german, $context, ['key' => 'a']));
+        self::assertTrue($match($german, ['country' => 'de', 'plan' => 'pro'], ['key' => 'a']));
+        // Another entry keeps its own.
+        self::assertFalse($match($unknown, $context, ['key' => 'b']));
+        self::assertSame([['type' => 'package', 'key' => 'a'], ['type' => 'package', 'key' => 'b']], array_map(
+            static fn(array $item): array => ['type' => $item['details']['entityType'], 'key' => $item['details']['entityKey']],
+            $diagnostics
+        ));
+    }
+
     public function testAnEmptyObjectInAPackagesConditionsFailsClosed(): void
     {
         $diagnostics = [];

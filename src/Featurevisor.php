@@ -29,15 +29,17 @@ class Featurevisor
     /** @var array<string, mixed> */
     private array $expressionCache;
     /**
-     * Bounds the checks kept for conditions a package makes up at run time, by text
-     * and by object each. Past it, new conditions are parsed and checked on each
-     * call. Nothing is cleared until the datafile changes.
+     * Bounds the checks kept for conditions a package makes up at run time, by text,
+     * by object and by entry each. Past it, new conditions are parsed and checked on
+     * each call. Nothing is cleared until the datafile changes.
      */
     private const PACKAGE_CHECKS_LIMIT = 4096;
     /** @var array<string, Internal\PackageCheck> A package's conditions as JSON text, parsed and checked once per text. */
     private array $packageTexts = [];
     /** @var array<int, Internal\PackageCheck> A package's conditions given as objects, checked once per object. */
     private array $packageObjects = [];
+    /** @var array<string, Internal\PackageCheck> The conditions each package entry last gave as an array, checked once while given again. */
+    private array $packageArrays = [];
     /** @var array<string, true> The package constructs reported for the current datafile. */
     private array $packageReports = [];
     private int $evaluationGeneration = 0;
@@ -228,6 +230,7 @@ class Featurevisor
             $this->expressionCache = [];
             $this->packageTexts = [];
             $this->packageObjects = [];
+            $this->packageArrays = [];
             $this->packageReports = [];
             foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
 
@@ -411,6 +414,7 @@ class Featurevisor
         $this->expressionCache = [];
         $this->packageTexts = [];
         $this->packageObjects = [];
+        $this->packageArrays = [];
         $this->packageReports = [];
         $this->regexCache = [];
         $this->emitter->clearAll();
@@ -877,26 +881,30 @@ class Featurevisor
      * default, are parsed and checked once per text for the datafile, and a bare
      * segment key stays a key. Objects, as JSON decodes them, are checked once per
      * object, held so no other object takes their id, and answered as they are on
-     * each call, so a change to one is read. Each check is kept per set of reader
-     * names as given, a later call costing one lookup. Arrays have no identity, so
-     * they are checked on each call. A segment failing closed anywhere in the block
-     * fails the whole block, even under not.
+     * each call, so a change to one is read. Arrays have no identity, so each entry
+     * keeps the last array it gave, and an array equal to it, which === tells at
+     * once when it is the same array, is not checked again. Each check is kept per
+     * set of reader names as given, a later call costing one lookup. A segment
+     * failing closed anywhere in the block fails the whole block, even under not.
      *
      * @param mixed $conditions
      * @param array<string, callable> $readers
      */
     private function answerPackageConditions($conditions, array $dependencies, array $readers, string $type, ?string $key): bool
     {
-        if (is_array($conditions)) {
-            // Arrays have no identity, so they are checked on each call and answered as given.
-            $found = Internal\Supported::find($conditions, $readers === [] ? null : $readers) ?? '';
-            if ($found === '') return $this->conditionsAreMatched($conditions, $dependencies, $readers === [] ? null : $readers);
-            $this->reportPackageUnsupported($type, $key, $readers, $found);
-            return false;
-        }
         // Names as given, so a call builds nothing to sort. One reader, the usual case, is its own name.
         $names = $readers === [] ? '' : (count($readers) === 1 ? (string) array_key_first($readers) : implode("\0", array_keys($readers)));
-        if (is_string($conditions)) {
+        if (is_array($conditions)) {
+            $entry = $type."\n".($key ?? "\0");
+            $check = $this->packageArrays[$entry] ?? null;
+            // Equal arrays hold the same constructs, and are answered as given.
+            if ($check === null || $check->conditions !== $conditions) {
+                $check = new Internal\PackageCheck($conditions);
+                if (isset($this->packageArrays[$entry]) || count($this->packageArrays) < self::PACKAGE_CHECKS_LIMIT) {
+                    $this->packageArrays[$entry] = $check;
+                }
+            }
+        } elseif (is_string($conditions)) {
             $check = $this->packageTexts[$conditions] ?? null;
             if ($check === null) {
                 $text = ltrim($conditions);
@@ -918,7 +926,7 @@ class Featurevisor
         } else {
             return $this->conditionsAreMatched($conditions, $dependencies);
         }
-        $found = $check->found($readers, $names);
+        $found = $check->found[$names] ?? $check->found($readers, $names);
         if ($found !== '') {
             $this->reportPackageUnsupported($type, $key, $readers, $found);
             return false;
