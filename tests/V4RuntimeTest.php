@@ -133,7 +133,7 @@ final class V4RuntimeTest extends TestCase
     public function testCanonicalFeatureAndVariableRequirementGroups(): void
     {
         $fixture = $this->fixture('sdk-v3.json');
-        self::assertSame(15, $fixture['version']);
+        self::assertSame(16, $fixture['version']);
 
         foreach ($fixture['requiredFeatureGroups'] as $group) {
             foreach ($fixture['requiredFeatureGroupInputs'] as $index => $input) {
