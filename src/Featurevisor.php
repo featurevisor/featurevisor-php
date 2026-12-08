@@ -294,7 +294,8 @@ class Featurevisor
         $raw = $this->datafile[$name][$key] ?? null;
         if (!is_array($raw)) return null;
         $kind = ['segments' => 'segment', 'features' => 'feature', 'variables' => 'variable'][$name];
-        [$value, $errors] = Internal\Normalize::entity($kind, $key, $raw);
+        $version = $this->datafile['featurevisorVersion'] ?? null;
+        [$value, $errors] = Internal\Normalize::entity($kind, $key, $raw, false, is_string($version) ? $version : null);
         $this->entityCache[$name][$key] = $value;
         foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
         return $value;
