@@ -72,7 +72,8 @@ final class EvaluationSession
         }
         $value = $evaluate();
         if ($key !== null && $fingerprint === $this->fingerprint($identity, $requester, $options)) {
-            if ($borrowed) $this->memo[$key] = ['variableValue' => $value];
+            // A variable with no value is kept too, so a second comparison reading it evaluates nothing.
+            if ($borrowed || $value === Conditions::missingValue()) $this->memo[$key] = ['variableValue' => $value];
             else {
                 try {
                     self::canonical($value);

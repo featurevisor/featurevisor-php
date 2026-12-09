@@ -28,9 +28,29 @@ class Featurevisor
     private array $regexCache;
     /** @var array<string, mixed> */
     private array $expressionCache;
-    /** @var array<string, mixed> A package's conditions as JSON text, parsed once per text for the current datafile. */
-    private array $packageConditions = [];
+    /**
+     * Bounds each memory of a package's conditions: the checks kept by text, by
+     * object and by entry, and the reports made. A memory that reaches it is cleared
+     * and starts over, so conditions a package makes up at run time cannot grow it,
+     * and a construct reports again at most once each time its memory starts over.
+     * Every memory is cleared when the datafile changes.
+     */
+    private const PACKAGE_CHECKS_LIMIT = 4096;
+    /** @var array<string, Internal\PackageCheck> A package's conditions as JSON text, parsed and checked once per text. */
+    private array $packageTexts = [];
+    /** @var array<int, Internal\PackageCheck> A package's conditions given as objects, checked once per object. */
+    private array $packageObjects = [];
+    /** @var array<string, Internal\PackageCheck> The conditions each package entry last gave as an array, checked once while given again. */
+    private array $packageArrays = [];
+    /** @var array<string, true> The package constructs reported for the current datafile. */
+    private array $packageReports = [];
     private int $evaluationGeneration = 0;
+    /**
+     * Definitions as normalized, by kind and key, and under attributeOnly, whether a
+     * segment's conditions read attributes alone, so it needs no dependency session.
+     *
+     * @var array<string, array<string, mixed>>
+     */
     private array $entityCache = [];
     private ?array $dependencyIndex = null;
     private ModulesManager $modulesManager;
@@ -44,6 +64,8 @@ class Featurevisor
     private Closure $regexResolver;
     private Closure $diagnosticReporter;
     private Closure $segmentResolver;
+    /** Conditions::missingValue(), for a read that found nothing. */
+    private object $missing;
     private bool $closed;
 
     /**
@@ -80,10 +102,10 @@ class Featurevisor
         $this->onDiagnostic = $options['onDiagnostic'] ?? null;
         $this->moduleDiagnosticSubscriptions = [];
         $this->closed = false;
+        $this->missing = Conditions::missingValue();
         $this->datafile = self::EMPTY_DATAFILE;
         $this->regexCache = [];
         $this->expressionCache = [];
-        $this->packageConditions = [];
         $this->modulesManager = ModulesManager::createFromOptions([
             'modules' => $options['modules'] ?? [],
             'reportDiagnostic' => function(array $diagnostic, ?array $module = null): void {
@@ -195,14 +217,23 @@ class Featurevisor
             }
 
             if ($replace) $this->entityCache = [];
-            else foreach (['features', 'segments', 'variables'] as $kind) {
-                foreach ($incomingDatafile[$kind] ?? [] as $key => $_) unset($this->entityCache[$kind][$key]);
+            else {
+                foreach (['features', 'segments', 'variables'] as $kind) {
+                    foreach ($incomingDatafile[$kind] ?? [] as $key => $_) unset($this->entityCache[$kind][$key]);
+                }
+                // Only segments evaluated since have an answer kept, usually far fewer than an update brings.
+                foreach ($this->entityCache['attributeOnly'] ?? [] as $key => $_) {
+                    if (isset($incomingDatafile['segments'][$key])) unset($this->entityCache['attributeOnly'][$key]);
+                }
             }
             $this->datafile = $storedDatafile;
             $this->evaluationGeneration++;
             $this->regexCache = [];
             $this->expressionCache = [];
-            $this->packageConditions = [];
+            $this->packageTexts = [];
+            $this->packageObjects = [];
+            $this->packageArrays = [];
+            $this->packageReports = [];
             foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
 
             if ($details !== null) {
@@ -294,7 +325,8 @@ class Featurevisor
         $raw = $this->datafile[$name][$key] ?? null;
         if (!is_array($raw)) return null;
         $kind = ['segments' => 'segment', 'features' => 'feature', 'variables' => 'variable'][$name];
-        [$value, $errors] = Internal\Normalize::entity($kind, $key, $raw);
+        $version = $this->datafile['featurevisorVersion'] ?? null;
+        [$value, $errors] = Internal\Normalize::entity($kind, $key, $raw, false, is_string($version) ? $version : null);
         $this->entityCache[$name][$key] = $value;
         foreach ($errors as $diagnostic) $this->reportDiagnostic($diagnostic);
         return $value;
@@ -382,7 +414,10 @@ class Featurevisor
         $this->modulesManager->closeAll();
         $this->moduleDiagnosticSubscriptions = [];
         $this->expressionCache = [];
-        $this->packageConditions = [];
+        $this->packageTexts = [];
+        $this->packageObjects = [];
+        $this->packageArrays = [];
+        $this->packageReports = [];
         $this->regexCache = [];
         $this->emitter->clearAll();
     }
@@ -644,15 +679,12 @@ class Featurevisor
             $dependencies = $this->getEvaluationDependencies($context);
             $session = $dependencies['__featurevisorSession'] ?? new EvaluationSession();
             $dependencies['__featurevisorSession'] = $session;
-            $walker = new Internal\PackageConditions(
-                $options['readers'] ?? [],
-                fn($leaf): bool => $this->matchConditions($leaf, $dependencies),
-                $this->regexResolver,
-                fn(string $text) => $this->parsePackageConditions($text)
-            );
+            $readers = is_array($options['readers'] ?? null) ? $options['readers'] : [];
             $root = ['type' => $type];
             if ($key !== null) $root['__featurevisorEntryKey'] = $key;
-            return $session->run($root, false, fn(): array => ['matched' => $walker->matches($conditions)])['matched'];
+            return $session->run($root, false, fn(): array => [
+                'matched' => $this->answerPackageConditions($conditions, $dependencies, $readers, $type, $key),
+            ])['matched'];
         } catch (\Throwable $error) {
             $this->reportDiagnostic([
                 'level' => 'error',
@@ -694,7 +726,7 @@ class Featurevisor
         $root = ['type' => $type];
         if ($key !== null) $root['__featurevisorEntryKey'] = $key;
         // One session for every condition the package answers in this evaluation.
-        return $session->run($root, false, function () use ($dependencies, $root, $key, $session, $callback, $report): array {
+        return $session->run($root, false, function () use ($dependencies, $root, $type, $key, $session, $callback, $report): array {
             $options = array_merge($dependencies, $root, ['key' => $key]);
             try {
                 $evaluated = $this->modulesManager->runBeforeEvaluationModules($options);
@@ -712,15 +744,10 @@ class Featurevisor
             }
             $scope = new PackageEvaluationScope(
                 is_array($evaluated['context'] ?? null) ? $evaluated['context'] : [],
-                function ($conditions, array $readers) use ($evaluated, $report): bool {
+                // Each call reads through its own readers, never kept in the options the evaluation shares.
+                function ($conditions, array $readers) use ($evaluated, $report, $type, $key): bool {
                     try {
-                        $walker = new Internal\PackageConditions(
-                            $readers,
-                            fn($leaf): bool => $this->matchConditions($leaf, $evaluated),
-                            $this->regexResolver,
-                            fn(string $text) => $this->parsePackageConditions($text)
-                        );
-                        return $walker->matches($conditions);
+                        return $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
                     } catch (\Throwable $error) {
                         $report('matchConditions failed', $error);
                         return false;
@@ -851,30 +878,108 @@ class Featurevisor
     }
 
     /**
-     * A package's conditions as JSON text, parsed once per text for the current
-     * datafile. Text that does not parse is reported on every call, as
-     * JavaScript does, never kept, and the exception goes on to the caller.
+     * Whether a package's conditions match, answered by the one engine with the
+     * package's readers. Conditions written as JSON text, as Core writes them by
+     * default, are parsed and checked once per text for the datafile, and a bare
+     * segment key stays a key. Objects, as JSON decodes them, are checked once per
+     * object, held so no other object takes their id, and answered as they are on
+     * each call, so a change to one is read. Arrays have no identity, so each entry
+     * keeps the last array it gave, and an array equal to it, which === tells at
+     * once when it is the same array, is not checked again. Each check is kept per
+     * set of reader names as given, a later call costing one lookup. A segment
+     * failing closed anywhere in the block fails the whole block, even under not.
+     *
+     * @param mixed $conditions
+     * @param array<string, callable> $readers
+     */
+    private function answerPackageConditions($conditions, array $dependencies, array $readers, string $type, ?string $key): bool
+    {
+        // Names as given, so a call builds nothing to sort. One reader, the usual case, is its own name.
+        $names = $readers === [] ? '' : (count($readers) === 1 ? (string) array_key_first($readers) : implode("\0", array_keys($readers)));
+        if (is_array($conditions)) {
+            $entry = $type."\n".($key ?? "\0");
+            $check = $this->packageArrays[$entry] ?? null;
+            // Equal arrays hold the same constructs, and are answered as given.
+            if ($check === null || $check->conditions !== $conditions) {
+                $check = new Internal\PackageCheck($conditions);
+                if (!isset($this->packageArrays[$entry]) && count($this->packageArrays) >= self::PACKAGE_CHECKS_LIMIT) $this->packageArrays = [];
+                $this->packageArrays[$entry] = $check;
+            }
+        } elseif (is_string($conditions)) {
+            $check = $this->packageTexts[$conditions] ?? null;
+            if ($check === null) {
+                $text = ltrim($conditions);
+                if ($text === '' || strpos('{["', $text[0]) === false) return $this->conditionsAreMatched($conditions, $dependencies);
+                try {
+                    $check = new Internal\PackageCheck($this->parsePackageConditions($conditions, $text));
+                } catch (\JsonException $error) {
+                    return false;
+                }
+                if (count($this->packageTexts) >= self::PACKAGE_CHECKS_LIMIT) $this->packageTexts = [];
+                $this->packageTexts[$conditions] = $check;
+            }
+        } elseif ($conditions instanceof \stdClass) {
+            $id = spl_object_id($conditions);
+            $check = $this->packageObjects[$id] ?? null;
+            if ($check === null) {
+                $check = new Internal\PackageCheck($conditions);
+                if (count($this->packageObjects) >= self::PACKAGE_CHECKS_LIMIT) $this->packageObjects = [];
+                $this->packageObjects[$id] = $check;
+            }
+        } else {
+            return $this->conditionsAreMatched($conditions, $dependencies);
+        }
+        $found = $check->found[$names] ?? $check->found($readers, $names);
+        if ($found !== '') {
+            $this->reportPackageUnsupported($type, $key, $readers, $found);
+            return false;
+        }
+        return $this->conditionsAreMatched($check->conditions, $dependencies, $readers === [] ? null : $readers);
+    }
+
+    /**
+     * Reports a package's conditions holding a construct neither this SDK nor the
+     * readers know, once for each entry, set of readers apart from their order and
+     * construct, until the datafile changes or the reports start over at their
+     * bound. Reports are kept apart from the checks, so checks starting over at
+     * theirs report nothing again.
+     *
+     * @param array<string, callable> $readers
+     */
+    private function reportPackageUnsupported(string $type, ?string $key, array $readers, string $found): void
+    {
+        $names = array_map('strval', array_keys($readers));
+        sort($names);
+        $report = $type."\n".($key ?? "\0")."\n".implode("\0", $names)."\n".$found;
+        if (isset($this->packageReports[$report])) return;
+        if (count($this->packageReports) >= self::PACKAGE_CHECKS_LIMIT) $this->packageReports = [];
+        $this->packageReports[$report] = true;
+        $version = $this->datafile['featurevisorVersion'] ?? null;
+        $this->reportDiagnostic(Internal\Supported::diagnostic($type, $key, $found, is_string($version) ? $version : null));
+    }
+
+    /**
+     * A package's conditions as JSON text, parsed for the engine. Objects the
+     * unknown check must see, such as {}, stay objects. Text that does not parse is
+     * reported on every call, as JavaScript does, never kept, and the exception goes
+     * on to the caller.
      *
      * @return mixed
      */
-    private function parsePackageConditions(string $text)
+    private function parsePackageConditions(string $conditions, string $text)
     {
-        if (array_key_exists($text, $this->packageConditions)) return $this->packageConditions[$text];
         try {
-            $parsed = json_decode(ltrim($text), false, 512, JSON_THROW_ON_ERROR);
+            return Internal\JsonValues::normalizeConditionsValue(json_decode($text, false, 512, JSON_THROW_ON_ERROR), true);
         } catch (\JsonException $error) {
             $this->reportDiagnostic([
                 'level' => 'error',
                 'code' => 'conditions_parse_error',
                 'message' => 'Error parsing conditions',
                 'originalError' => $error,
-                'details' => ['conditions' => $text],
+                'details' => ['conditions' => $conditions],
             ]);
             throw $error;
         }
-        // Text a package makes up at run time cannot grow the cache without bound.
-        if (count($this->packageConditions) >= 1000) $this->packageConditions = [];
-        return $this->packageConditions[$text] = $parsed;
     }
 
     /** @param mixed $conditions @return mixed */
@@ -1148,17 +1253,25 @@ class Featurevisor
         ]));
     }
 
-    private function conditionsAreMatched($conditions, array $dependencies): bool
+    /** @param mixed $conditions @param array<string, callable>|null $readers */
+    private function conditionsAreMatched($conditions, array $dependencies, ?array $readers = null): bool
     {
-        try { return $this->matchConditions($conditions, $dependencies); }
+        try { return $this->matchConditions($conditions, $dependencies, $readers); }
         catch (Internal\ConditionsParseFailure $error) { return false; }
+    }
+
+    /** @param mixed $source */
+    private static function readsAttribute($source): bool
+    {
+        return is_array($source) && is_string($source['attribute'] ?? null);
     }
 
     private static function attributeOnlyConditions($conditions): bool
     {
         if (!is_array($conditions)) return false;
+        // A comparison whose other side reads a variable or a feature needs the dependency session.
+        if (isset($conditions['attribute'])) return !isset($conditions['valueFrom']) || self::readsAttribute($conditions['valueFrom']);
         if (array_key_exists('variable', $conditions) || array_key_exists('feature', $conditions)) return false;
-        if (array_key_exists('attribute', $conditions)) return true;
         if (!Internal\Normalize::isList($conditions)) {
             foreach (['and', 'or', 'not'] as $operator) {
                 if (array_key_exists($operator, $conditions)) {
@@ -1172,21 +1285,61 @@ class Featurevisor
         return true;
     }
 
-    private function matchConditions($conditions, array $dependencies): bool
+    /**
+     * The one condition engine, for flags, variables and a package's own conditions.
+     * Readers answer leaves only a package knows, such as input. They are passed
+     * here rather than kept in the dependencies, so the features and variables a
+     * condition reads are evaluated as themselves, never with a package's readers.
+     *
+     * @param mixed $conditions
+     * @param array<string, callable>|null $readers
+     */
+    private function matchConditions($conditions, array $dependencies, ?array $readers = null): bool
     {
         if ($conditions instanceof Internal\InvalidConditions) throw new Internal\ConditionsParseFailure();
         if ($conditions === '*') return true;
         if (is_string($conditions)) {
             $segment = $this->getSegment($conditions);
-            if ($segment !== null && self::attributeOnlyConditions($segment['conditions'] ?? null)) {
+            if ($segment === null) return false;
+            // Whether a segment reads attributes alone is worked out once, and kept beside its
+            // parsed conditions until an update replaces it.
+            if ($this->entityCache['attributeOnly'][$conditions] ??= self::attributeOnlyConditions($segment['conditions'] ?? null)) {
                 return $this->matchConditions($segment['conditions'] ?? null, $dependencies);
             }
-            return $segment !== null && $dependencies['__featurevisorSession']->segment(
+            return $dependencies['__featurevisorSession']->segment(
                 $conditions, fn(): bool => $this->matchConditions($segment['conditions'] ?? null, $dependencies)
             );
         }
-        if (!is_array($conditions)) return false;
-        if (array_key_exists('variable', $conditions)) return $this->variableConditionIsMatched($conditions, $dependencies);
+        if (!is_array($conditions)) {
+            // A package's conditions given as decoded JSON are read as they are met.
+            if (!$conditions instanceof \stdClass) return false;
+            $conditions = get_object_vars($conditions);
+        }
+        // Attributes first: after the unknown check nothing else sits beside one.
+        if (isset($conditions['attribute'])) {
+            // Two attributes compared need only the context. Anything else on the other
+            // side is read through the dependency session.
+            if (!isset($conditions['valueFrom']) || self::readsAttribute($conditions['valueFrom'])) {
+                try {
+                    return Conditions::conditionIsMatched($conditions, $dependencies['context'], $this->regexResolver);
+                } catch (\Throwable $error) {
+                    $this->reportDiagnostic([
+                        'level' => 'warn',
+                        'code' => 'condition_match_error',
+                        'message' => $error->getMessage(),
+                        'originalError' => $error,
+                        'details' => ['condition' => $conditions, 'context' => $dependencies['context']],
+                    ]);
+                    return false;
+                }
+            }
+            return $this->comparisonIsMatched($conditions, $dependencies, $readers);
+        }
+        if (array_key_exists('variable', $conditions)) {
+            return isset($conditions['valueFrom'])
+                ? $this->comparisonIsMatched($conditions, $dependencies, $readers)
+                : $this->variableConditionIsMatched($conditions, $dependencies);
+        }
         if (isset($conditions['feature'])) {
             $flag = $this->evaluateDependencyFeature('flag', $conditions['feature'], $dependencies);
             if ((($flag['enabled'] ?? false) === true) !== ($conditions['enabled'] ?? true)) return false;
@@ -1195,24 +1348,134 @@ class Featurevisor
             $actual = array_key_exists('variationValue', $variation) ? $variation['variationValue'] : ($variation['variation']['value'] ?? null);
             return $actual === $conditions['variation'];
         }
-        if (isset($conditions['attribute'])) return $this->allConditionsAreMatched($conditions, $dependencies['context']);
+        if ($readers !== null) {
+            // A leaf only a package knows, such as input, is read through the package's reader.
+            // The unknown check leaves one reader's key per leaf, so walking the readers,
+            // of which there are few, finds it.
+            foreach ($readers as $name => $_) {
+                if (array_key_exists($name, $conditions)) return $this->readerLeafIsMatched($conditions, (string) $name, $dependencies, $readers);
+            }
+        }
         foreach (['and', 'or', 'not'] as $operator) {
             if (!isset($conditions[$operator]) || !Internal\Normalize::isList($conditions[$operator])) continue;
             $items = $conditions[$operator];
             if ($items === []) return false;
             if ($operator === 'or') {
-                foreach ($items as $item) if ($this->matchConditions($item, $dependencies)) return true;
+                foreach ($items as $item) if ($this->matchConditions($item, $dependencies, $readers)) return true;
                 return false;
             }
             $matched = true;
-            foreach ($items as $item) if (!$this->matchConditions($item, $dependencies)) { $matched = false; break; }
+            foreach ($items as $item) if (!$this->matchConditions($item, $dependencies, $readers)) { $matched = false; break; }
             return $operator === 'not' ? !$matched : $matched;
         }
         if (Internal\Normalize::isList($conditions) && $conditions !== []) {
-            foreach ($conditions as $item) if (!$this->matchConditions($item, $dependencies)) return false;
+            foreach ($conditions as $item) if (!$this->matchConditions($item, $dependencies, $readers)) return false;
             return true;
         }
         return false;
+    }
+
+    /**
+     * An attribute, a variable or a feature's variable compared with what its
+     * valueFrom reads, with the safe rule for a missing side. Nothing on the other
+     * side is read when the left side is missing, since nothing can match.
+     *
+     * @param array<string, mixed> $leaf
+     * @param array<string, callable>|null $readers
+     */
+    private function comparisonIsMatched(array $leaf, array $dependencies, ?array $readers): bool
+    {
+        try {
+            $value = $this->read($leaf, $dependencies, $readers);
+            return $value !== $this->missing
+                && Internal\Reads::areMatched($value, $this->read($leaf['valueFrom'], $dependencies, $readers), $leaf['operator'] ?? null);
+        } catch (\Throwable $error) {
+            throw $error instanceof RequirementError ? $error : new RequirementError($error->getMessage(), 0, $error);
+        }
+    }
+
+    /**
+     * What one side of a comparison reads: an attribute from the context, a key a
+     * package's reader answers, or a global or feature's variable through the
+     * dependency session, with its compiled path. A variable with no value reads as
+     * missing, as does a path that finds nothing.
+     *
+     * @param mixed $source
+     * @param array<string, callable>|null $readers
+     * @return mixed
+     */
+    private function read($source, array $dependencies, ?array $readers)
+    {
+        if (!is_array($source)) {
+            if (!$source instanceof \stdClass) return $this->missing;
+            $source = get_object_vars($source);
+        }
+        $attribute = $source['attribute'] ?? null;
+        if (is_string($attribute)) return Internal\Reads::attribute($dependencies['context'], $attribute);
+        if ($readers !== null) {
+            foreach ($readers as $name => $reader) {
+                if (array_key_exists($name, $source)) return $reader(self::readerPath($source[$name]));
+            }
+        }
+        if (!is_string($source['variable'] ?? null)) return $this->missing;
+        $value = $this->evaluateRequiredVariable($source, $dependencies);
+        return array_key_exists('path', $source) ? $this->valueAtPath($value, $source['path']) : $value;
+    }
+
+    /**
+     * A leaf a package's reader answers, compared with a value or what its
+     * valueFrom reads.
+     *
+     * @param array<string|int, mixed> $leaf
+     * @param array<string, callable> $readers
+     */
+    private function readerLeafIsMatched(array $leaf, string $kind, array $dependencies, array $readers): bool
+    {
+        $operator = $leaf['operator'] ?? null;
+        if (!is_string($operator)) return false;
+        $missing = $this->missing;
+        $read = ($readers[$kind])(self::readerPath($leaf[$kind]));
+        // value is always a value. valueFrom reads the other side, such as another input.
+        if (array_key_exists('valueFrom', $leaf)) {
+            $source = $leaf['valueFrom'];
+            if ($source instanceof \stdClass) $source = get_object_vars($source);
+            $other = is_array($source) ? Internal\Supported::readerKey($source, $readers) : null;
+            if ($other === null) {
+                // An attribute, a variable or a feature's variable is read as any comparison
+                // reads them, with the safe rule for a missing side.
+                try {
+                    return $read !== $missing && Internal\Reads::areMatched($read, $this->read($source, $dependencies, null), $operator);
+                } catch (\Throwable $error) {
+                    throw $error instanceof RequirementError ? $error : new RequirementError($error->getMessage(), 0, $error);
+                }
+            }
+            // Two of a package's reads keep the answers they have had since 4.14. A pattern
+            // read from a value is one nobody reviewed, so it never runs.
+            if (str_ends_with($operator, 'atches')) return false;
+            $compared = ($readers[$other])(self::readerPath($source[$other]));
+        } elseif (array_key_exists('value', $leaf)) {
+            // Compared with its own value, the leaf is the condition as it is.
+            return Conditions::valueIsMatched($read === $missing ? null : $read, $leaf, $this->regexResolver, $read !== $missing);
+        } else {
+            $compared = $missing;
+        }
+        if ($compared === $missing) {
+            // Without a value to compare, JavaScript compares with undefined: only an
+            // absent read equals it, and includes and notIncludes find nothing to look for.
+            if ($operator === 'equals') return $read === $missing;
+            if ($operator === 'notEquals') return $read !== $missing;
+            if ($operator === 'includes' || $operator === 'notIncludes') return false;
+            $compared = null;
+        }
+        $condition = ['operator' => $operator, 'value' => $compared];
+        if (is_string($leaf['regexFlags'] ?? null)) $condition['regexFlags'] = $leaf['regexFlags'];
+        return Conditions::valueIsMatched($read === $missing ? null : $read, $condition, $this->regexResolver, $read !== $missing);
+    }
+
+    /** @param mixed $path */
+    private static function readerPath($path): string
+    {
+        return is_scalar($path) ? (string) $path : '';
     }
 
     private function evaluateDependencyFeature(string $type, string $key, array $dependencies, string $purpose = 'condition'): array
@@ -1238,6 +1501,8 @@ class Featurevisor
             '__featurevisorPrerequisite' => true,
             'dependencyPurpose' => $purpose,
             '__featurevisorEffectiveContext' => true,
+            // A condition tells a variable with no value from null. A composition holds null.
+            '__featurevisorNoValue' => $purpose === 'condition',
         ];
         $evaluate = fn() => isset($required['feature'])
             ? $this->getVariable($required['feature'], $required['variable'], $dependencies['context'], $options)
@@ -1248,65 +1513,70 @@ class Featurevisor
         return $dependencies['__featurevisorSession']->memoizeGetter($memoOptions, $evaluate);
     }
 
+    /**
+     * A variable compared with a literal value. A variable with no value has always
+     * compared as null with a literal, read whole, with no path or an empty one.
+     */
     private function variableConditionIsMatched($requirements, array $dependencies): bool
     {
         $value = $this->evaluateRequiredVariable($requirements, $dependencies);
         try {
-        $present = true;
-        if (array_key_exists('path', $requirements)) {
-            if (!is_array($requirements['path'])) throw new \RuntimeException('Variable requirement path must be compiled');
-            foreach ($requirements['path'] as $part) {
-                if (is_string($part) && in_array($part, ['__proto__', 'prototype', 'constructor'], true)) {
-                    throw new \RuntimeException('Unsafe variable requirement path');
-                }
-                $isNumericPart = is_int($part) || is_float($part);
-                $isIndex = $isNumericPart
-                    && is_finite((float) $part)
-                    && $part >= 0
-                    && $part <= 9007199254740991
-                    && floor((float) $part) === (float) $part;
-                if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) {
-                    throw new \RuntimeException('Invalid variable requirement path');
-                }
-                $index = $isIndex ? (int) $part : null;
-                if ($value instanceof \stdClass) {
-                    if ($index !== null || !property_exists($value, $part)) {
-                        $present = false;
-                        $value = null;
-                        break;
-                    }
-                    $value = $value->{$part};
-                    continue;
-                }
-
-                $isListValue = is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
-                if (is_string($part) && $isListValue && $part === 'length') {
-                    $value = count($value);
-                    continue;
-                }
-                $arrayStringIndex = is_string($part) && $isListValue && preg_match('/^(0|[1-9][0-9]*)$/', $part) === 1;
-                $validContainer = is_array($value) && (($isIndex && $isListValue) || (is_string($part) && !$isListValue) || $arrayStringIndex);
-                $lookup = $arrayStringIndex ? (int) $part : ($index ?? $part);
-                if (!$validContainer || !array_key_exists($lookup, $value)) {
-                    $present = false;
-                    $value = null;
-                    break;
-                }
-                $value = $value[$lookup];
+            if (array_key_exists('path', $requirements)) $value = $this->valueAtPath($value, $requirements['path']);
+            $present = true;
+            if ($value === $this->missing) {
+                $present = empty($requirements['path']);
+                $value = null;
             }
-        }
-
-        return Conditions::valueIsMatched(
-            $value,
-            $requirements,
-            function (string $pattern, string $flags): string {
-                return $this->getRegex($pattern, $flags);
-            },
-            $present
-        );
+            return Conditions::valueIsMatched($value, $requirements, $this->regexResolver, $present);
         } catch (\Throwable $error) {
             throw $error instanceof RequirementError ? $error : new RequirementError($error->getMessage(), 0, $error);
         }
+    }
+
+    /**
+     * A compiled path into a variable's value, Conditions::missingValue() where it
+     * reads nothing. A path that is not compiled, or names __proto__, prototype or
+     * constructor, fails the evaluation, as in JavaScript.
+     *
+     * @param mixed $value
+     * @param mixed $path
+     * @return mixed
+     */
+    private function valueAtPath($value, $path)
+    {
+        if (!is_array($path)) throw new \RuntimeException('Variable requirement path must be compiled');
+        foreach ($path as $part) {
+            if (is_string($part) && in_array($part, ['__proto__', 'prototype', 'constructor'], true)) {
+                throw new \RuntimeException('Unsafe variable requirement path');
+            }
+            $isNumericPart = is_int($part) || is_float($part);
+            $isIndex = $isNumericPart
+                && is_finite((float) $part)
+                && $part >= 0
+                && $part <= 9007199254740991
+                && floor((float) $part) === (float) $part;
+            // A negative number, a fraction or a part neither text nor a number reads nothing,
+            // so the comparison does not match rather than failing the evaluation.
+            if (($isNumericPart && !$isIndex) || (!$isNumericPart && !is_string($part))) return $this->missing;
+            $index = $isIndex ? (int) $part : null;
+            if ($value instanceof \stdClass) {
+                if ($index !== null || !property_exists($value, $part)) return $this->missing;
+                $value = $value->{$part};
+                continue;
+            }
+
+            $isListValue = is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
+            if (is_string($part) && $isListValue && $part === 'length') {
+                $value = count($value);
+                continue;
+            }
+            $arrayStringIndex = is_string($part) && $isListValue && preg_match('/^(0|[1-9][0-9]*)$/', $part) === 1;
+            $validContainer = is_array($value) && (($isIndex && $isListValue) || (is_string($part) && !$isListValue) || $arrayStringIndex);
+            $lookup = $arrayStringIndex ? (int) $part : ($index ?? $part);
+            if (!$validContainer || !array_key_exists($lookup, $value)) return $this->missing;
+            $value = $value[$lookup];
+        }
+        return $value;
     }
 
     private function evaluateGlobalVariable(string $variableKey, array $context = [], array $options = []): array
@@ -1481,7 +1751,8 @@ class Featurevisor
                     ? $evaluation['variableValue']
                     : Helpers::objectValueToArray($evaluation['variableValue']);
             }
-            return null;
+            // A condition reading the variable tells no value from null.
+            return empty($getterOptions['__featurevisorNoValue']) ? null : $this->missing;
         } catch (\Throwable $e) {
             $getterOptions = is_string($variableKeyOrContext) ? $options : $contextOrOptions;
             if ($e instanceof RequirementError && !empty($getterOptions['__featurevisorPrerequisite'])) throw $e;

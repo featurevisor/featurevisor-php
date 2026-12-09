@@ -96,6 +96,16 @@ final class Conditions
         }
 
         $attribute = $condition['attribute'] ?? '';
+        if (isset($condition['valueFrom'])) {
+            // Two attributes compared. Only an attribute is read from the context alone,
+            // and nothing on the other side is read when the left side is missing.
+            $from = $condition['valueFrom'];
+            $source = is_array($from) ? ($from['attribute'] ?? null) : ($from instanceof \stdClass ? ($from->attribute ?? null) : null);
+            if (!is_string($source)) return false;
+            $value = Internal\Reads::attribute($context, $attribute);
+            return $value !== self::missingValue()
+                && Internal\Reads::areMatched($value, Internal\Reads::attribute($context, $source), $condition['operator'] ?? null);
+        }
         if (strpos($attribute, '.') === false) {
             $present = array_key_exists($attribute, $context);
 

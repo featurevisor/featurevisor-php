@@ -51,6 +51,11 @@ final class JsonValues
 
         $object = $value instanceof \stdClass;
         $entries = $object ? get_object_vars($value) : $value;
+        // Where objects are kept for the unknown check, an object in condition position
+        // that would read as a list, such as {}, stays an object, so the check tells it
+        // from a list, as JavaScript does.
+        if ($object && $preserveGroupObjects && $context === 'condition'
+            && ($entries === [] || (array_key_exists(0, $entries) && Normalize::isList($entries)))) return Helpers::copyValue($value);
         $result = [];
         foreach ($entries as $key => $item) {
             if ($preserveGroupObjects && $context === 'condition' && in_array($key, ['and', 'or', 'not'], true) && $item instanceof \stdClass) {

@@ -100,6 +100,8 @@ final class V4RuntimeTest extends TestCase
                 $options,
                 ['datafile' => $datafile]
             ));
+            // A datafile that fails to load must never pass as an evaluation error.
+            self::assertSame($case['datafile']['revision'], $featurevisor->getRevision(), $case['name'].' datafile loaded');
 
             for ($attempt = 1; $attempt <= 2; $attempt++) {
                 $context = $case['context'] ?? [];
@@ -131,7 +133,7 @@ final class V4RuntimeTest extends TestCase
     public function testCanonicalFeatureAndVariableRequirementGroups(): void
     {
         $fixture = $this->fixture('sdk-v3.json');
-        self::assertSame(15, $fixture['version']);
+        self::assertSame(16, $fixture['version']);
 
         foreach ($fixture['requiredFeatureGroups'] as $group) {
             foreach ($fixture['requiredFeatureGroupInputs'] as $index => $input) {
@@ -310,11 +312,15 @@ final class V4RuntimeTest extends TestCase
         self::assertSame('matched', $f->getVariable('gate'));
         $f->close();
 
+        // A path part no list or object has reads nothing, so the comparison does not
+        // match, and the evaluation goes on rather than failing.
         foreach ([-1, 1.5, 9007199254740992, 9007199254740992.0, true, NAN, INF] as $part) {
             $invalid = $datafile;
             $invalid['variables']['gate']['conditions'][0]['path'] = [$part];
             $f = Featurevisor::createFeaturevisor(['datafile' => $invalid, 'logLevel' => 'fatal']);
-            self::assertSame(Evaluation::ERROR, $f->evaluateVariable('gate')['reason']);
+            $evaluation = $f->evaluateVariable('gate');
+            self::assertSame(Evaluation::CONDITIONS_UNMET, $evaluation['reason']);
+            self::assertSame('miss', $evaluation['variableValue']);
             $f->close();
         }
     }

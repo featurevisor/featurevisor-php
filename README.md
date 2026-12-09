@@ -497,6 +497,8 @@ $f = Featurevisor::createFeaturevisor([
 $f->setLogLevel("warn");
 ```
 
+The PHP SDK does not report `condition_read_missing`, the optional `debug` diagnostic for a comparison that [reads its other side](https://featurevisor.com/docs/conditions/#compare-with-another-value) and finds nothing on one side.
+
 To send diagnostics somewhere other than the console, pass a handler:
 
 ```php
@@ -513,7 +515,13 @@ Every diagnostic has `level`, `code`, `message` and a `details` array. Values ab
 
 `conditions_parse_error` is an `error` diagnostic for malformed stringified conditions. It fires once per selector per datafile load, on first read for v4 datafiles and during `setDatafile` for v3 datafiles. Its `details` contain `conditions` with the raw string, `entityType` and `entityKey`.
 
+Replacing an entity, either in a full replacement or a partial merge, allows its diagnostic to fire again. Retained entities do not repeat it.
+
 The whole malformed selector evaluates to `false`, even under `not`, while other entities keep working and `setDatafile` returns `true` for an otherwise valid datafile. A malformed root gate is unmet and reports `conditions_unmet`.
+
+`condition_unsupported` is a `warn` diagnostic for conditions written for a newer release than the SDK, such as an operator or a `valueFrom` source it does not know. Its `details` contain `entityType`, `entityKey`, `construct`, naming what the SDK did not know, and the datafile's `featurevisorVersion`. It fires once per definition and datafile, and a package's conditions, such as a schema's, report it too, once per entry, set of readers and construct. The SDK remembers 4096 of those reports and then starts over, so conditions a package makes up at run time cannot grow its memory, and a construct may report once more after that. The whole conditions block that holds the construct evaluates to `false`, even under `not`, as a parse failure does. Upgrade the SDK, or keep the construct out of the datafile with [`engines`](https://featurevisor.com/docs/targets/#applications-on-older-sdks) on its target.
+
+A comparison written wrongly, such as one with no `operator`, a group whose value is not a list, or a negative number or a fraction in a variable's `path`, does not match and never fails the evaluation: the next rule is tried, and `not` around it matches.
 
 Dependency cycles fail the whole evaluation with reason `error`. SDK evaluation errors return the ordinary false or `null` result, and other entities keep working.
 
@@ -653,7 +661,7 @@ $f->removeModule("audit");
 A package, such as [schemas](#schemas), reads the datafile through the API `setup` receives:
 
 - `$api["getEntry"]($section, $key)` returns an entry of a section, a top level key besides Featurevisor's own whose value is an object, such as `schemas`. `$api["getEntryKeys"]($section)` lists a section's keys.
-- `$api["matchConditions"]($conditions, $context, $options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. Its `readers` answer leaves only the package knows, such as `input`.
+- `$api["matchConditions"]($conditions, $context, $options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. Its `readers` answer leaves only the package knows, such as `input`, returning `Featurevisor\Conditions::missingValue()` for no value. [`valueFrom`](https://featurevisor.com/docs/conditions/#compare-with-another-value) reads either side from them, `["input" => "email"]`, or from the context and variables as any comparison does, so an attribute compares with a field, and a field with a global variable. `$options["type"]`, the module's name when left out, and `$options["key"]` name the entry in [`dependencyOf`](#dependency-evaluations), and are the `entityType` and `entityKey` of its `condition_unsupported`. A condition that cannot be answered does not match and reports `condition_match_error` or `evaluation_error`, and one the SDK does not know reports `condition_unsupported`.
 - `$api["evaluate"](["type" => ..., "key" => ..., "context" => ...], $callback)` evaluates the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `type` and `key` naming the entry, and the conditions the callback answers with `$scope->matchConditions($conditions, $readers)` read the context the modules leave, in one dependency session. The callback's result is returned.
 
 Feature and variable leaves reach modules as dependencies, with `dependencyOf` naming the package's entry. A module with no evaluation callbacks, such as a package's, costs evaluations nothing.
@@ -1196,11 +1204,20 @@ $ make test-example-1
 
 ### Releasing
 
-The next release is `4.1.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
+The next release is `4.2.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
 
 - Manually create a new release on [GitHub](https://github.com/featurevisor/featurevisor-php/releases)
 - Tag it with a prefix of `v`, like `vX.Y.Z`
 - The Packagist workflow notifies [Packagist](https://packagist.org/packages/featurevisor/featurevisor-php) after the tag is pushed
+
+### Release notes for 4.2.0
+
+Changes in 4.2.0 that an application may notice:
+
+- Conditions written for a newer release than the SDK, such as an operator, a key or a `valueFrom` source it does not know, fail closed and report `condition_unsupported`, in definitions and in a package's conditions alike.
+- A comparison can read its other side through `valueFrom`, from the context, a global variable or a feature's variable, and in a package's conditions from its readers.
+- A variable comparison through a path holding a negative number, a fraction, a number past 2^53 or a part that is neither text nor a number failed the evaluation with reason `error`. It now reads nothing, so the comparison does not match. A path that is not compiled, or that names `__proto__`, `prototype` or `constructor`, still fails the evaluation.
+- Any other comparison lint refuses, which Core never writes, already did not match, and still never fails the evaluation.
 
 ## License
 

@@ -6,7 +6,9 @@ final class Normalize
 {
     public static function isList($value): bool
     {
-        return is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
+        // PHP 8.1 tells a list without building its keys, which the engine asks of every list and group.
+        return is_array($value) && (PHP_VERSION_ID >= 80100 ? array_is_list($value) // @phpstan-ignore function.notFound
+            : ($value === [] || array_keys($value) === range(0, count($value) - 1)));
     }
 
     public static function legacy($value, bool $features = false)
@@ -23,19 +25,33 @@ final class Normalize
         return $value;
     }
 
-    /** Normalize metadata only, leaving runtime object and array containers intact. */
-    public static function entity(string $kind, string $key, array $value, bool $legacy = false): array
+    /**
+     * Normalize metadata only, leaving runtime object and array containers intact.
+     * Diagnostics are returned so callers can cache before reporting. Conditions
+     * holding a construct this SDK does not know become InvalidConditions, so they
+     * never match, with one condition_unsupported diagnostic for the definition.
+     */
+    public static function entity(string $kind, string $key, array $value, bool $legacy = false, ?string $featurevisorVersion = null): array
     {
         $errors = [];
-        $parse = static function ($conditions) use ($kind, $key, &$errors) {
-            if (!is_string($conditions) || preg_match('/^\s*[\{\[\"]/', $conditions) !== 1) return $conditions;
-            try {
-                return JsonValues::normalizeConditionsValue(json_decode($conditions, false, 512, JSON_THROW_ON_ERROR), true);
-            } catch (\Throwable $error) {
-                $errors[] = ['level' => 'error', 'code' => 'conditions_parse_error', 'message' => 'Error parsing conditions',
-                    'originalError' => $error, 'details' => ['conditions' => $conditions, 'entityType' => $kind, 'entityKey' => $key]];
-                return new InvalidConditions();
+        $unsupported = null;
+        $parse = static function ($conditions) use ($kind, $key, &$errors, &$unsupported) {
+            $found = null;
+            if (is_string($conditions) && preg_match('/^\s*[\{\[\"]/', $conditions) === 1) {
+                try {
+                    // Normalized and checked in one walk.
+                    $conditions = Supported::fromJson(json_decode($conditions, false, 512, JSON_THROW_ON_ERROR), $found);
+                } catch (\Throwable $error) {
+                    $errors[] = ['level' => 'error', 'code' => 'conditions_parse_error', 'message' => 'Error parsing conditions',
+                        'originalError' => $error, 'details' => ['conditions' => $conditions, 'entityType' => $kind, 'entityKey' => $key]];
+                    return new InvalidConditions();
+                }
+            } elseif (is_array($conditions) || $conditions instanceof \stdClass) {
+                $found = Supported::find($conditions);
             }
+            if ($found === null) return $conditions;
+            $unsupported ??= $found;
+            return new InvalidConditions();
         };
         $select = static function (array $entry, bool $old = false) use ($parse): array {
             $result = $entry;
@@ -88,15 +104,17 @@ final class Normalize
                 }
             }
         }
+        if ($unsupported !== null) $errors[] = Supported::diagnostic($kind, $key, $unsupported, $featurevisorVersion);
         return [$result, $errors];
     }
 
     public static function datafile(array $datafile): array
     {
         $errors = [];
+        $version = is_string($datafile['featurevisorVersion'] ?? null) ? $datafile['featurevisorVersion'] : null;
         foreach (['features' => 'feature', 'segments' => 'segment', 'variables' => 'variable'] as $name => $kind) {
             foreach ($datafile[$name] ?? [] as $key => $value) {
-                [$datafile[$name][$key], $diagnostics] = self::entity($kind, (string) $key, $value, true);
+                [$datafile[$name][$key], $diagnostics] = self::entity($kind, (string) $key, $value, true, $version);
                 $errors = array_merge($errors, $diagnostics);
             }
         }

@@ -6,6 +6,7 @@ use Featurevisor\Conditions;
 use Featurevisor\Bucketer;
 use Featurevisor\Featurevisor;
 use Featurevisor\Helpers;
+use Featurevisor\MurmurHash;
 use PHPUnit\Framework\TestCase;
 
 final class InstanceDatafileTest extends TestCase
@@ -30,7 +31,7 @@ final class InstanceDatafileTest extends TestCase
     public function testSharedV3ConformanceFixture(): void
     {
         $fixture = $this->fixture();
-        self::assertSame(15, $fixture['version']);
+        self::assertSame(16, $fixture['version']);
 
         $bucketValue = 0;
         $featurevisor = Featurevisor::createFeaturevisor([
@@ -123,6 +124,14 @@ final class InstanceDatafileTest extends TestCase
             $type = $typedVariable['type'] === 'double' ? 'number' : $typedVariable['type'];
             $actual = Helpers::getValueByType($typedVariable['value'], $type);
             self::assertSame($typedVariable['valid'], $actual !== null);
+        }
+
+        // MurmurHash3 of each key's UTF-8 bytes under seed 1, and the bucket derived from it.
+        self::assertNotEmpty($fixture['bucketedNumbers']);
+        foreach ($fixture['bucketedNumbers'] as $testCase) {
+            $label = json_encode($testCase['bucketKey'], JSON_THROW_ON_ERROR);
+            self::assertSame($testCase['hash'], MurmurHash::v3($testCase['bucketKey'], 1), $label);
+            self::assertSame($testCase['bucketedNumber'], Bucketer::getBucketedNumber($testCase['bucketKey']), $label);
         }
 
         foreach ($fixture['numericBucketKeys'] as $testCase) {

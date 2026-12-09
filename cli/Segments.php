@@ -27,17 +27,26 @@ final class Segments
     {
         $pending = [['segment', $key, null]];
         $seen = [];
-        $expression = static function ($value) use (&$expression, &$pending): void {
+        // Adds the variable or the feature one side of a comparison reads, and says whether it read one.
+        $read = static function (array $side) use (&$pending): bool {
+            if (isset($side['variable'])) $pending[] = isset($side['feature'])
+                ? ['feature', $side['feature'], $side['variable']] : ['variable', $side['variable'], null];
+            elseif (isset($side['feature'])) $pending[] = ['feature', $side['feature'], null];
+            else return false;
+            return true;
+        };
+        $expression = static function ($value) use (&$expression, &$pending, $read): void {
             if (is_string($value)) {
                 if (preg_match('/^\s*[\{\[\"]/', $value) === 1) {
                     try { $expression(json_decode($value, true, 512, JSON_THROW_ON_ERROR)); } catch (\JsonException $error) {}
                 } elseif ($value !== '*') $pending[] = ['segment', $value, null];
             } elseif (is_array($value)) {
-                if (isset($value['variable'])) $pending[] = isset($value['feature'])
-                    ? ['feature', $value['feature'], $value['variable']] : ['variable', $value['variable'], null];
-                elseif (isset($value['feature'])) $pending[] = ['feature', $value['feature'], null];
-                elseif (Normalize::isList($value)) foreach ($value as $child) $expression($child);
-                else foreach (['and', 'or', 'not'] as $operator) if (isset($value[$operator])) $expression($value[$operator]);
+                if (!$read($value)) {
+                    if (Normalize::isList($value)) foreach ($value as $child) $expression($child);
+                    else foreach (['and', 'or', 'not'] as $operator) if (isset($value[$operator])) $expression($value[$operator]);
+                }
+                // A comparison's other side can read a variable or a feature's variable too.
+                if (is_array($value['valueFrom'] ?? null)) $read($value['valueFrom']);
             }
         };
         $selector = static function (array $entry) use ($expression): void { $expression($entry['conditions'] ?? null); };

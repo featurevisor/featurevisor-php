@@ -92,6 +92,9 @@ final class StringifiedConditionsTest extends TestCase
             $parsed = Conditions::parseConditionsIfStringified($json);
             self::assertSame($condition, $parsed);
             self::assertSame($condition, Conditions::parseConditionsIfStringified($condition));
+            // A key the SDK does not know fails the conditions closed, so the instance reads them without it.
+            unset($condition['extra']);
+            $json = json_encode($condition, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
             $sdk = Featurevisor::createFeaturevisor(['datafile' => ['schemaVersion' => '2', 'revision' => 'scalars', 'segments' => [],
                 'features' => ['subject' => ['bucketBy' => 'userId', 'traffic' => [], 'force' => [['conditions' => $json, 'enabled' => true]]]]], 'logLevel' => 'fatal']);
             try {
