@@ -1016,6 +1016,8 @@ function executeTestAssertion(array $test, array $assertion, array $datafiles, a
     ];
     if ($cliOptions['coverage'] === true) {
         $module['afterEvaluation'] = static function (array $evaluation, array $options) use ($assertion, $set, $datafile, &$coverageSelections): array {
+            // A package's evaluation, such as a schema's, selects no rule of a feature.
+            if (!in_array($evaluation['type'] ?? null, ['flag', 'variation', 'variable'], true)) return $evaluation;
             if (!in_array($evaluation['featureKey'] ?? null, $datafile['_segmentTestKeys'] ?? [], true)) recordCoverageSelection($evaluation, $assertion, $set, $coverageSelections);
             return $evaluation;
         };

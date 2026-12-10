@@ -239,7 +239,7 @@ final class ValueFromTest extends TestCase
     public function testEachCallReadsThroughItsOwnReaders(): void
     {
         $api = self::packageApi();
-        $answers = $api['evaluate'](['type' => 'schema', 'key' => 'signUp'], static function (PackageEvaluationScope $scope): array {
+        $answers = $api['read'](['type' => 'schema', 'key' => 'signUp'], static function (PackageEvaluationScope $scope): array {
             $inner = ['input' => static fn(string $path) => 'inner'];
             $outer = ['input' => static function (string $path) use ($scope, $inner) {
                 // A reader answering a match of its own, with other readers, mid way through the outer match.

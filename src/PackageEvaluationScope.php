@@ -5,8 +5,8 @@ namespace Featurevisor;
 use Closure;
 
 /**
- * What a package evaluation's callback reads with: the context after every
- * module's beforeEvaluation, as a getter's conditions see it, and conditions
+ * What the callback of the module API's evaluate and read gets: the context after
+ * every module's beforeEvaluation, as a getter's conditions see it, and conditions
  * answered with it in the evaluation's one dependency session.
  */
 final class PackageEvaluationScope
@@ -32,7 +32,9 @@ final class PackageEvaluationScope
     /**
      * Answers conditions as the module API's matchConditions does, with readers
      * for leaves only the package knows, such as input, returning
-     * Conditions::missingValue() for no value.
+     * Conditions::missingValue() for no value. In read, a condition that cannot
+     * be answered reports evaluation_error and does not match. In evaluate, it
+     * throws, and so does every later one, so the evaluation answers error.
      *
      * @param mixed $conditions
      * @param array<string, callable> $readers

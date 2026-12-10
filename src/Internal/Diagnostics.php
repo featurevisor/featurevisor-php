@@ -23,6 +23,10 @@ final class Diagnostics
         if (!is_callable($reportDiagnostic)) {
             return;
         }
+        // The evaluation as its caller gets it, with the entry it read, which is set once it is built.
+        if (!isset($evaluation['key']) && isset($evaluation['featureKey'])) {
+            $evaluation['key'] = $evaluation['featureKey'];
+        }
 
         $diagnostic = [
             'level' => $level,

@@ -72,6 +72,11 @@ final class Store
             $this->close();
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor instance that is open, with modules that read datafile sections');
         }
+        // The evaluation contract renamed the module API's earlier evaluate to read.
+        if (!isset($captured['read'])) {
+            $this->close();
+            throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor SDK whose modules answer package evaluations, the release published with it or later');
+        }
         $this->api = $captured;
     }
 
@@ -161,7 +166,7 @@ final class Store
      */
     public function evaluate(string $schema, array $context, Closure $callback)
     {
-        return ($this->api['evaluate'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback) {
+        return ($this->api['read'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback) {
             return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope): bool {
                 return $scope->matchConditions($conditions, ['input' => $reader]);
             });

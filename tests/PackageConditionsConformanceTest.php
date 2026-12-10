@@ -136,7 +136,7 @@ final class PackageConditionsConformanceTest extends TestCase
             // Readers in the order given, which an array keeps.
             $readers = [];
             foreach ($names as $reader) $readers[$reader] = $read;
-            return $api['evaluate'](
+            return $api['read'](
                 ['type' => 'schema', 'key' => $key, 'context' => $context],
                 static fn(PackageEvaluationScope $scope): bool => $scope->matchConditions($conditions, $readers)
             );

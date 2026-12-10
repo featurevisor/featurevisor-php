@@ -4,6 +4,9 @@ namespace Featurevisor;
 
 class ModulesManager
 {
+    /** The options that carry the instance's own state, which a module's options cannot drop or change. */
+    private const OWN_OPTIONS = ['datafile' => true, 'modulesManager' => true, 'reportDiagnostic' => true, 'diagnosticIsObserved' => true];
+
     private array $modules = [];
 
     /** Whether any module has a beforeEvaluation hook, so a getter without one skips the phase. */
@@ -11,6 +14,21 @@ class ModulesManager
 
     /** Whether any module has an afterEvaluation hook. */
     private bool $hasAfterEvaluation = false;
+
+    /**
+     * The modules with an observeEvaluation hook, replaced whole beside the module list, so a
+     * getter checks whether it is empty and an observe phase reads the membership when it starts.
+     *
+     * @var array<int, array<string, mixed>>
+     */
+    public array $observers = [];
+
+    /**
+     * The ids of the modules whose observer threw for the current datafile, reported once each.
+     *
+     * @var array<string, true>
+     */
+    private array $failedObservers = [];
     /** @var callable|null */
     private $reportDiagnostic;
     /** @var callable|null */
@@ -142,13 +160,23 @@ class ModulesManager
         return $this->modules;
     }
 
+    /**
+     * Every module's beforeEvaluation, in registration order, each given the options the one
+     * before returned. Arrays are values, so a module that throws leaves the caller's options as
+     * they were: the phase applies whole or not at all. A module that returns anything but an
+     * array fails the evaluation, as one that throws does.
+     */
     public function runBeforeEvaluationModules(array $options): array
     {
         if (!$this->hasBeforeEvaluation) return $options;
         $private = array_filter($options, static fn($key): bool => str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
+        // The instance's own state comes from the instance, never from options a module built.
+        $own = array_intersect_key($options, self::OWN_OPTIONS) + $private;
         foreach ($this->modules as $module) {
             if (isset($module['beforeEvaluation']) && is_callable($module['beforeEvaluation'])) {
-                $options = array_merge($module['beforeEvaluation'](array_diff_key($options, $private)), $private);
+                $next = $module['beforeEvaluation'](array_diff_key($options, $private));
+                if (!is_array($next)) throw new \TypeError('beforeEvaluation of '.self::nameOf($module).' returned no options');
+                $options = array_merge($next, $own);
                 if (isset($private['__featurevisorSession'])) $private['__featurevisorSession']->updateCurrent($options);
             }
         }
@@ -185,6 +213,11 @@ class ModulesManager
         return $bucketValue;
     }
 
+    /**
+     * Every module's afterEvaluation, in registration order, for an evaluation that completed,
+     * each able to replace it. One that returns anything but an array fails the evaluation, as
+     * one that throws does, rather than the caller getting nothing.
+     */
     public function runAfterEvaluationModules(array $evaluation, array $options): array
     {
         if (!$this->hasAfterEvaluation) return $evaluation;
@@ -192,9 +225,55 @@ class ModulesManager
         foreach ($this->modules as $module) {
             if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) {
                 $evaluation = $module['afterEvaluation']($evaluation, $options);
+                if (!is_array($evaluation)) throw new \TypeError('afterEvaluation of '.self::nameOf($module).' returned no evaluation');
             }
         }
         return $evaluation;
+    }
+
+    /**
+     * Hands an evaluation the caller gets to every module with observeEvaluation, in registration
+     * order, with where it came from and the context after every beforeEvaluation. The membership
+     * is read when observing begins. What an observer returns is ignored, and one that throws
+     * changes nothing: it is reported once per module and datafile, and the modules after it
+     * still observe. Arrays are values, so no observer can change what the caller gets.
+     *
+     * @param array<string, mixed> $evaluation
+     * @param array<string, mixed> $context
+     * @param string $source application, dependency or bulk
+     */
+    public function observe(array $evaluation, array $context, string $source): void
+    {
+        $options = ['source' => $source, 'context' => $context];
+        foreach ($this->observers as $module) {
+            try {
+                $module['observeEvaluation']($evaluation, $options);
+            } catch (\Throwable $error) {
+                $id = (string) $module['id'];
+                if (isset($this->failedObservers[$id])) continue;
+                $this->failedObservers[$id] = true;
+                $this->report([
+                    'level' => 'error',
+                    'code' => 'module_observer_error',
+                    'message' => 'observeEvaluation failed',
+                    'moduleName' => $module['name'] ?? null,
+                    'originalError' => $error,
+                    'details' => ['type' => $evaluation['type'] ?? null, 'key' => $evaluation['key'] ?? null],
+                ], null);
+            }
+        }
+    }
+
+    /** Forgets which observers threw, so each is reported again for a new datafile. */
+    public function resetObserverFailures(): void
+    {
+        if ($this->failedObservers !== []) $this->failedObservers = [];
+    }
+
+    /** @param array<string, mixed> $module */
+    private static function nameOf(array $module): string
+    {
+        return isset($module['name']) && is_string($module['name']) && $module['name'] !== '' ? $module['name'] : 'a module';
     }
 
     public function closeAll(): void
@@ -219,10 +298,13 @@ class ModulesManager
     {
         $this->hasBeforeEvaluation = false;
         $this->hasAfterEvaluation = false;
+        $observers = [];
         foreach ($this->modules as $module) {
             if (isset($module['beforeEvaluation']) && is_callable($module['beforeEvaluation'])) $this->hasBeforeEvaluation = true;
             if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) $this->hasAfterEvaluation = true;
+            if (isset($module['observeEvaluation']) && is_callable($module['observeEvaluation'])) $observers[] = $module;
         }
+        $this->observers = $observers;
     }
 
     /**
