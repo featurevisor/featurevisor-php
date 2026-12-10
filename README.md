@@ -1215,7 +1215,7 @@ $ make test-example-1
 
 ### Releasing
 
-The next release is `4.2.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
+The next release is `4.3.0`. Composer derives the package version from the Git tag, so `composer.json` deliberately has no version field. The Packagist workflow accepts v4 semantic version tags. Run `composer validate --strict`, `composer sast`, `make test-base` and `make test-openfeature` before tagging. OpenFeature remains optional for base consumers. Provider consumers also install `open-feature/sdk:^2.3`.
 
 - Manually create a new release on [GitHub](https://github.com/featurevisor/featurevisor-php/releases)
 - Tag it with a prefix of `v`, like `vX.Y.Z`
