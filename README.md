@@ -541,6 +541,7 @@ For `user-4`, `evaluateFlag` returns:
 ```php
 [
   "type" => "flag",
+  "key" => "checkout",
   "featureKey" => "checkout",
   "reason" => "rule",
   "bucketKey" => "user-4.checkout",
@@ -550,7 +551,7 @@ For `user-4`, `evaluateFlag` returns:
 ]
 ```
 
-Every evaluation has a `type` and a `reason`. Others appear when they apply:
+Every evaluation has a `type`, a `key` and a `reason`. `key` names the datafile entry it read: the feature's key for flags, variations and a feature's variables, the feature a module's `beforeEvaluation` redirected to, and a global variable's own key. Others appear when they apply:
 
 - `featureKey`, absent for global variables, so check for it before using it
 - `bucketKey` and `bucketValue`, from 0 to 100,000, and the `ruleKey` that matched
@@ -611,8 +612,13 @@ $auditModule = [
   },
 
   "afterEvaluation" => function (array $evaluation, array $options): array {
-    // log $evaluation["error"] when the reason is error
+    // change the result by returning a new one
     return $evaluation;
+  },
+
+  "observeEvaluation" => function (array $evaluation, array $options): void {
+    // $options["source"] is "application", "dependency" or "bulk"
+    // $options["context"] is the context after every beforeEvaluation
   },
 
   "bucketKey" => fn (array $options): string => $options["bucketKey"],
@@ -626,11 +632,13 @@ $auditModule = [
 ];
 ```
 
-`beforeEvaluation` and `afterEvaluation` run for flags, variations and both kinds of variable, every module in registration order, and must return the options and the evaluation, changed or not. A variable evaluation without a `featureKey` is a global one.
+Every evaluation runs four phases once each: `beforeEvaluation`, the evaluation, `afterEvaluation` and `observeEvaluation`, every module in registration order. They run for flags, variations, both kinds of variable and a package's answers, such as a [schema](#schemas) validation, with `type` `schema` and the schema's `key` instead of a `featureKey`. Check `type` before reading the keys. A variable evaluation without a `featureKey` is a global one.
 
-`beforeEvaluation` also runs when a [schema](#schemas) validates, with `type` `schema` and the schema's `key` instead of a `featureKey`, so context it adds reaches the schema's conditions too. `afterEvaluation` does not run then, since a validation's result is not an evaluation. Check `type` before reading the keys.
+- `beforeEvaluation` returns the options, changed or not, with a new `context` to change the context. One that throws, or returns anything but an array, fails the evaluation, and none of the phase's changes apply.
+- `afterEvaluation` returns the evaluation, changed or not, and runs only for an evaluation that completes. One that failed in any phase skips it, keeping a default value it was given. A module that throws, or returns anything but an array, fails the evaluation.
+- `observeEvaluation` sees every evaluation the caller gets, errors included, once each, after `afterEvaluation` and after the evaluation's dependency reads have ended. What it returns is ignored. One that throws changes nothing and is reported as `module_observer_error` at `error`, once per module and datafile, while the modules after it still observe. `$options["source"]` is `dependency` when another evaluation asked for it, `bulk` for the reads `getFeatureEvaluations` and `getVariableEvaluations` make, a child's included, and `application` otherwise, a getter an observer or a module calls during a bulk read included.
 
-The before evaluation and after evaluation phases each use the module membership at the start of that phase, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress.
+Each phase uses the module membership at its start, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress. A module is an array, so hooks added to it after it was added never run.
 
 If `setup` throws, the module is not registered. The SDK removes the diagnostic subscriptions it made, reports `module_setup_error`, and calls its `close` if it has one.
 
@@ -638,7 +646,7 @@ If `setup` throws, the module is not registered. The SDK removes the diagnostic 
 
 [Conditions](https://featurevisor.com/docs/conditions/) and [composition members](https://featurevisor.com/docs/variables/#compose-values) are evaluated through modules too. Their options include `dependencyOf`, naming the requesting evaluation by `type`, `featureKey` and `variableKey`. `dependencyPurpose` is `"condition"` for an eligibility check and `"composition"` for a consumed member value. Direct calls have neither.
 
-When tracking consumed evaluations, skip eligibility checks, not every read with `dependencyOf`, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs and purpose are memoized, so callbacks can run fewer times than there are reads. Return the same result for the same input during one evaluation, and pass values that change through the context.
+When tracking consumed evaluations, skip eligibility checks, not every read with `dependencyOf`, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs, purpose and requester are memoized, so callbacks can run fewer times than there are reads, and a dependency is observed once for each evaluation that reads it. Return the same result for the same input during one evaluation, and pass values that change through the context. A context holding more than 10,000 values, or an object other than a `stdClass`, a date or an enum case, is not memoized, so its dependencies are evaluated and observed each time they are read.
 
 ### Register a module
 
@@ -662,7 +670,8 @@ A package, such as [schemas](#schemas), reads the datafile through the API `setu
 
 - `$api["getEntry"]($section, $key)` returns an entry of a section, a top level key besides Featurevisor's own whose value is an object, such as `schemas`. `$api["getEntryKeys"]($section)` lists a section's keys.
 - `$api["matchConditions"]($conditions, $context, $options)` answers the package's own conditions with the instance's engine, segments and feature leaves included. Its `readers` answer leaves only the package knows, such as `input`, returning `Featurevisor\Conditions::missingValue()` for no value. [`valueFrom`](https://featurevisor.com/docs/conditions/#compare-with-another-value) reads either side from them, `["input" => "email"]`, or from the context and variables as any comparison does, so an attribute compares with a field, and a field with a global variable. `$options["type"]`, the module's name when left out, and `$options["key"]` name the entry in [`dependencyOf`](#dependency-evaluations), and are the `entityType` and `entityKey` of its `condition_unsupported`. A condition that cannot be answered does not match and reports `condition_match_error` or `evaluation_error`, and one the SDK does not know reports `condition_unsupported`.
-- `$api["evaluate"](["type" => ..., "key" => ..., "context" => ...], $callback)` evaluates the package's own entry as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `type` and `key` naming the entry, and the conditions the callback answers with `$scope->matchConditions($conditions, $readers)` read the context the modules leave, in one dependency session. The callback's result is returned.
+- `$api["evaluate"](["type" => ..., "key" => ..., "context" => ...], $callback)` answers for the package's own entry through every phase, as a getter evaluates a flag. Every module's `beforeEvaluation` runs first, with `type` and `key` naming the entry, and the conditions the callback answers with `$scope->matchConditions($conditions, $readers)` read the context the modules leave, in one dependency session. The callback answers `["reason" => ..., "details" => ...]`, and the evaluation, `["type" => ..., "key" => ..., "reason" => ..., "details" => ...]`, goes through `afterEvaluation` and `observeEvaluation` and is returned. A module's exception, the callback's own, or a condition that cannot be answered, such as one reading a dependency cycle, answers `reason` `error` with the `error` and one `evaluation_error`. Once a condition has failed, every later one throws the same error, so the callback cannot answer in part. To fail, throw: a callback answering `error`, or no reason, fails too.
+- `$api["read"]($request, $callback)` reads for the entry without answering, such as a field's description: `beforeEvaluation` and the scope as `evaluate` has them, and the callback's result returned as it is. `afterEvaluation` and `observeEvaluation` do not run, and a condition that cannot be answered fails only itself, with an `evaluation_error`. It was named `evaluate` before the evaluation contract, so a package written for that `evaluate` moves to `read`.
 
 Feature and variable leaves reach modules as dependencies, with `dependencyOf` naming the package's entry. A module with no evaluation callbacks, such as a package's, costs evaluations nothing.
 
@@ -704,7 +713,7 @@ if (!$result->isValid()) {
 - `$s->isValid($key, $value)` returns a boolean.
 - `$s->parse($key, $value)` returns the value, or throws `Featurevisor\Schemas\ValidationException`, for a controller or a script that wants a value or a stop.
 - All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/#read-the-context) a schema's rules read.
-- A validation runs as the schema's own evaluation, so a [module](#modules)'s `beforeEvaluation` sees it, with `type` `schema` and the schema's `key`, and context the module adds reaches every condition, as it does for flags.
+- A validation runs as the schema's own evaluation, through every [module](#modules) phase, with `type` `schema` and the schema's `key`, and context a module adds reaches every condition, as it does for flags. Its `reason` is `valid`, `invalid` or `schema_not_found`, and its `details` are `valid`, the schema's `hash` and each issue by `path`, `code` and `mutation`, never a value or a message. The result is built from what `afterEvaluation` returns: `valid` passes the value, and `error`, or another reason with no issue to show, fails it closed with one `refineError`. A condition that cannot be answered, such as one reading a dependency cycle, fails the value closed too. Checks in code run after the evaluation.
 - `$s->keys()` lists the schemas the datafile has, and `$s->has($key)` says whether it has one.
 
 A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list.
