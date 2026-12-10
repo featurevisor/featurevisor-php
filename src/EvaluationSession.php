@@ -5,7 +5,19 @@ namespace Featurevisor;
 /** A request-local stack and completed prerequisite values. */
 final class EvaluationSession
 {
+    /**
+     * How many values a memo key reads at most, the context's and sticky values' together.
+     * A key that would read more is not made, checked before each array or object is walked,
+     * so a large context costs nothing to give up on: such a read is evaluated again rather
+     * than remembered.
+     */
+    public const MEMO_VALUES_LIMIT = 10000;
+
     private array $active = [];
+    /** How many more values the memo key being made may read. */
+    private int $remaining = 0;
+    /** Whether the memo key last made read an object that can change in place, such as a stdClass. */
+    private bool $mutable = false;
     private array $memo = [];
     private array $segments = [];
     /** Keep source closures alive so PHP cannot reuse their object ids mid request. */
@@ -30,22 +42,23 @@ final class EvaluationSession
         $borrowed = ($options['dependencyPurpose'] ?? null) === 'composition';
 
         $requester = $this->dependencyOf();
-        $key = $prerequisite ? $this->fingerprint($identity, $requester, $options) : null;
+        $state = $prerequisite ? $this->state($options) : null;
+        $key = $state !== null ? $this->fingerprint($identity, $requester, $options, $state) : null;
         if ($key !== null && array_key_exists($key, $this->memo)) {
             return $borrowed ? $this->memo[$key] : Helpers::copyValue($this->memo[$key]);
         }
+        $mutable = $this->mutable;
 
         $this->active[] = ['identity' => $identity, 'current' => $identity];
         try {
             $result = $evaluate();
-            if ($key !== null && $key === $this->fingerprint($identity, $requester, $options)) {
+            if ($key !== null && $this->unchanged($key, $state, $mutable, $identity, $requester, $options)) {
                 $minimal = $this->minimal($result, $borrowed);
                 if ($minimal !== null) $this->memo[$key] = $borrowed ? $minimal : Helpers::copyValue($minimal);
             }
             return $result;
         } catch (\Throwable $error) {
-            if (!($error instanceof RequirementError) && $key !== null
-                && $key === $this->fingerprint($identity, $requester, $options)) {
+            if (!($error instanceof RequirementError) && $key !== null && $this->unchanged($key, $state, $mutable, $identity, $requester, $options)) {
                 $this->memo[$key] = array_merge($identity, ['reason' => Evaluation::ERROR]);
             }
             throw $error;
@@ -64,23 +77,21 @@ final class EvaluationSession
         $identity = $this->identity($options);
         $this->assertCanEvaluate($identity);
         $requester = $this->dependencyOf();
-        $fingerprint = $this->fingerprint($identity, $requester, $options);
+        $state = $this->state($options);
+        $fingerprint = $this->fingerprint($identity, $requester, $options, $state);
+        $mutable = $this->mutable;
         $key = $fingerprint === null ? null : 'getter:'.$fingerprint;
         $borrowed = ($options['dependencyPurpose'] ?? null) === 'composition';
         if ($key !== null && array_key_exists($key, $this->memo)) {
             return $borrowed ? $this->memo[$key]['variableValue'] : Helpers::copyValue($this->memo[$key]['variableValue']);
         }
         $value = $evaluate();
-        if ($key !== null && $fingerprint === $this->fingerprint($identity, $requester, $options)) {
+        if ($fingerprint !== null && $this->unchanged($fingerprint, $state, $mutable, $identity, $requester, $options)) {
             // A variable with no value is kept too, so a second comparison reading it evaluates nothing.
             if ($borrowed || $value === Conditions::missingValue()) $this->memo[$key] = ['variableValue' => $value];
             else {
-                try {
-                    self::canonical($value);
-                    $this->memo[$key] = ['variableValue' => Helpers::copyValue($value)];
-                } catch (\Throwable $error) {
-                    // Unsupported host values keep ordinary getter behaviour without memoization.
-                }
+                // Unsupported host values keep ordinary getter behaviour without memoization.
+                if (self::supported($value)) $this->memo[$key] = ['variableValue' => Helpers::copyValue($value)];
             }
         }
         return $value;
@@ -115,7 +126,35 @@ final class EvaluationSession
         return $identity;
     }
 
-    private function fingerprint(array $identity, ?array $requester, array $options): ?string
+    /**
+     * Whether what a memo key read is unchanged after its read was evaluated, so the answer
+     * may be kept: no datafile, context or other state was set meanwhile. Arrays are values,
+     * so a context of arrays cannot change and is not walked again. One holding an object that
+     * can change in place, such as a stdClass, is.
+     *
+     * @param array<string, mixed> $identity
+     * @param array<string, mixed>|null $requester
+     * @param array<string, mixed> $options
+     */
+    private function unchanged(string $key, ?string $state, bool $mutable, array $identity, ?array $requester, array $options): bool
+    {
+        $now = $this->state($options);
+        if (!$mutable) return $state === $now;
+        return $key === $this->fingerprint($identity, $requester, $options, $now);
+    }
+
+    /**
+     * The instance's and the child's state changes so far, such as a new datafile or context,
+     * which the memo key holds and which must not change while a remembered read is evaluated.
+     */
+    private function state(array $options): string
+    {
+        $generation = isset($options['__featurevisorGeneration']) ? $options['__featurevisorGeneration']() : null;
+        $childGeneration = isset($options['__featurevisorChildGeneration']) ? $options['__featurevisorChildGeneration']() : null;
+        return $generation.'/'.$childGeneration;
+    }
+
+    private function fingerprint(array $identity, ?array $requester, array $options, string $state): ?string
     {
         try {
             foreach (['__featurevisorStickyFeaturesSource', '__featurevisorStickyVariablesSource'] as $field) {
@@ -124,50 +163,110 @@ final class EvaluationSession
                     $this->stickySources[spl_object_id($source)] = $source;
                 }
             }
-            $generation = isset($options['__featurevisorGeneration'])
-                ? $options['__featurevisorGeneration']() : null;
-            $childGeneration = isset($options['__featurevisorChildGeneration'])
-                ? $options['__featurevisorChildGeneration']() : null;
-            return json_encode(self::canonical([
+            $this->remaining = self::MEMO_VALUES_LIMIT;
+            $this->mutable = false;
+            return $state.$this->key([
                 $identity, $requester, $options['dependencyPurpose'] ?? 'condition', $options['context'] ?? null,
                 isset($options['__featurevisorStickyFeaturesSource'])
                     ? spl_object_id($options['__featurevisorStickyFeaturesSource']) : ($options['stickyFeatures'] ?? null),
                 isset($options['__featurevisorStickyVariablesSource'])
                     ? spl_object_id($options['__featurevisorStickyVariablesSource']) : ($options['stickyVariables'] ?? null),
-                $generation, $childGeneration
-            ]), JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+            ], 0, []);
         } catch (\Throwable $error) {
             return null;
         }
     }
 
-    private static function canonical($value, array $ancestors = [], int $depth = 0)
+    /**
+     * A value as text that tells apart every value the conditions tell apart: lists in order,
+     * maps and objects by key in any order, strings by length and bytes, integers from floats,
+     * floats exactly, -0.0, NaN and the infinities included, dates by what they hold, their
+     * class and time zone, and enum cases as themselves. A key such as "1" is the integer 1 in
+     * a PHP array, as the conditions read it too. Any other object bypasses the memo, never
+     * colliding through its text, and so does a value past MEMO_VALUES_LIMIT or nested deeper
+     * than 64.
+     *
+     * @param mixed $value
+     * @param array<int, int> $ancestors The ids of the objects around the value.
+     */
+    private function key($value, int $depth, array $ancestors): string
     {
+        if (is_string($value)) return 's'.strlen($value).':'.$value;
+        if (is_int($value)) return 'i'.$value.';';
+        if ($value === null) return 'n';
+        if (is_bool($value)) return $value ? 't' : 'f';
+        // Exactly, so 0.1 + 0.2 is not 0.3, and -0.0, NaN and the infinities are each their own.
+        // Before PHP 8.4, sprintf writes -INF as INF, so the values that are not finite are named.
+        if (is_float($value)) {
+            if (is_finite($value)) return 'd'.sprintf('%.17g', $value).';';
+            return is_nan($value) ? 'dNaN;' : ($value > 0 ? 'dINF;' : 'd-INF;');
+        }
         // PHP arrays can contain references to themselves without an object id.
         // A conservative bound skips such host inputs rather than recursing forever.
         if ($depth > 64) throw new \RuntimeException('Unsupported recursive context');
         if (is_array($value)) {
-            if ($value === [] || array_keys($value) === range(0, count($value) - 1)) {
-                return ['array', array_map(fn($item) => self::canonical($item, $ancestors, $depth + 1), $value)];
+            $this->remaining -= count($value);
+            if ($this->remaining < 0) throw new \OverflowException('Context too large to remember');
+            if (!Internal\Normalize::isList($value)) {
+                ksort($value, SORT_STRING);
+                $text = '{';
+                foreach ($value as $name => $item) $text .= (is_int($name) ? 'i'.$name.';' : 's'.strlen($name).':'.$name).$this->key($item, $depth + 1, $ancestors);
+                return $text.'}';
             }
-            ksort($value);
-            $entries = [];
-            foreach ($value as $key => $item) $entries[] = [(string) $key, self::canonical($item, $ancestors, $depth + 1)];
-            return ['map', $entries];
+            $text = '[';
+            foreach ($value as $item) $text .= $this->key($item, $depth + 1, $ancestors);
+            return $text.']';
         }
         if ($value instanceof \stdClass) {
             $id = spl_object_id($value);
             if (in_array($id, $ancestors, true)) throw new \RuntimeException('Circular context');
             $properties = get_object_vars($value);
-            ksort($properties);
-            $entries = [];
-            foreach ($properties as $key => $item) $entries[] = [(string) $key, self::canonical($item, [...$ancestors, $id], $depth + 1)];
-            return ['object', $entries];
+            $this->remaining -= count($properties);
+            if ($this->remaining < 0) throw new \OverflowException('Context too large to remember');
+            ksort($properties, SORT_STRING);
+            $ancestors[] = $id;
+            $this->mutable = true;
+            $text = '(';
+            foreach ($properties as $name => $item) $text .= 's'.strlen((string) $name).':'.$name.$this->key($item, $depth + 1, $ancestors);
+            return $text.')';
         }
-        if (is_object($value) || is_resource($value) || (is_float($value) && !is_finite($value))) {
-            throw new \RuntimeException('Unsupported context');
+        if ($value instanceof \DateTimeInterface) {
+            if (!$value instanceof \DateTimeImmutable) $this->mutable = true;
+            return 'D'.get_class($value).'|'.$value->format('Y-m-d\\TH:i:s.uP e').';';
         }
-        return $value;
+        // An enum's case is one object for the life of the process, so it is its own key.
+        if (is_a($value, 'UnitEnum')) return 'E'.get_class($value).'#'.spl_object_id($value).';';
+        throw new \RuntimeException('Unsupported context');
+    }
+
+    /**
+     * Whether a result is plain JSON that can be kept and handed out again as a copy: no
+     * object but stdClass, no resource, no float that is not finite, no loop, no deeper than 64.
+     * It walks the value without building anything.
+     *
+     * @param mixed $value
+     * @param array<int, int> $ancestors The ids of the objects around the value.
+     */
+    private static function supported($value, array $ancestors = [], int $depth = 0): bool
+    {
+        if (is_array($value)) {
+            if ($depth > 64) return false;
+            foreach ($value as $item) {
+                if (!is_scalar($item) && $item !== null && !self::supported($item, $ancestors, $depth + 1)) return false;
+            }
+            return true;
+        }
+        if ($value instanceof \stdClass) {
+            if ($depth > 64) return false;
+            $id = spl_object_id($value);
+            if (in_array($id, $ancestors, true)) return false;
+            $ancestors[] = $id;
+            foreach (get_object_vars($value) as $item) {
+                if (!is_scalar($item) && $item !== null && !self::supported($item, $ancestors, $depth + 1)) return false;
+            }
+            return true;
+        }
+        return $value === null || (is_scalar($value) && (!is_float($value) || is_finite($value)));
     }
 
     private function minimal(array $result, bool $borrowed = false): ?array
@@ -179,11 +278,6 @@ final class EvaluationSession
         if (isset($result['variable']['type'])) $minimal['variable'] = ['type' => $result['variable']['type']];
         if (isset($result['variable']['compose'])) $minimal['variable']['compose'] = true;
         if ($borrowed) return $minimal;
-        try {
-            self::canonical($minimal);
-        } catch (\Throwable $error) {
-            return null;
-        }
-        return $minimal;
+        return self::supported($minimal) ? $minimal : null;
     }
 }
