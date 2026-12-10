@@ -33,7 +33,12 @@ final class Store
     /** @var callable|null */
     private $remove;
     private bool $holdsName;
-    /** @var array<string, array{0: mixed, 1: \stdClass}> The node each key's entry reads as, kept while the datafile holds the same entry. */
+    /**
+     * The node each key's entry reads as, and the answer a valid validation of it gives, kept
+     * while the datafile holds the same entry.
+     *
+     * @var array<string, array{0: mixed, 1: \stdClass, 2: array{reason: string, details: array<string, mixed>}}>
+     */
     private array $nodes = [];
     /** @var \WeakMap<object, Closure> A node's validator, kept once for every handle of the instance. */
     private \WeakMap $compiled;
@@ -72,7 +77,8 @@ final class Store
             $this->close();
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor instance that is open, with modules that read datafile sections');
         }
-        // The evaluation contract renamed the module API's earlier evaluate to read.
+        // Validations answer through every module phase since the evaluation contract, which
+        // renamed the earlier evaluate to read, so an SDK from before has no read.
         if (!isset($captured['read'])) {
             $this->close();
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor SDK whose modules answer package evaluations, the release published with it or later');
@@ -121,13 +127,21 @@ final class Store
      */
     public function node(string $key): ?\stdClass
     {
+        $cached = $this->cached($key);
+        return $cached === null ? null : $cached[1];
+    }
+
+    /** @return array{0: mixed, 1: \stdClass, 2: array{reason: string, details: array<string, mixed>}}|null */
+    private function cached(string $key): ?array
+    {
         $entry = $this->entry($key);
         if ($entry === null) return null;
         $cached = $this->nodes[$key] ?? null;
-        if ($cached !== null && $cached[0] === $entry) return $cached[1];
+        if ($cached !== null && $cached[0] === $entry) return $cached;
         $node = Values::node($entry);
-        $this->nodes[$key] = [$entry, $node];
-        return $node;
+        $hash = Values::get($node, 'hash');
+        $details = is_string($hash) ? ['valid' => true, 'hash' => $hash, 'issues' => []] : ['valid' => true, 'issues' => []];
+        return $this->nodes[$key] = [$entry, $node, ['reason' => 'valid', 'details' => $details]];
     }
 
     /**
@@ -147,30 +161,69 @@ final class Store
      * A compiled schema by key in the current datafile, or null when it has none.
      * References resolve here, when a value is validated.
      *
-     * @return array{0: \stdClass, 1: Closure}|null The schema's node and validator.
+     * @return array{0: \stdClass, 1: Closure, 2: array{reason: string, details: array<string, mixed>}}|null The
+     *     schema's node, its validator, and what a validation of its rules answers when they pass, valid, the
+     *     schema's hash and no issues, shared by every valid validation of the entry.
      */
     public function resolve(string $key): ?array
     {
-        $node = $this->node($key);
-        return $node === null ? null : [$node, $this->compile($node)];
+        $cached = $this->cached($key);
+        return $cached === null ? null : [$cached[1], $this->compile($cached[1]), $cached[2]];
     }
 
     /**
-     * Runs the callback in the schema's package evaluation, so modules see it as they
-     * see a getter, and its conditions read the context they leave. Conditions read
-     * through the SDK, so a segment means in a schema what it means in a flag. The
-     * callback gets the context and a matcher of conditions and an input reader.
+     * Runs the callback in a read of the schema, as a getter runs a flag's: modules'
+     * beforeEvaluation sees type schema and the key, and every condition reads the context
+     * they leave. Conditions read through the SDK, so a segment means in a schema what it
+     * means in a flag. Nothing is observed, for what answers nothing on its own, such as a
+     * field's description. The callback gets the context and a matcher of conditions and an
+     * input reader.
      *
      * @param array<string, mixed> $context
      * @return mixed
      */
-    public function evaluate(string $schema, array $context, Closure $callback)
+    public function read(string $schema, array $context, Closure $callback)
     {
         return ($this->api['read'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback) {
             return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope): bool {
                 return $scope->matchConditions($conditions, ['input' => $reader]);
             });
         });
+    }
+
+    /**
+     * Runs the callback in the schema's evaluation, through every module phase, as read does
+     * and then afterEvaluation and observeEvaluation, so modules see the validation. The
+     * callback answers the reason and details. A condition that fails, such as one reading a
+     * dependency cycle, makes the answer error, and is thrown on from every later condition,
+     * so the callback stops there. An error of the application's own that the callback throws,
+     * such as a translator's, is thrown again once modules have seen the evaluation fail.
+     *
+     * @param array<string, mixed> $context
+     * @param Closure(array<string, mixed>, Closure): array{reason: string, details: array<string, mixed>} $callback
+     * @return array<string, mixed> The schema's evaluation.
+     */
+    public function evaluate(string $schema, array $context, Closure $callback): array
+    {
+        // Whether a condition failed, and an error of the application's own the callback threw.
+        $state = (object) ['conditionFailed' => false, 'thrown' => null];
+        $evaluation = ($this->api['evaluate'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback, $state) {
+            try {
+                return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope, $state): bool {
+                    try {
+                        return $scope->matchConditions($conditions, ['input' => $reader]);
+                    } catch (\Throwable $error) {
+                        $state->conditionFailed = true;
+                        throw $error;
+                    }
+                });
+            } catch (\Throwable $error) {
+                if ($state->conditionFailed === false) $state->thrown = $error;
+                throw $error;
+            }
+        });
+        if ($state->thrown instanceof \Throwable) throw $state->thrown;
+        return $evaluation;
     }
 
     /**

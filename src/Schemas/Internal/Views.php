@@ -12,14 +12,24 @@ use Closure;
 final class Views
 {
     /**
-     * Applies a node's mutations whose conditions match the value at it, in the schema's package evaluation.
+     * Applies a node's mutations whose conditions match the value at it, in the schema's
+     * package evaluation. A node whose mutations cannot be applied stays as it is, since a view
+     * describes a form and validating reports the failure. In a validation, failClosed, a
+     * condition that fails is thrown on instead, so the walk stops: the value fails closed, and
+     * nothing words issues the caller never gets.
      */
-    public static function adjuster(Closure $match): Closure
+    public static function adjuster(Closure $match, bool $failClosed = false): Closure
     {
-        return static function ($node, $value) use ($match) {
+        return static function ($node, $value) use ($match, $failClosed) {
             if (!Engine::hasMutations($node)) return $node;
             try {
-                return Engine::mutatedRules($node, Engine::matchingMutations($node, $value, $match));
+                $matched = Engine::matchingMutations($node, $value, $match);
+            } catch (\Throwable $error) {
+                if ($failClosed) throw $error;
+                return $node;
+            }
+            try {
+                return Engine::mutatedRules($node, $matched);
             } catch (\Throwable $error) {
                 return $node;
             }

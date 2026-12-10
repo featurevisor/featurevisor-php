@@ -86,7 +86,7 @@ final class SchemaHandle
     {
         $input = Values::plain($value);
         // The rules run in the schema's evaluation, and checks in code after it.
-        [$run, $located] = $this->evaluated($context, fn(Run $run): array => [$run, $this->applyRules($input, $run)]);
+        [$run, $located] = $this->answered($context, $input);
         $checks = $located !== null ? $this->checks() : [];
         if ($checks === []) return new ValidationResult($value, $run->issues);
 
@@ -349,20 +349,96 @@ final class SchemaHandle
     }
 
     /**
-     * Runs the callback with a run in the schema's package evaluation, so modules see it
-     * and its conditions read the context they leave. A view's context comes first, with
-     * one given to the call merged over it.
+     * Runs the callback with a run in a read of the schema, so modules' beforeEvaluation
+     * sees it and its conditions read the context they leave, for what answers nothing on
+     * its own. A view's context comes first, with one given to the call merged over it.
      *
      * @param array<string, mixed> $given
      * @return mixed
      */
     private function evaluated(array $given, \Closure $callback)
     {
-        $merged = $this->view !== null ? array_merge($this->view->context, $given) : $given;
-        return $this->store()->evaluate($this->key, $merged, function (array $context, \Closure $match) use ($callback) {
-            $info = new MessageInfo(static fn(): array => $context);
-            return $callback(new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match));
+        return $this->store()->read($this->key, $this->contextFor($given), fn(array $context, \Closure $match) => $callback($this->run($context, $match)));
+    }
+
+    /**
+     * Validates a value against the schema's rules in the schema's evaluation, as an answer,
+     * so modules see the validation through every phase and observers count it, and answers
+     * from what comes back: valid drops the rules' issues, and an evaluation that failed, or
+     * any other answer with no issue to show, fails the value closed, since no value can be
+     * shown to meet rules that could not be read.
+     *
+     * @param mixed $value
+     * @param array<string, mixed> $given
+     * @return array{0: Run, 1: array{0: Closure, 1: mixed, 2: \Featurevisor\Schemas\Internal\Lookup}|null}
+     */
+    private function answered(array $given, $value): array
+    {
+        $store = $this->store();
+        $context = $this->contextFor($given);
+        $run = null;
+        $located = null;
+        $evaluation = $store->evaluate($this->key, $context, function (array $context, \Closure $match) use ($store, $value, &$run, &$located): array {
+            // Resolved once, for the rules and the hash.
+            $root = $store->resolve($this->key);
+            $run = $this->run($context, $match);
+            $located = $this->applyRules($value, $run, $root);
+            return $this->validationAnswer($run, $root);
         });
+        if ($run === null) $run = $this->run($context, static fn(): bool => false);
+        if ($evaluation['reason'] === 'valid') {
+            if ($run->issues !== []) $run->issues = [];
+        } elseif ($evaluation['reason'] === 'error' || $run->issues === []) {
+            $run->issues = [];
+            $located = null;
+            Engine::report($run, new Position([], Engine::lookup()), 'refineError', []);
+            // Worded through the application's translator, as every other issue is.
+            Engine::translate($run);
+        }
+        return [$run, $located];
+    }
+
+    /**
+     * What a validation of the schema's rules answers for modules: its reason, and each issue
+     * by its path, its code and its mutation, never a value or a message. Every valid
+     * validation of an entry shares one answer.
+     *
+     * @param array{0: \stdClass, 1: Closure, 2: array{reason: string, details: array<string, mixed>}}|null $root
+     * @return array{reason: string, details: array<string, mixed>}
+     */
+    private function validationAnswer(Run $run, ?array $root): array
+    {
+        // A value passes only rules it found, so a valid run has a root.
+        if (!$run->failed) return $root !== null ? $root[2] : ['reason' => 'schema_not_found', 'details' => ['valid' => true, 'issues' => []]];
+        $issues = [];
+        foreach ($run->issues as $issue) {
+            $issues[] = $issue->mutation === null
+                ? ['path' => $issue->path, 'code' => $issue->code]
+                : ['path' => $issue->path, 'code' => $issue->code, 'mutation' => $issue->mutation];
+        }
+        if ($root === null) return ['reason' => 'schema_not_found', 'details' => ['valid' => false, 'issues' => $issues]];
+        $hash = Values::get($root[0], 'hash');
+        return ['reason' => 'invalid', 'details' => is_string($hash)
+            ? ['valid' => false, 'hash' => $hash, 'issues' => $issues]
+            : ['valid' => false, 'issues' => $issues]];
+    }
+
+    /** A run of the schema's rules with the context its evaluation reads and its matcher. */
+    private function run(array $context, \Closure $match): Run
+    {
+        $info = new MessageInfo(static fn(): array => $context);
+        return new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match);
+    }
+
+    /**
+     * The context a call evaluates with: a view's, with one given to the call merged over it.
+     *
+     * @param array<string, mixed> $given
+     * @return array<string, mixed>
+     */
+    private function contextFor(array $given): array
+    {
+        return $this->view !== null ? array_merge($this->view->context, $given) : $given;
     }
 
     /** @param array<string, mixed> $context */
@@ -378,12 +454,12 @@ final class SchemaHandle
      * being validated in the field's place.
      *
      * @param mixed $value
+     * @param array{0: \stdClass, 1: Closure, 2: array<string, mixed>}|null $root The schema, resolved once for the validation.
      * @return array{0: Closure, 1: mixed, 2: \Featurevisor\Schemas\Internal\Lookup}|null
      */
-    private function locate($value, Run $run): ?array
+    private function locate($value, Run $run, ?array $root): ?array
     {
         $store = $this->store();
-        $root = $store->resolve($this->key);
         if ($root === null) return null;
         [$node, $validate] = $root;
         if ($this->steps === [] && $this->view === null) return [$validate, $node, Engine::lookup()];
@@ -398,19 +474,21 @@ final class SchemaHandle
             }
             return [$store->compile($this->found[1]), $this->found[1], $this->found[2]];
         }
+        // A condition that fails stops the walk, so the value fails closed and nothing words issues for nothing.
         $walk = new Walk(Views::place($this->view->values, array_slice($this->steps, $this->view->start), $value), $this->view->start,
-            Views::adjuster($run->match));
+            Views::adjuster($run->match, true));
         $field = Store::locate($store, $node, $this->steps, [], [], $walk);
         return $field === null ? null : [$store->compile($field->node), $field->node, Engine::lookup($field->mpath, $field->scopes)];
     }
 
     /**
      * @param mixed $value
+     * @param array{0: \stdClass, 1: Closure, 2: array<string, mixed>}|null $root
      * @return array{0: Closure, 1: mixed, 2: \Featurevisor\Schemas\Internal\Lookup}|null
      */
-    private function applyRules($value, Run $run): ?array
+    private function applyRules($value, Run $run, ?array $root): ?array
     {
-        $located = $this->locate($value, $run);
+        $located = $this->locate($value, $run, $root);
         if ($located === null) {
             // A field the schema lacks is not a schema the datafile lacks.
             if ($this->store()->entry($this->key) === null) $this->store()->reportMissing($this->key);
@@ -598,8 +676,8 @@ final class SchemaHandle
             $field = Store::locate($store, $root[0], $this->steps);
             return $field === null ? null : [$field->node, $field->required];
         }
-        // A view's mutations match in the schema's evaluation, with the view's context.
-        return $store->evaluate($this->key, $view->context, function (array $context, \Closure $match) use ($store, $root, $view): ?array {
+        // A view's mutations match in a read of the schema, with the view's context.
+        return $store->read($this->key, $view->context, function (array $context, \Closure $match) use ($store, $root, $view): ?array {
             $adjust = Views::adjuster($match);
             $field = Store::locate($store, $root[0], $this->steps, [], [], new Walk($view->values, $view->start, $adjust));
             return $field === null ? null : [Views::resolveTree($field->node, $field->value, $adjust, $store), $field->required];
