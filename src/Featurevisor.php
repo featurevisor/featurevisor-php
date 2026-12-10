@@ -64,6 +64,10 @@ class Featurevisor
     private Closure $regexResolver;
     private Closure $diagnosticReporter;
     private Closure $segmentResolver;
+    /** The instance's own sticky values and state changes, read through one closure each rather than one made per read. */
+    private Closure $stickyFeaturesSource;
+    private Closure $stickyVariablesSource;
+    private Closure $generationReader;
     /** Conditions::missingValue(), for a read that found nothing. */
     private object $missing;
     private bool $closed;
@@ -128,6 +132,9 @@ class Featurevisor
         $this->segmentResolver = function (string $segmentKey): ?array {
             return $this->getSegment($segmentKey);
         };
+        $this->stickyFeaturesSource = fn(): array => $this->stickyFeatures ?? [];
+        $this->stickyVariablesSource = fn(): array => $this->stickyVariables ?? [];
+        $this->generationReader = fn(): int => $this->evaluationGeneration;
         $this->evaluationDependencies = [
             'reportDiagnostic' => $this->diagnosticReporter,
             'diagnosticIsObserved' => function (string $level): bool {
@@ -1159,10 +1166,10 @@ class Featurevisor
      */
     private function getEvaluationDependencies(array $context, array $options = []): array
     {
-        $stickySource = $options['__featurevisorStickyFeaturesSource'] ??
-            fn(): array => $options['__featurevisorChildStickyFeatures'] ?? ($this->stickyFeatures ?? []);
-        $variableSource = $options['__featurevisorStickyVariablesSource'] ??
-            fn(): array => $options['__featurevisorChildStickyVariables'] ?? ($this->stickyVariables ?? []);
+        $stickySource = $options['__featurevisorStickyFeaturesSource'] ?? (isset($options['__featurevisorChildStickyFeatures'])
+            ? fn(): array => $options['__featurevisorChildStickyFeatures'] : $this->stickyFeaturesSource);
+        $variableSource = $options['__featurevisorStickyVariablesSource'] ?? (isset($options['__featurevisorChildStickyVariables'])
+            ? fn(): array => $options['__featurevisorChildStickyVariables'] : $this->stickyVariablesSource);
         $dependencies = $this->evaluationDependencies;
         $dependencies['context'] = !empty($options['__featurevisorEffectiveContext']) ? $context : $this->getContext($context);
         $dependencies['stickyFeatures'] = $stickySource();
@@ -1172,7 +1179,7 @@ class Featurevisor
         $dependencies['__featurevisorChildGeneration'] = $options['__featurevisorChildGeneration'] ?? null;
         $dependencies['__featurevisorSession'] = $options['__featurevisorSession'] ?? null;
         $dependencies['__featurevisorPrerequisite'] = $options['__featurevisorPrerequisite'] ?? false;
-        $dependencies['__featurevisorGeneration'] = fn(): int => $this->evaluationGeneration;
+        $dependencies['__featurevisorGeneration'] = $this->generationReader;
         // A bulk getter's own reads, which observers see as bulk. Set only while one may observe.
         if (isset($options['__featurevisorBulk'])) $dependencies['__featurevisorBulk'] = true;
         if (!empty($options['__featurevisorPrerequisite']) && isset($options['__featurevisorSession'])) {
@@ -1203,11 +1210,11 @@ class Featurevisor
     public function evaluateFlag(string $featureKey, array $context = [], array $options = []): array
     {
         $deps = $this->getEvaluationDependencies($context, $options);
+        // Written in place, since the dependencies are this call's own.
+        $deps['type'] = 'flag';
+        $deps['featureKey'] = $featureKey;
 
-        return Evaluate::evaluateWithModules(array_merge($deps, [
-            'type' => 'flag',
-            'featureKey' => $featureKey
-        ]));
+        return Evaluate::evaluateWithModules($deps);
     }
 
     /**
@@ -1248,11 +1255,10 @@ class Featurevisor
     public function evaluateVariation(string $featureKey, array $context = [], array $options = []): array
     {
         $deps = $this->getEvaluationDependencies($context, $options);
+        $deps['type'] = 'variation';
+        $deps['featureKey'] = $featureKey;
 
-        return Evaluate::evaluateWithModules(array_merge($deps, [
-            'type' => 'variation',
-            'featureKey' => $featureKey
-        ]));
+        return Evaluate::evaluateWithModules($deps);
     }
 
     /**
@@ -1308,12 +1314,11 @@ class Featurevisor
             return $this->evaluateGlobalVariable($featureOrVariableKey, $variableKeyOrContext ?? [], $contextOrOptions);
         }
         $deps = $this->getEvaluationDependencies($contextOrOptions, $options);
+        $deps['type'] = 'variable';
+        $deps['featureKey'] = $featureOrVariableKey;
+        $deps['variableKey'] = $variableKeyOrContext;
 
-        return Evaluate::evaluateWithModules(array_merge($deps, [
-            'type' => 'variable',
-            'featureKey' => $featureOrVariableKey,
-            'variableKey' => $variableKeyOrContext
-        ]));
+        return Evaluate::evaluateWithModules($deps);
     }
 
     /** @param mixed $conditions @param array<string, callable>|null $readers */
@@ -1547,9 +1552,12 @@ class Featurevisor
         unset($dependencies['type'], $dependencies['featureKey'], $dependencies['variableKey'],
               $dependencies['defaultVariableValue'], $dependencies['defaultVariationValue'],
               $dependencies['key'], $dependencies['__featurevisorEntryKey']);
-        return Evaluate::evaluateWithModules(array_merge($dependencies, [
-            'type' => $type, 'featureKey' => $key, '__featurevisorPrerequisite' => true, 'dependencyPurpose' => $purpose,
-        ]));
+        // Written in place, since the dependencies are this read's own copy.
+        $dependencies['type'] = $type;
+        $dependencies['featureKey'] = $key;
+        $dependencies['__featurevisorPrerequisite'] = true;
+        $dependencies['dependencyPurpose'] = $purpose;
+        return Evaluate::evaluateWithModules($dependencies);
     }
 
     /** @param mixed $required @return mixed */
@@ -1647,10 +1655,10 @@ class Featurevisor
         $evaluationOptions = ['type' => 'variable', 'variableKey' => $variableKey, 'context' => !empty($options['__featurevisorEffectiveContext']) ? $context : $this->getContext($context)];
         $session = $options['__featurevisorSession'] ?? new EvaluationSession();
         $options['__featurevisorSession'] = $session;
-        $stickySource = $options['__featurevisorStickyFeaturesSource'] ??
-            fn(): array => $options['__featurevisorChildStickyFeatures'] ?? ($this->stickyFeatures ?? []);
-        $variableSource = $options['__featurevisorStickyVariablesSource'] ??
-            fn(): array => $options['__featurevisorChildStickyVariables'] ?? ($this->stickyVariables ?? []);
+        $stickySource = $options['__featurevisorStickyFeaturesSource'] ?? (isset($options['__featurevisorChildStickyFeatures'])
+            ? fn(): array => $options['__featurevisorChildStickyFeatures'] : $this->stickyFeaturesSource);
+        $variableSource = $options['__featurevisorStickyVariablesSource'] ?? (isset($options['__featurevisorChildStickyVariables'])
+            ? fn(): array => $options['__featurevisorChildStickyVariables'] : $this->stickyVariablesSource);
         $options['__featurevisorStickyFeaturesSource'] = $stickySource;
         $options['__featurevisorStickyVariablesSource'] = $variableSource;
         if (!empty($options['__featurevisorPrerequisite'])) {
@@ -1667,7 +1675,7 @@ class Featurevisor
                 'stickyVariables' => $variableSource(),
                 '__featurevisorStickyFeaturesSource' => $stickySource,
                 '__featurevisorStickyVariablesSource' => $variableSource,
-                '__featurevisorGeneration' => fn(): int => $this->evaluationGeneration,
+                '__featurevisorGeneration' => $this->generationReader,
                 '__featurevisorChildGeneration' => $options['__featurevisorChildGeneration'] ?? null,
             ]), $prerequisite, function () use (&$evaluationOptions, &$ran, $options, $session): array {
             $ran = true;

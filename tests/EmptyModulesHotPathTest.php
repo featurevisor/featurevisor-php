@@ -19,7 +19,8 @@ final class EmptyModulesHotPathTest extends TestCase
     public function testEmptyManagerPreservesOptionsAndLaterModulesStillHidePrivateState(): void
     {
         $manager = new ModulesManager();
-        $options = ['type' => 'flag', 'featureKey' => 'root', '__featurevisorPrivate' => new stdClass()];
+        // One of the SDK's private options, which modules never see.
+        $options = ['type' => 'flag', 'featureKey' => 'root', '__featurevisorGeneration' => static fn(): int => 1];
         $evaluation = ['type' => 'flag', 'enabled' => true];
         self::assertSame($options, $manager->runBeforeEvaluationModules($options));
         self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));
@@ -37,7 +38,7 @@ final class EmptyModulesHotPathTest extends TestCase
         self::assertSame($options, $manager->runBeforeEvaluationModules($options));
         self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));
         self::assertCount(2, $seen);
-        foreach ($seen as $visible) self::assertArrayNotHasKey('__featurevisorPrivate', $visible);
+        foreach ($seen as $visible) self::assertArrayNotHasKey('__featurevisorGeneration', $visible);
         $remove();
         self::assertSame($options, $manager->runBeforeEvaluationModules($options));
         self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));

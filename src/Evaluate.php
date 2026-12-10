@@ -25,7 +25,9 @@ class Evaluate
         try {
             $evaluation = $session->run($opts, $prerequisite, function () use ($opts, $session, $modulesManager, &$named): array {
                 $options = $modulesManager->runBeforeEvaluationModules($opts);
-                $options['__featurevisorSession'] = $session;
+                // Options are written only where they change, so without modules the options
+                // the call began with are used as they are, never copied.
+                if (($options['__featurevisorSession'] ?? null) !== $session) $options['__featurevisorSession'] = $session;
                 $session->updateCurrent($options);
                 foreach (['stickyFeatures', 'stickyVariables'] as $field) {
                     $sourceKey = '__featurevisor'.ucfirst($field).'Source';
@@ -34,7 +36,9 @@ class Evaluate
                         $value = $options[$field] ?? [];
                         $options[$sourceKey] = static fn(): array => $value;
                     } elseif (isset($options[$sourceKey])) {
-                        $options[$field] = $options[$sourceKey]();
+                        // Usually the very array the options hold, which === tells at once.
+                        $current = $options[$sourceKey]();
+                        if ($current !== ($options[$field] ?? null)) $options[$field] = $current;
                     }
                 }
 

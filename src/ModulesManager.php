@@ -4,8 +4,25 @@ namespace Featurevisor;
 
 class ModulesManager
 {
+    /** The SDK's private options, which modules never see. */
+    private const PRIVATE_OPTIONS = [
+        '__featurevisorBulk' => true,
+        '__featurevisorChildGeneration' => true,
+        '__featurevisorChildStickyFeatures' => true,
+        '__featurevisorChildStickyVariables' => true,
+        '__featurevisorEffectiveContext' => true,
+        '__featurevisorEntryKey' => true,
+        '__featurevisorGeneration' => true,
+        '__featurevisorNoValue' => true,
+        '__featurevisorPrerequisite' => true,
+        '__featurevisorPreserveJsonObjects' => true,
+        '__featurevisorSession' => true,
+        '__featurevisorStickyFeaturesSource' => true,
+        '__featurevisorStickyVariablesSource' => true,
+    ];
+
     /** The options that carry the instance's own state, which a module's options cannot drop or change. */
-    private const OWN_OPTIONS = ['datafile' => true, 'modulesManager' => true, 'reportDiagnostic' => true, 'diagnosticIsObserved' => true];
+    private const OWN_OPTIONS = self::PRIVATE_OPTIONS + ['datafile' => true, 'modulesManager' => true, 'reportDiagnostic' => true, 'diagnosticIsObserved' => true];
 
     private array $modules = [];
 
@@ -169,15 +186,14 @@ class ModulesManager
     public function runBeforeEvaluationModules(array $options): array
     {
         if (!$this->hasBeforeEvaluation) return $options;
-        $private = array_filter($options, static fn($key): bool => str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
         // The instance's own state comes from the instance, never from options a module built.
-        $own = array_intersect_key($options, self::OWN_OPTIONS) + $private;
+        $own = array_intersect_key($options, self::OWN_OPTIONS);
         foreach ($this->modules as $module) {
             if (isset($module['beforeEvaluation']) && is_callable($module['beforeEvaluation'])) {
-                $next = $module['beforeEvaluation'](array_diff_key($options, $private));
+                $next = $module['beforeEvaluation'](array_diff_key($options, self::PRIVATE_OPTIONS));
                 if (!is_array($next)) throw new \TypeError('beforeEvaluation of '.self::nameOf($module).' returned no options');
                 $options = array_merge($next, $own);
-                if (isset($private['__featurevisorSession'])) $private['__featurevisorSession']->updateCurrent($options);
+                if (isset($own['__featurevisorSession'])) $own['__featurevisorSession']->updateCurrent($options);
             }
         }
         return $options;
@@ -221,7 +237,7 @@ class ModulesManager
     public function runAfterEvaluationModules(array $evaluation, array $options): array
     {
         if (!$this->hasAfterEvaluation) return $evaluation;
-        $options = array_filter($options, static fn($key): bool => !str_starts_with((string) $key, '__featurevisor'), ARRAY_FILTER_USE_KEY);
+        $options = array_diff_key($options, self::PRIVATE_OPTIONS);
         foreach ($this->modules as $module) {
             if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) {
                 $evaluation = $module['afterEvaluation']($evaluation, $options);
