@@ -99,7 +99,7 @@ class Evaluate
         if ($modulesManager->observers !== []) {
             $modulesManager->observe(
                 $evaluation,
-                $named['context'] ?? [],
+                is_array($named['context'] ?? null) ? $named['context'] : [],
                 $prerequisite ? 'dependency' : (isset($opts['__featurevisorBulk']) ? 'bulk' : 'application')
             );
         }

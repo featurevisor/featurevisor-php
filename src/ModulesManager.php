@@ -165,6 +165,8 @@ class ModulesManager
         $this->refreshPhases();
 
         foreach ($removedModules as $module) {
+            // A removed module's observer failure is forgotten, so the record cannot grow with modules.
+            unset($this->failedObservers[(string) ($module['id'] ?? '')]);
             if ($this->clearModuleDiagnosticSubscriptions) {
                 ($this->clearModuleDiagnosticSubscriptions)($module);
             }
@@ -238,10 +240,13 @@ class ModulesManager
     {
         if (!$this->hasAfterEvaluation) return $evaluation;
         $options = array_diff_key($options, self::PRIVATE_OPTIONS);
+        $key = $evaluation['key'] ?? null;
         foreach ($this->modules as $module) {
             if (isset($module['afterEvaluation']) && is_callable($module['afterEvaluation'])) {
                 $evaluation = $module['afterEvaluation']($evaluation, $options);
                 if (!is_array($evaluation)) throw new \TypeError('afterEvaluation of '.self::nameOf($module).' returned no evaluation');
+                // A new evaluation keeps the key, before anything observes it.
+                if (!isset($evaluation['key']) && $key !== null) $evaluation['key'] = $key;
             }
         }
         return $evaluation;
@@ -252,7 +257,8 @@ class ModulesManager
      * order, with where it came from and the context after every beforeEvaluation. The membership
      * is read when observing begins. What an observer returns is ignored, and one that throws
      * changes nothing: it is reported once per module and datafile, and the modules after it
-     * still observe. Arrays are values, so no observer can change what the caller gets.
+     * still observe. The evaluation is the caller's own: arrays are values, but an object in it,
+     * such as a stdClass value, is shared, so an observer reads it and must not change it.
      *
      * @param array<string, mixed> $evaluation
      * @param array<string, mixed> $context
@@ -302,6 +308,7 @@ class ModulesManager
         }
 
         $this->modules = [];
+        $this->failedObservers = [];
         $this->refreshPhases();
     }
 

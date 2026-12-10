@@ -763,6 +763,91 @@ final class EvaluationContractTest extends TestCase
         self::assertCount(1, $this->codes('evaluation_error'));
     }
 
+    public function testAnEvaluationAModuleReturnsNewWithoutAKeyKeepsTheKeyBeforeAnythingObservesIt(): void
+    {
+        $keys = [];
+        $f = $this->create([[
+            'name' => 'rebuilder',
+            'afterEvaluation' => static function (array $evaluation): array {
+                unset($evaluation['key']);
+                return $evaluation;
+            },
+            'observeEvaluation' => static function (array $evaluation) use (&$keys): void { $keys[] = $evaluation['key'] ?? null; },
+        ]]);
+        $api = $this->api;
+        self::assertNotNull($api);
+
+        self::assertSame('paid', $f->evaluateFlag('paid')['key'] ?? null);
+        self::assertSame('theme', $f->evaluateVariable('theme')['key'] ?? null);
+        self::assertSame('first', $api['evaluate'](['type' => 'test', 'key' => 'first'], static fn(): array => ['reason' => 'answered'])['key'] ?? null);
+        self::assertSame(['paid', 'theme', 'first'], $keys);
+    }
+
+    public function testAModuleThatLeavesAContextThatIsNotAnArrayFailsTheEvaluationOnce(): void
+    {
+        $seen = [];
+        $f = $this->create([self::observer($seen, ['beforeEvaluation' => static function (array $options): array {
+            $options['context'] = 'not a context';
+            return $options;
+        }])]);
+
+        $evaluation = $f->evaluateFlag('paid');
+
+        self::assertSame(['paid', 'error'], [$evaluation['key'], $evaluation['reason']]);
+        self::assertSame(['evaluation_error'], $this->diagnostics);
+        self::assertSame(['flag paid error application'], $seen);
+    }
+
+    public function testAnObserverAddedDuringABulkReadSeesTheRestOfItAsBulk(): void
+    {
+        $seen = [];
+        $f = null;
+        $late = self::observer($seen, ['name' => 'late']);
+        $f = $this->create([['name' => 'adder', 'beforeEvaluation' => static function (array $options) use (&$f, $late): array {
+            static $added = false;
+            if (!$added) {
+                $added = true;
+                $f->addModule($late);
+            }
+            return $options;
+        }]]);
+
+        $f->getFeatureEvaluations([], ['paid', 'checkout']);
+        $f->getVariableEvaluations([], ['theme']);
+
+        self::assertSame([
+            'flag paid rule bulk',
+            'flag paid rule dependency',
+            'flag checkout rule bulk',
+            'variable theme variable_default bulk',
+        ], $seen);
+    }
+
+    public function testForgetsAnObserverThatThrewOnceItsModuleIsRemoved(): void
+    {
+        $broken = ['id' => 'broken', 'name' => 'broken', 'observeEvaluation' => static function (): void {
+            throw new \RuntimeException('observer failed');
+        }];
+        $f = $this->create();
+        $remove = $f->addModule($broken);
+        self::assertNotNull($remove);
+        $f->isEnabled('paid');
+        $remove();
+        $failures = new \ReflectionProperty(\Featurevisor\ModulesManager::class, 'failedObservers');
+        $failures->setAccessible(true);
+        $manager = new \ReflectionProperty(Featurevisor::class, 'modulesManager');
+        $manager->setAccessible(true);
+        self::assertSame([], $failures->getValue($manager->getValue($f)));
+
+        // Added again for the same datafile, it is reported again.
+        $f->addModule($broken);
+        $f->isEnabled('paid');
+        self::assertCount(2, $this->codes('module_observer_error'));
+
+        $f->close();
+        self::assertSame([], $failures->getValue($manager->getValue($f)));
+    }
+
     public function testAModuleCopiesAnEvaluationWholeThePackagesReasonTextIncluded(): void
     {
         $this->create([['name' => 'copier', 'afterEvaluation' => static function (array $evaluation): array {

@@ -1180,7 +1180,7 @@ class Featurevisor
         $dependencies['__featurevisorSession'] = $options['__featurevisorSession'] ?? null;
         $dependencies['__featurevisorPrerequisite'] = $options['__featurevisorPrerequisite'] ?? false;
         $dependencies['__featurevisorGeneration'] = $this->generationReader;
-        // A bulk getter's own reads, which observers see as bulk. Set only while one may observe.
+        // A bulk getter's own reads, which observers see as bulk.
         if (isset($options['__featurevisorBulk'])) $dependencies['__featurevisorBulk'] = true;
         if (!empty($options['__featurevisorPrerequisite']) && isset($options['__featurevisorSession'])) {
             $dependencies['dependencyOf'] = $options['__featurevisorSession']->dependencyOf();
@@ -1969,8 +1969,8 @@ class Featurevisor
      */
     public function getFeatureEvaluations(array $context = [], array $featureKeys = [], array $options = []): array
     {
-        // Its own reads, which observers see as bulk. Only an observer reads how an evaluation was reached.
-        if ($this->modulesManager->observers !== []) $options['__featurevisorBulk'] = true;
+        // Its own reads, which observers see as bulk, one that starts observing meanwhile included.
+        $options['__featurevisorBulk'] = true;
         $evaluations = [];
         if (empty($featureKeys)) {
             $featureKeys = $this->getFeatureKeys();
@@ -2003,8 +2003,8 @@ class Featurevisor
 
     public function getVariableEvaluations(array $context = [], array $variableKeys = [], array $options = []): array
     {
-        // Its own reads, which observers see as bulk. Only an observer reads how an evaluation was reached.
-        if ($this->modulesManager->observers !== []) $options['__featurevisorBulk'] = true;
+        // Its own reads, which observers see as bulk, one that starts observing meanwhile included.
+        $options['__featurevisorBulk'] = true;
         if ($variableKeys === []) $variableKeys = $this->getVariableKeys();
         $evaluations = [];
         foreach ($variableKeys as $variableKey) {
