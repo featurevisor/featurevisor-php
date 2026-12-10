@@ -26,6 +26,9 @@ class ModulesManager
 
     private array $modules = [];
 
+    /** @var array<int, mixed> The names of modules whose setup is running, held until it returns. */
+    private array $namesInSetup = [];
+
     /** Whether any module has a beforeEvaluation hook, so a getter without one skips the phase. */
     private bool $hasBeforeEvaluation = false;
 
@@ -99,25 +102,33 @@ class ModulesManager
             $module['id'] = uniqid('module_', true);
         }
 
-        if (isset($module['name']) && $module['name'] !== '') {
+        $name = isset($module['name']) && $module['name'] !== '' ? $module['name'] : null;
+        if ($name !== null) {
+            $taken = in_array($name, $this->namesInSetup, true);
             foreach ($this->modules as $existingModule) {
-                if (($existingModule['name'] ?? null) === $module['name']) {
-                    $this->report([
-                        'level' => 'error',
-                        'code' => 'duplicate_module',
-                        'message' => 'Duplicate module name',
-                        'moduleName' => $module['name'],
-                    ], null);
-                    return null;
-                }
+                if (($existingModule['name'] ?? null) === $name) $taken = true;
+            }
+            if ($taken) {
+                $this->report([
+                    'level' => 'error',
+                    'code' => 'duplicate_module',
+                    'message' => 'Duplicate module name',
+                    'moduleName' => $name,
+                ], null);
+                return null;
             }
         }
 
         if (isset($module['setup']) && is_callable($module['setup']) && $this->moduleApiFactory) {
+            // The name is held while setup runs, so a module its setup adds, or a diagnostic
+            // handler meanwhile, cannot take it.
+            if ($name !== null) $this->namesInSetup[] = $name;
             try {
                 $api = ($this->moduleApiFactory)($module);
                 $module['setup']($api);
+                $this->releaseName($name);
             } catch (\Throwable $error) {
+                $this->releaseName($name);
                 if ($this->clearModuleDiagnosticSubscriptions) {
                     ($this->clearModuleDiagnosticSubscriptions)($module);
                 }
@@ -290,6 +301,14 @@ class ModulesManager
     public function resetObserverFailures(): void
     {
         if ($this->failedObservers !== []) $this->failedObservers = [];
+    }
+
+    /** @param mixed $name */
+    private function releaseName($name): void
+    {
+        if ($name === null) return;
+        $index = array_search($name, $this->namesInSetup, true);
+        if ($index !== false) array_splice($this->namesInSetup, (int) $index, 1);
     }
 
     /** @param array<string, mixed> $module */

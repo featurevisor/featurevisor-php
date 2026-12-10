@@ -848,6 +848,20 @@ final class EvaluationContractTest extends TestCase
         self::assertSame([], $failures->getValue($manager->getValue($f)));
     }
 
+    public function testHoldsAModulesNameWhileItsSetupRunsSoNothingAddedMeanwhileCanTakeIt(): void
+    {
+        $setups = [];
+        $f = null;
+        $f = $this->create();
+        $f->addModule(['name' => 'only', 'setup' => static function () use (&$setups, &$f): void {
+            $setups[] = 'first';
+            $f->addModule(['name' => 'only', 'setup' => static function () use (&$setups): void { $setups[] = 'second'; }]);
+        }]);
+
+        self::assertSame(['first'], $setups);
+        self::assertSame(['duplicate_module'], $this->diagnostics);
+    }
+
     public function testAModuleCopiesAnEvaluationWholeThePackagesReasonTextIncluded(): void
     {
         $this->create([['name' => 'copier', 'afterEvaluation' => static function (array $evaluation): array {
