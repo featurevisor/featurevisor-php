@@ -72,8 +72,9 @@ final class SchemasEvaluationsConformanceTest extends TestCase
             'name' => 'recorder',
             'observeEvaluation' => static function (array $evaluation, array $options) use (&$observations): void {
                 $record = ['type' => $evaluation['type'], 'key' => $evaluation['key'] ?? null, 'source' => $options['source'], 'reason' => $evaluation['reason']];
-                $value = $evaluation['type'] === 'flag' ? ($evaluation['enabled'] ?? null) : ($evaluation['details'] ?? null);
-                if ($value !== null && $value !== []) $record['value'] = $value;
+                // A value present as null is recorded, and empty details count as absent.
+                $field = $evaluation['type'] === 'flag' ? 'enabled' : 'details';
+                if (array_key_exists($field, $evaluation) && $evaluation[$field] !== []) $record['value'] = $evaluation[$field];
                 $observations[] = $record;
             },
         ]);
@@ -96,7 +97,8 @@ final class SchemasEvaluationsConformanceTest extends TestCase
         }
 
         self::assertSame(self::observations($case['observations']), self::observations($observations), $case['name']);
-        $expectedDiagnostics = $case['diagnostics'];
+        // A case without diagnostics expects none.
+        $expectedDiagnostics = $case['diagnostics'] ?? [];
         sort($expectedDiagnostics);
         sort($diagnostics);
         self::assertSame($expectedDiagnostics, $diagnostics, $case['name']);

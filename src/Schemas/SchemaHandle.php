@@ -386,9 +386,11 @@ final class SchemaHandle
             return $this->validationAnswer($run, $root);
         });
         if ($run === null) $run = $this->run($context, static fn(): bool => false);
-        if ($evaluation['reason'] === 'valid') {
+        // An evaluation a module left without a reason answers nothing, so it fails as error does.
+        $reason = $evaluation['reason'] ?? null;
+        if ($reason === 'valid') {
             if ($run->issues !== []) $run->issues = [];
-        } elseif ($evaluation['reason'] === 'error' || $run->issues === []) {
+        } elseif ($reason === 'error' || !is_string($reason) || $run->issues === []) {
             $run->issues = [];
             $located = null;
             Engine::report($run, new Position([], Engine::lookup()), 'refineError', []);

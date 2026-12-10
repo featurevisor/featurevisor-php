@@ -127,6 +127,17 @@ final class SchemasEvaluationTest extends TestCase
         self::assertSame([[[], 'refineError']], self::issues($s->get('signUp')->validate(['email' => 'ada@example.com'])->issues));
     }
 
+    public function testAnEvaluationAModuleLeftWithoutAReasonFailsTheValueClosed(): void
+    {
+        $s = $this->create(['name' => 'careless', 'afterEvaluation' => static function (array $evaluation): array {
+            unset($evaluation['reason']);
+            return $evaluation;
+        }]);
+
+        self::assertSame([[[], 'refineError']], self::issues($s->get('signUp')->validate(['email' => 'ada@example.com'])->issues));
+        self::assertSame([[[], 'refineError']], self::issues($s->get('signUp')->validate(['email' => 'a'])->issues));
+    }
+
     public function testAModuleThatCopiesTheEvaluationWholeKeepsTheValidationsAnswer(): void
     {
         $s = $this->create(['name' => 'copier', 'afterEvaluation' => static function (array $evaluation): array {

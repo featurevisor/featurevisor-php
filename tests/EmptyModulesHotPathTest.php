@@ -16,6 +16,24 @@ final class EmptyModulesHotPathTest extends TestCase
         self::assertSame($evaluation, $manager->runAfterEvaluationModules($evaluation, $options));
     }
 
+    public function testEveryPrivateOptionTheSdkUsesIsHiddenFromModules(): void
+    {
+        $root = dirname(__DIR__);
+        $used = [];
+        $files = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/src', FilesystemIterator::SKIP_DOTS));
+        foreach ($files as $file) {
+            if ($file->getExtension() !== 'php') continue;
+            preg_match_all('/__featurevisor[A-Za-z]+/', (string) file_get_contents($file->getPathname()), $found);
+            foreach ($found[0] as $key) $used[$key] = true;
+        }
+        preg_match_all('/__featurevisor[A-Za-z]+/', (string) file_get_contents($root.'/featurevisor'), $found);
+        foreach ($found[0] as $key) $used[$key] = true;
+        $private = (new ReflectionClassConstant(ModulesManager::class, 'PRIVATE_OPTIONS'))->getValue();
+
+        self::assertNotEmpty($used);
+        self::assertSame([], array_keys(array_diff_key($used, $private)));
+    }
+
     public function testEmptyManagerPreservesOptionsAndLaterModulesStillHidePrivateState(): void
     {
         $manager = new ModulesManager();

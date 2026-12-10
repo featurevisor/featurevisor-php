@@ -184,22 +184,33 @@ final class ObservationsConformanceTest extends TestCase
      */
     private static function observed(array $evaluation, array $options, ?array $keys): array
     {
+        // A value present as null is recorded, as JavaScript records any value but undefined.
+        $value = null;
         switch ($evaluation['type']) {
             case 'flag':
-                $value = $evaluation['enabled'] ?? null;
+                $present = array_key_exists('enabled', $evaluation);
+                if ($present) $value = $evaluation['enabled'];
                 break;
             case 'variation':
-                $value = array_key_exists('variationValue', $evaluation) ? $evaluation['variationValue'] : ($evaluation['variation']['value'] ?? null);
+                // variationValue ?? variation.value, as JavaScript reads it.
+                $value = $evaluation['variationValue'] ?? null;
+                $present = $value !== null;
+                if (!$present && is_array($evaluation['variation'] ?? null) && array_key_exists('value', $evaluation['variation'])) {
+                    $value = $evaluation['variation']['value'];
+                    $present = true;
+                }
                 break;
             case 'variable':
-                $value = $evaluation['variableValue'] ?? null;
+                $present = array_key_exists('variableValue', $evaluation);
+                if ($present) $value = $evaluation['variableValue'];
                 break;
             default:
-                $value = $evaluation['details'] ?? null;
-                if ($value === []) $value = null;
+                // Empty details count as absent, since PHP cannot tell an empty map from an empty list.
+                $present = array_key_exists('details', $evaluation) && $evaluation['details'] !== [];
+                if ($present) $value = $evaluation['details'];
         }
         $record = ['type' => $evaluation['type'], 'key' => $evaluation['key'] ?? null, 'source' => $options['source'], 'reason' => $evaluation['reason']];
-        if ($value !== null) $record['value'] = $value;
+        if ($present) $record['value'] = $value;
         if ($keys !== null) {
             $record['context'] = [];
             foreach ($keys as $key) $record['context'][$key] = $options['context'][$key] ?? null;
