@@ -640,13 +640,15 @@ Every evaluation runs four phases once each: `beforeEvaluation`, the evaluation,
 
 Each phase uses the module membership at its start, and the bucket key and bucket value phases each use their own. Adding or removing a module during a phase does not change the iteration already in progress. A module is an array, so hooks added to it after it was added never run.
 
+Anything a module throws in any phase fails the evaluation, an `Error` included, and none passes through.
+
 If `setup` throws, the module is not registered. The SDK removes the diagnostic subscriptions it made, reports `module_setup_error`, and calls its `close` if it has one.
 
 ### Dependency evaluations
 
 [Conditions](https://featurevisor.com/docs/conditions/) and [composition members](https://featurevisor.com/docs/variables/#compose-values) are evaluated through modules too. Their options include `dependencyOf`, naming the requesting evaluation by `type`, `featureKey` and `variableKey`. `dependencyPurpose` is `"condition"` for an eligibility check and `"composition"` for a consumed member value. Direct calls have neither.
 
-When tracking consumed evaluations, skip eligibility checks, not every read with `dependencyOf`, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs, purpose and requester are memoized, so callbacks can run fewer times than there are reads, and a dependency is observed once for each evaluation that reads it. Return the same result for the same input during one evaluation, and pass values that change through the context. A context holding more than 10,000 values, or an object other than a `stdClass`, a date or an enum case, is not memoized, so its dependencies are evaluated and observed each time they are read.
+When tracking consumed evaluations, skip eligibility checks, not every read with `dependencyOf`, since a variation read through a composition can be an experiment exposure. Within one call, repeated reads with the same inputs, purpose and requester are memoized, so callbacks can run fewer times than there are reads, and a dependency is observed once for each evaluation that reads it. Return the same result for the same input during one evaluation, and pass values that change through the context. A context holding more than 10,000 values, or an object other than a `stdClass`, a date or an enum case, is not memoized, so its dependencies are evaluated and observed each time they are read. The same holds when the datafile, the context or the sticky values change while a read is evaluated, from a callback such as a module's. The answers are always right.
 
 ### Register a module
 
@@ -1218,6 +1220,13 @@ The next release is `4.2.0`. Composer derives the package version from the Git t
 - Manually create a new release on [GitHub](https://github.com/featurevisor/featurevisor-php/releases)
 - Tag it with a prefix of `v`, like `vX.Y.Z`
 - The Packagist workflow notifies [Packagist](https://packagist.org/packages/featurevisor/featurevisor-php) after the tag is pushed
+
+### Release notes for 4.3.0
+
+Changes in 4.3.0 that an application may notice:
+
+- The module API's `evaluate` now answers through every phase, with a callback answering `["reason" => ..., "details" => ...]`. What it did before is `read`, so a package built on the earlier `evaluate` moves to `read`. Schemas move with the SDK, so update both together.
+- A package's failed evaluation, such as a schema validation reading a dependency cycle, is reported as `evaluation_error` from the instance, with no module name, to every diagnostic handler, the module that asked's own included. It was reported as that module's own, and skipped its handlers.
 
 ### Release notes for 4.2.0
 
