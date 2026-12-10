@@ -113,7 +113,7 @@ final class ModuleConditionsTest extends TestCase
             },
         ]]);
 
-        $result = $api['evaluate'](['type' => 'schema', 'key' => 'signUp', 'context' => ['country' => 'de']], static fn(PackageEvaluationScope $scope): array => [
+        $result = $api['read'](['type' => 'schema', 'key' => 'signUp', 'context' => ['country' => 'de']], static fn(PackageEvaluationScope $scope): array => [
             'country' => $scope->getContext()['country'],
             'dutch' => $scope->matchConditions('dutch'),
             'paid' => $scope->matchConditions([['feature' => 'paid']]),
