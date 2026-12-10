@@ -192,8 +192,33 @@ final class EvaluationContractTest extends TestCase
         // A key such as "1" is the integer 1 in a PHP array, read alike by the conditions and the memo.
         self::assertSame(
             $key->invoke($session, ['type' => 'flag'], null, ['context' => ['1' => 'a', 'b' => 2]], ''),
-            $key->invoke($session, ['type' => 'flag'], null, ['context' => ['b' => 2, 1 => 'a']], '')
+            $key->invoke($session, ['type' => 'flag'], null, ['context' => [1 => 'a', 'b' => 2]], '')
         );
+    }
+
+    public function testNamesAContextOfPlainValuesByItsPositionSoAReadCostsNothingForItsSize(): void
+    {
+        $key = new \ReflectionMethod(EvaluationSession::class, 'fingerprint');
+        $key->setAccessible(true);
+        $contexts = new \ReflectionProperty(EvaluationSession::class, 'contexts');
+        $contexts->setAccessible(true);
+        $small = ['userId' => 'user-1'];
+        $large = ['userId' => 'user-1', 'ids' => range(1, 4000)];
+        $first = new EvaluationSession();
+        $second = new EvaluationSession();
+
+        $smallKey = $key->invoke($first, ['type' => 'flag'], null, ['context' => $small], '');
+        $largeKey = $key->invoke($second, ['type' => 'flag'], null, ['context' => $large], '');
+        // The key names the context, never reads it, so it is as long for 4,000 values as for one.
+        self::assertSame(strlen($smallKey), strlen($largeKey));
+        for ($read = 0; $read < 10; $read++) self::assertSame($largeKey, $key->invoke($second, ['type' => 'flag'], null, ['context' => $large], ''));
+        self::assertCount(1, $contexts->getValue($second));
+
+        // An object, which can change in place, or a float zero, which === takes for its other
+        // sign, makes the key read the context instead.
+        foreach ([['user' => (object) ['plan' => 'pro']], ['score' => 0.0], ['score' => -0.0]] as $context) {
+            self::assertStringStartsWith('@', $key->invoke(new EvaluationSession(), ['type' => 'flag'], null, ['context' => $context], ''));
+        }
     }
 
     public function testGivesUpTheMemoPastItsBoundRatherThanWalkingTheContext(): void

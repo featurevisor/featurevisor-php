@@ -13,7 +13,28 @@ final class EvaluationSession
      */
     public const MEMO_VALUES_LIMIT = 10000;
 
+    /** How many contexts one session names by position, past which a context's key reads it. */
+    private const CONTEXTS_LIMIT = 64;
+
     private array $active = [];
+    /**
+     * The contexts this session's memo keys name by position, each with whether it can: an
+     * array of plain values, with no object, which can change in place, and no float zero,
+     * which === takes for its opposite sign, read within MEMO_VALUES_LIMIT. Arrays are values,
+     * so such a context cannot change while it is held here, and === tells the same array at
+     * once, so a dependency read costs nothing for the context's size.
+     *
+     * @var array<int, array{0: array<mixed>, 1: bool}>
+     */
+    private array $contexts = [];
+    /**
+     * The memo key memoizeGetter made for a read, handed to the evaluation of that read it
+     * starts, which needs the same key: the identity, the depth, the state, the key and
+     * whether it read an object that can change.
+     *
+     * @var array{0: array<string, mixed>, 1: int, 2: string, 3: string, 4: bool}|null
+     */
+    private ?array $handoff = null;
     /** How many more values the memo key being made may read. */
     private int $remaining = 0;
     /** Whether the memo key last made read an object that can change in place, such as a stdClass. */
@@ -42,12 +63,19 @@ final class EvaluationSession
         $borrowed = ($options['dependencyPurpose'] ?? null) === 'composition';
 
         $requester = $this->dependencyOf();
+        $handoff = $this->handoff;
+        $this->handoff = null;
         $state = $prerequisite ? $this->state($options) : null;
-        $key = $state !== null ? $this->fingerprint($identity, $requester, $options, $state) : null;
+        if ($state !== null && $handoff !== null && $handoff[1] === count($this->active) && $handoff[0] === $identity && $handoff[2] === $state) {
+            // The getter that starts this read made its key already.
+            [, , , $key, $mutable] = $handoff;
+        } else {
+            $key = $state !== null ? $this->fingerprint($identity, $requester, $options, $state) : null;
+            $mutable = $this->mutable;
+        }
         if ($key !== null && array_key_exists($key, $this->memo)) {
             return $borrowed ? $this->memo[$key] : Helpers::copyValue($this->memo[$key]);
         }
-        $mutable = $this->mutable;
 
         $this->active[] = ['identity' => $identity, 'current' => $identity];
         try {
@@ -66,6 +94,7 @@ final class EvaluationSession
             array_pop($this->active);
             if ($this->active === []) {
                 $this->memo = [];
+                $this->contexts = [];
                 $this->stickySources = [];
             }
         }
@@ -85,7 +114,12 @@ final class EvaluationSession
         if ($key !== null && array_key_exists($key, $this->memo)) {
             return $borrowed ? $this->memo[$key]['variableValue'] : Helpers::copyValue($this->memo[$key]['variableValue']);
         }
-        $value = $evaluate();
+        $this->handoff = $fingerprint === null ? null : [$identity, count($this->active), $state, $fingerprint, $mutable];
+        try {
+            $value = $evaluate();
+        } finally {
+            $this->handoff = null;
+        }
         if ($fingerprint !== null && $this->unchanged($fingerprint, $state, $mutable, $identity, $requester, $options)) {
             // A variable with no value is kept too, so a second comparison reading it evaluates nothing.
             if ($borrowed || $value === Conditions::missingValue()) $this->memo[$key] = ['variableValue' => $value];
@@ -163,10 +197,13 @@ final class EvaluationSession
                     $this->stickySources[spl_object_id($source)] = $source;
                 }
             }
+            // A context of plain values is named by its position in the session, any other is read.
+            $context = $options['context'] ?? null;
+            $position = is_array($context) ? $this->contextPosition($context) : null;
             $this->remaining = self::MEMO_VALUES_LIMIT;
             $this->mutable = false;
-            return $state.$this->key([
-                $identity, $requester, $options['dependencyPurpose'] ?? 'condition', $options['context'] ?? null,
+            return $state.($position !== null ? '#'.$position : '@').$this->key([
+                $identity, $requester, $options['dependencyPurpose'] ?? 'condition', $position !== null ? null : $context,
                 isset($options['__featurevisorStickyFeaturesSource'])
                     ? spl_object_id($options['__featurevisorStickyFeaturesSource']) : ($options['stickyFeatures'] ?? null),
                 isset($options['__featurevisorStickyVariablesSource'])
@@ -175,6 +212,42 @@ final class EvaluationSession
         } catch (\Throwable $error) {
             return null;
         }
+    }
+
+    /**
+     * The context's position among those the session names, or null for one it reads instead.
+     *
+     * @param array<mixed> $context
+     */
+    private function contextPosition(array $context): ?int
+    {
+        foreach ($this->contexts as $position => $seen) {
+            if ($seen[0] === $context) return $seen[1] ? $position : null;
+        }
+        if (count($this->contexts) >= self::CONTEXTS_LIMIT) return null;
+        $this->remaining = self::MEMO_VALUES_LIMIT;
+        $plain = $this->plain($context, 0);
+        $this->contexts[] = [$context, $plain];
+        return $plain ? count($this->contexts) - 1 : null;
+    }
+
+    /**
+     * Whether an array holds plain values only: no object, resource or float zero, read within
+     * the bound and no deeper than 64.
+     *
+     * @param array<mixed> $value
+     */
+    private function plain(array $value, int $depth): bool
+    {
+        if ($depth > 64) return false;
+        $this->remaining -= \count($value);
+        if ($this->remaining < 0) return false;
+        // Qualified, so each check compiles to one instruction rather than a call.
+        foreach ($value as $item) {
+            if (\is_string($item) || \is_int($item) || \is_bool($item) || $item === null || (\is_float($item) && $item != 0.0)) continue;
+            if (!\is_array($item) || !$this->plain($item, $depth + 1)) return false;
+        }
+        return true;
     }
 
     /**
@@ -198,7 +271,8 @@ final class EvaluationSession
         // Exactly, so 0.1 + 0.2 is not 0.3, and -0.0, NaN and the infinities are each their own.
         // Before PHP 8.4, sprintf writes -INF as INF, so the values that are not finite are named.
         if (is_float($value)) {
-            if (is_finite($value)) return 'd'.sprintf('%.17g', $value).';';
+            // h rather than g, so the locale's decimal separator never reaches the key.
+            if (is_finite($value)) return 'd'.sprintf('%.17h', $value).';';
             return is_nan($value) ? 'dNaN;' : ($value > 0 ? 'dINF;' : 'd-INF;');
         }
         // PHP arrays can contain references to themselves without an object id.
