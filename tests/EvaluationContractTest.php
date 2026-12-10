@@ -497,6 +497,40 @@ final class EvaluationContractTest extends TestCase
         self::assertCount(3, $this->codes('evaluation_error'));
     }
 
+    public function testAFailedVariationOrVariableAnswersTheCallsDefaultWhateverFailedInTheDetailedGettersToo(): void
+    {
+        $f = $this->create([[
+            'name' => 'failing',
+            'beforeEvaluation' => static function (array $options): array {
+                if ($options['type'] === 'variable' && empty($options['featureKey'])) throw new \RuntimeException('before failed');
+                return $options;
+            },
+            'afterEvaluation' => static function (array $evaluation): array {
+                if ($evaluation['type'] === 'variation' || ($evaluation['featureKey'] ?? null) === 'plain') throw new \RuntimeException('after failed');
+                return $evaluation;
+            },
+        ]]);
+
+        // afterEvaluation fails a feature's variation and variable, beforeEvaluation a global variable.
+        $variation = $f->evaluateVariation('plain', [], ['defaultVariationValue' => 'fallback']);
+        self::assertSame('error', $variation['reason']);
+        self::assertSame('fallback', $variation['variationValue']);
+        self::assertSame('fallback', $f->getVariation('plain', [], ['defaultVariationValue' => 'fallback']));
+        self::assertNull($f->getVariation('plain'));
+
+        $theme = $f->evaluateVariable('theme', [], ['defaultVariableValue' => 'dark']);
+        self::assertSame('error', $theme['reason']);
+        self::assertSame('dark', $theme['variableValue']);
+        self::assertSame('dark', $f->getVariable('theme', [], ['defaultVariableValue' => 'dark']));
+        self::assertNull($f->getVariable('theme'));
+
+        $limit = $f->evaluateVariable('plain', 'limit', [], ['defaultVariableValue' => 3]);
+        self::assertSame(['error', 3], [$limit['reason'], $limit['variableValue']]);
+        self::assertSame(3, $f->getVariable('plain', 'limit', [], ['defaultVariableValue' => 3]));
+        self::assertSame(3, $f->getVariableInteger('plain', 'limit', [], ['defaultVariableValue' => 3]));
+        self::assertCount(9, $this->codes('evaluation_error'));
+    }
+
     public function testSetsKeyOnEveryEvaluationTheRedirectedFeatureIncludedOnFailureToo(): void
     {
         $f = $this->create([[

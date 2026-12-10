@@ -46,7 +46,7 @@ class Evaluate
                 $named = $options;
                 $evaluation = self::evaluate($options);
 
-                // default: variation
+                // default: variation, withDefault's rule written out on the path every evaluation takes
                 if (
                     array_key_exists('defaultVariationValue', $options) &&
                     $evaluation['type'] === 'variation' &&
@@ -92,6 +92,8 @@ class Evaluate
             ];
 
             Diagnostics::reportEvaluation($opts, $evaluation, 'Error during evaluation', 'error', 'evaluation_error');
+            // The call's default applies whatever failed, after the diagnostic is reported.
+            $evaluation = self::withDefault($evaluation, $named);
         }
         // Observed once the evaluation's frame of the session has ended, so an observer that
         // evaluates starts a session of its own. Where it came from is read from the options the
@@ -102,6 +104,34 @@ class Evaluate
                 is_array($named['context'] ?? null) ? $named['context'] : [],
                 $prerequisite ? 'dependency' : (isset($opts['__featurevisorBulk']) ? 'bulk' : 'application')
             );
+        }
+        return $evaluation;
+    }
+
+    /**
+     * Gives a variation or a variable the call's default when it has no value of its own:
+     * one that failed, wherever it failed, or one with nothing to serve.
+     *
+     * @param array<string, mixed> $evaluation
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    public static function withDefault(array $evaluation, array $options): array
+    {
+        $type = $evaluation['type'] ?? null;
+        if (
+            $type === 'variation' &&
+            array_key_exists('defaultVariationValue', $options) &&
+            !array_key_exists('variationValue', $evaluation) &&
+            !array_key_exists('variation', $evaluation)
+        ) {
+            $evaluation['variationValue'] = $options['defaultVariationValue'];
+        } elseif (
+            $type === 'variable' &&
+            array_key_exists('defaultVariableValue', $options) &&
+            !array_key_exists('variableValue', $evaluation)
+        ) {
+            $evaluation['variableValue'] = $options['defaultVariableValue'];
         }
         return $evaluation;
     }

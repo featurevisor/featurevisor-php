@@ -12,7 +12,7 @@ final class ObservationsConformanceTest extends TestCase
     /** The module phases and parts the fixture may describe, which this runner can build. */
     private const KNOWN = [
         'beforeEvaluation' => ['context', 'throwFor', 'featureKey'],
-        'afterEvaluation' => ['type', 'set'],
+        'afterEvaluation' => ['type', 'set', 'throwFor'],
         'bucketKey' => ['throws'],
         'observeEvaluation' => ['throws'],
     ];
@@ -99,7 +99,20 @@ final class ObservationsConformanceTest extends TestCase
                 $value = self::package($api, $method, $call['entry']);
             } else {
                 $target = isset($call['child']) ? $f->spawn($call['child']) : $f;
-                $value = $target->{$method}(...($call['args'] ?? []));
+                $args = $call['args'] ?? [];
+                // A getter's options come after its keys and its context, an empty one when args give none.
+                if (isset($call['options'])) {
+                    $names = array_values(array_filter($args, 'is_string'));
+                    $context = [];
+                    foreach ($args as $arg) {
+                        if (is_array($arg)) {
+                            $context = $arg;
+                            break;
+                        }
+                    }
+                    $args = [...$names, $context, $call['options']];
+                }
+                $value = $target->{$method}(...$args);
             }
             if (array_key_exists('value', $call)) self::assertSame(self::sorted($call['value']), self::sorted($value), $label);
         }
@@ -144,7 +157,7 @@ final class ObservationsConformanceTest extends TestCase
             $before = $spec['beforeEvaluation'];
             $module['beforeEvaluation'] = static function (array $options) use ($before): array {
                 $featureKey = $options['featureKey'] ?? null;
-                $key = $featureKey ?? ($options['key'] ?? null);
+                $key = $featureKey ?? ($options['key'] ?? ($options['variableKey'] ?? null));
                 $throwFor = $before['throwFor'] ?? null;
                 if ($throwFor !== null && $options['type'] === $throwFor['type'] && $key === $throwFor['key']) {
                     throw new \RuntimeException('module failed');
@@ -156,9 +169,15 @@ final class ObservationsConformanceTest extends TestCase
         }
         if (isset($spec['afterEvaluation'])) {
             $after = $spec['afterEvaluation'];
-            $module['afterEvaluation'] = static fn(array $evaluation): array => $evaluation['type'] === $after['type']
-                ? array_merge($evaluation, $after['set'])
-                : $evaluation;
+            $module['afterEvaluation'] = static function (array $evaluation) use ($after): array {
+                $throwFor = $after['throwFor'] ?? null;
+                if ($throwFor !== null && $evaluation['type'] === $throwFor['type'] && ($evaluation['key'] ?? null) === $throwFor['key']) {
+                    throw new \RuntimeException('module failed');
+                }
+                return isset($after['set']) && $evaluation['type'] === ($after['type'] ?? null)
+                    ? array_merge($evaluation, $after['set'])
+                    : $evaluation;
+            };
         }
         if (!empty($spec['bucketKey']['throws'])) {
             $module['bucketKey'] = static function (): string {

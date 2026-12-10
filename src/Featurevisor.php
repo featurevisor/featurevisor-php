@@ -1295,7 +1295,7 @@ class Featurevisor
                     'featureKey' => $featureKey,
                 ],
             ]);
-            return null;
+            return $options['defaultVariationValue'] ?? null;
         }
     }
 
@@ -1776,6 +1776,8 @@ class Featurevisor
             if ($error instanceof RequirementError && $prerequisite) throw $error;
             $evaluation = ['type' => 'variable', 'key' => $evaluationOptions['variableKey'], 'variableKey' => $evaluationOptions['variableKey'], 'reason' => Evaluation::ERROR, 'error' => $error];
             $this->reportDiagnostic(['level' => 'error', 'code' => 'evaluation_error', 'message' => 'Global variable evaluation failed', 'originalError' => $error, 'details' => $evaluation]);
+            // The call's default applies whatever failed, as for a feature's variable.
+            $evaluation = Evaluate::withDefault($evaluation, $evaluationOptions);
         }
         // Observed once the evaluation's frame of the session has ended, as a getter's is.
         if ($this->modulesManager->observers !== []) {
@@ -1851,7 +1853,7 @@ class Featurevisor
                     'variableKey' => $featureOrVariableKey,
                 ],
             ]);
-            return null;
+            return $getterOptions['defaultVariableValue'] ?? null;
         }
     }
 

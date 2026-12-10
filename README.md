@@ -268,6 +268,8 @@ $label = $f->getVariable(
 
 A default counts as given whenever the key is present, so `""`, `0`, `false` and `null` are all valid defaults.
 
+A failed variation or variable returns the call's default whatever failed: a module's `beforeEvaluation` or `afterEvaluation`, the evaluation or its dependencies, a global variable's included. The detailed evaluation carries it too, with reason `error`, so `evaluateVariation`, `evaluateVariable`, the getters and observers agree. Without a default, a failed read returns `null`. A failed flag is `false`.
+
 ## Evaluate everything at once
 
 `getFeatureEvaluations` evaluates every loaded feature, or only the keys you pass:
@@ -1227,6 +1229,7 @@ Changes in 4.3.0 that an application may notice:
 
 - The module API's `evaluate` now answers through every phase, with a callback answering `["reason" => ..., "details" => ...]`. What it did before is `read`, so a package built on the earlier `evaluate` moves to `read`. Schemas move with the SDK, so update both together.
 - A package's failed evaluation, such as a schema validation reading a dependency cycle, is reported as `evaluation_error` from the instance, with no module name, to every diagnostic handler, the module that asked's own included. It was reported as that module's own, and skipped its handlers.
+- A failed variation or variable returns the call's default whatever failed, a module's `beforeEvaluation` or `afterEvaluation`, the evaluation or its dependencies, a global variable's included, and the detailed evaluation carries it with reason `error`. Before, only a failure while evaluating returned the default, and the others returned `null`.
 
 ### Release notes for 4.2.0
 
