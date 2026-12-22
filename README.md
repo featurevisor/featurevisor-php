@@ -855,7 +855,7 @@ A handle is stable and reads the current datafile whenever it is used. A handle 
 
 `field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
 
-PHP has no "no value" for a field handle, since `null` is a JSON value, so a field handle validates the value it is given. `$signUp->field("displayName")->validate(null)` reports a `type` issue, since `null` is not a string, where JavaScript's `undefined` would report `required`.
+Form libraries validate an empty field by passing no value, and PHP has none apart from `null`. So a field's handle reads `null` as the rules read it, as missing, as [Count an empty input as missing](https://featurevisor.com/docs/schemas/#count-an-empty-input-as-missing) says, unless the field says `blank: value`. `$signUp->field("taxId")->validate(null)` passes, `$signUp->field("displayName")->validate(null)` reports `required`, since `signUp` requires a display name, and `$signUp->field("password")->validate(null)` reports `type`, since its `blank: value` keeps null as a value, which is not text.
 
 `required` holds for every key it lists, whether or not `properties` names it, so an object with only `additionalProperties`, or with no `properties` at all, still reports each missing key.
 
