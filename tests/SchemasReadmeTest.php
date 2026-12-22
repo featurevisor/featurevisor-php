@@ -9,6 +9,9 @@ use Featurevisor\Schemas\Schemas;
 use Featurevisor\Schemas\SchemaException;
 use PHPUnit\Framework\TestCase;
 
+// Required by path, since CI also runs these tests on an installation without the development autoloader.
+require_once __DIR__.'/SignUpDatafile.php';
+
 /** Runs the snippets of the README's "Schemas" part against the website's `signUp`, and checks each answer it shows. */
 final class SchemasReadmeTest extends TestCase
 {
