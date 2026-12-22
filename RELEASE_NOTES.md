@@ -20,6 +20,13 @@ What is new:
 - `Constraints::$step` is a number like `min` and `max`, not an integer, so a `multipleOf` of 0.5 is never cut to 0.
 - A handle's memo, a view's shared state and what was reported are kept by a count of datafiles set, not by the revision, so a datafile set with the same revision shows at once.
 - Form data replaces invalid UTF-8 with U+FFFD, as `URLSearchParams` does, so a result can always be written as JSON.
+- A form's messages take the shape of a schema's: a key holding a message is an issue code, and a key holding a map is a field path, so `"address.city" => [...]` and `"address" => ["city" => [...]]` word the same field, and an item is `[]` at any index.
+- `fromFormData` also reads the array a framework hands over, such as `$_POST` or `$request->all()`, where a name holds text or a list of texts and a map inside it is names under it.
+- A `ValidationResult` serializes to Standard Schema's one shape, `{"value": ...}` when it passes and `{"issues": [...]}` when it fails.
+- `Issue::of($path, $code, $message)` builds an issue of your own, with the path first as in the other SDKs.
+- `startingValues` takes `array $context = []`, as `validate` does, in place of `?array $context = null`.
+- Keys are in code point order, the fixture's `updates`, `merged`, `farIndexes`, `translations` and `codes` run in the datafile conformance test, and `IssueCode` and `RenderAs` name exactly the fixture's codes.
+- The README's schemas part follows the JavaScript page's sections and its `signUp` example, with the issue params, the `renderAs` table, translation keys, the request's context, the bounds and the diagnostics in one table, and the links to the annotations and mutations pages are the live ones.
 - A schema key the datafile lacks leaves nothing behind in any per key cache, and what is kept for keys a request can name stays bounded.
 - Validation is faster: a known type checks its kind once, a plain object requires its keys without rebuilding what they are, text is counted in characters only when its bytes cannot settle the limits, an enum of text is a set, one place moves from field to field, the schema's node and what it asks of a validation are kept until the datafile changes, a package's evaluation makes its options only when a condition reads them, a validation asks the SDK once which mutations match, and a datafile change no longer makes the SDK work out what changed for the schemas.
 
