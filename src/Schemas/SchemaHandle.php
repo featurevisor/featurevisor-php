@@ -463,13 +463,17 @@ final class SchemaHandle
         if (is_string($data)) {
             $entries = FormData::parseBody($data);
         } else {
+            // Names with values, as $_POST holds them, are not pairs, and read as pairs would misread a field of two items.
             $entries = [];
-            foreach ($data as $pair) {
-                if (!is_array($pair) || count($pair) !== 2 || !array_key_exists(0, $pair) || !array_key_exists(1, $pair)) {
-                    throw new \InvalidArgumentException('Form data is the raw body as a string, or a list of [name, value] pairs');
+            $list = Values::isList($data);
+            foreach ($list ? $data : [] as $pair) {
+                if (!is_array($pair) || !Values::isList($pair) || count($pair) !== 2 || !is_string($pair[0]) || !is_string($pair[1])) {
+                    $list = false;
+                    break;
                 }
-                $entries[] = [(string) $pair[0], (string) $pair[1]];
+                $entries[] = [$pair[0], $pair[1]];
             }
+            if (!$list) throw new \InvalidArgumentException('Form data is the raw body as a string, or a list of [name, value] pairs of strings');
         }
         // The data says which variant it is, whatever a view's values do.
         $node = $this->derive('form', function (): mixed {
@@ -737,6 +741,11 @@ final class SchemaHandle
         $store = $this->store();
         $view = $this->view;
         $reading = $run->reading;
+        // The schema itself, which most validations are of, has no path to follow.
+        if ($view === null && $this->steps === [] && !$store->alwaysChanges($this->key)) {
+            $read = $reading === null ? $value : $reading->read($root[0], $value);
+            return new Located($root[1], $root[0], [], [], false, null, null, false, $read, $read);
+        }
         $inside = $view !== null ? array_slice($this->steps, $view->start) : [];
         $values = $view !== null ? $this->readView($root[0], Views::place($view->values, $inside, $value), $reading) : null;
         // A condition that fails stops the walk, so the value fails closed and nothing words issues for nothing.
@@ -747,7 +756,7 @@ final class SchemaHandle
         // A path that names one place in a view has been read there. Any other is read alone.
         $placed = $view !== null && array_reduce($inside, static fn(bool $all, PathStep $step): bool => $all && ($step->kind === PathStep::KEY || $step->kind === PathStep::INDEX), true);
         $read = $reading === null ? $value : ($placed ? $field->value : $this->readAlone($field->node, $value, $reading));
-        return new Located($store->compile($field->node), $field->node, $field, $read, $this->isRootView() ? $values : $read);
+        return new Located($store->compile($field->node), $field->node, $field->mpath, $field->scopes, $field->required, $field->dependentOn, $field->around, $field->excluded, $read, $this->isRootView() ? $values : $read);
     }
 
     /** The node as the datafile holds it, whose every mutation and issue says what its rules read. */

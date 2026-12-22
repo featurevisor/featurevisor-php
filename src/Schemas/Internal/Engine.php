@@ -494,28 +494,27 @@ final class Engine
     }
 
     /**
-     * What a type's rules take from a node: worked out once for the node, and again for a copy that holds what it read.
+     * What a type's rules take from a node, worked out once for the node itself. A copy that holds what it
+     * read is taken from again, each time.
      *
-     * @template T
-     * @param callable(\stdClass): T $take
-     * @return Closure(?\stdClass): T
+     * @param callable(\stdClass): array<int, mixed> $take
+     * @return array{0: array<int, mixed>, 1: callable(\stdClass): array<int, mixed>}
      */
-    private static function ofRules(\stdClass $node, callable $take): Closure
+    private static function ofRules(\stdClass $node, callable $take): array
     {
-        $own = $take($node);
-        return static fn(?\stdClass $rules) => $rules === null ? $own : $take($rules);
+        return [$take($node), $take];
     }
 
     private static function compileString(\stdClass $node, Store $resolver): Closure
     {
-        $lengths = self::ofRules($node, static fn(\stdClass $rules): array => [self::numberKeyword($rules, 'minLength'), self::numberKeyword($rules, 'maxLength')]);
+        [[$minLength, $maxLength], $take] = self::ofRules($node, static fn(\stdClass $rules): array => [self::numberKeyword($rules, 'minLength'), self::numberKeyword($rules, 'maxLength')]);
         $hasFormat = Values::has($node, 'format');
         $format = Values::get($node, 'format');
         $source = Values::get($node, 'pattern');
         $source = is_string($source) ? $source : null;
         $pattern = $source === null ? null : Patterns::compile($source);
-        return static function ($value, Run $run, Position $at, ?\stdClass $rules) use ($lengths, $hasFormat, $format, $source, $pattern, $resolver): void {
-            [$minLength, $maxLength] = $lengths($rules);
+        return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($minLength, $maxLength, $take, $hasFormat, $format, $source, $pattern, $resolver): void {
+            if ($rules !== null) [$minLength, $maxLength] = $take($rules);
             if ($hasFormat && !Formats::matches($format, $value)) self::report($run, $at, 'format', ['format' => $format]);
             if ($minLength !== null || $maxLength !== null) {
                 $length = Values::length($value);
@@ -545,9 +544,9 @@ final class Engine
 
     private static function compileNumber(\stdClass $node): Closure
     {
-        $numbers = self::ofRules($node, [self::class, 'numbersOf']);
-        return static function ($value, Run $run, Position $at, ?\stdClass $rules) use ($numbers): void {
-            [$minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf] = $numbers($rules);
+        [[$minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf], $take] = self::ofRules($node, [self::class, 'numbersOf']);
+        return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf, $take): void {
+            if ($rules !== null) [$minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf] = $take($rules);
             $number = (float) $value;
             if ($minimum !== null && $number < (float) $minimum) self::report($run, $at, 'minimum', ['minimum' => $minimum, 'value' => $value]);
             if ($maximum !== null && $number > (float) $maximum) self::report($run, $at, 'maximum', ['maximum' => $maximum, 'value' => $value]);
@@ -575,11 +574,11 @@ final class Engine
 
     private static function compileArray(\stdClass $node, Store $resolver): Closure
     {
-        $counts = self::ofRules($node, static fn(\stdClass $rules): array => [self::numberKeyword($rules, 'minItems'), self::numberKeyword($rules, 'maxItems')]);
+        [[$minItems, $maxItems], $take] = self::ofRules($node, static fn(\stdClass $rules): array => [self::numberKeyword($rules, 'minItems'), self::numberKeyword($rules, 'maxItems')]);
         $items = Values::has($node, 'items') ? self::compileNode($node->items, $resolver) : null;
         $unique = Values::get($node, 'uniqueItems') === true;
-        return static function ($value, Run $run, Position $at, ?\stdClass $rules) use ($counts, $items, $unique): void {
-            [$minItems, $maxItems] = $counts($rules);
+        return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($minItems, $maxItems, $take, $items, $unique): void {
+            if ($rules !== null) [$minItems, $maxItems] = $take($rules);
             $count = count($value);
             if ($minItems !== null && $count < $minItems) self::report($run, $at, 'minItems', ['minItems' => $minItems, 'count' => $count]);
             if ($maxItems !== null && $count > $maxItems) self::report($run, $at, 'maxItems', ['maxItems' => $maxItems, 'count' => $count]);
@@ -729,10 +728,7 @@ final class Engine
         }
         if (Values::isList(Values::get($node, 'oneOf'))) return self::compileOneOf($node, $resolver);
 
-        $ofType = self::compileTyped($node, $resolver);
-        $own = static function ($value, Run $run, Position $at) use ($ofType): void {
-            $ofType($value, $run, $at, null);
-        };
+        $own = $ofType = self::compileTyped($node, $resolver);
         // A listed timestamp must still be one, so its typed rules run after the value matches.
         $typed = Values::get($node, 'format') === 'date-time' ? $own : null;
 
@@ -749,16 +745,19 @@ final class Engine
 
         // Only the options annotation is kept, never the node, which its validator is cached by.
         $options = Values::get(Values::get($node, 'annotations'), 'options');
-        $listed = static function (array $choices, $value, Run $run, Position $at) use ($options, $typed): void {
+        $refuse = static function (array $choices, Run $run, Position $at) use ($options): void {
+            $params = ['options' => $choices];
+            self::putTitles($params, array_map(static fn($option) => self::entryOf($options, $option), $choices));
+            self::report($run, $at, 'enum', $params);
+        };
+        $listed = static function (array $choices, $value, Run $run, Position $at) use ($refuse, $typed): void {
             foreach ($choices as $option) {
                 if (Values::same($value, $option)) {
                     if ($typed !== null) $typed($value, $run, $at);
                     return;
                 }
             }
-            $params = ['options' => $choices];
-            self::putTitles($params, array_map(static fn($option) => self::entryOf($options, $option), $choices));
-            self::report($run, $at, 'enum', $params);
+            $refuse($choices, $run, $at);
         };
 
         $names = Keywords::readKeywords($node);
@@ -792,8 +791,14 @@ final class Engine
 
         $enum = Values::get($node, 'enum');
         if (Values::isList($enum)) {
-            return static function ($value, Run $run, Position $at) use ($listed, $enum): void {
-                $listed($enum, $value, $run, $at);
+            return static function ($value, Run $run, Position $at) use ($refuse, $typed, $enum): void {
+                foreach ($enum as $option) {
+                    if (Values::same($value, $option)) {
+                        if ($typed !== null) $typed($value, $run, $at);
+                        return;
+                    }
+                }
+                $refuse($enum, $run, $at);
             };
         }
         return $own;
@@ -811,7 +816,7 @@ final class Engine
         $number = $type === null || $type === 'integer' || $type === 'number' ? self::compileNumber($node) : null;
         $array = $type === null || $type === 'array' ? self::compileArray($node, $resolver) : null;
         $object = $type === null || $type === 'object' ? self::compileObject($node, $resolver) : null;
-        return static function ($value, Run $run, Position $at, ?\stdClass $rules) use ($declared, $type, $unknown, $string, $number, $array, $object): void {
+        return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($declared, $type, $unknown, $string, $number, $array, $object): void {
             if ($unknown || ($type !== null && !self::typeMatches($type, $value))) {
                 self::report($run, $at, 'type', ['type' => $declared, 'received' => Values::kindOf($value)]);
                 return;
@@ -965,12 +970,12 @@ final class Engine
      *
      * @param mixed $value
      */
-    public static function matchingMutations(\stdClass $node, $value, Closure $match): string
+    public static function matchingMutations(array $mutations, $value, Closure $match): string
     {
         // input reads the value at this node, so a mutation in address reads the address's own fields.
         $reader = self::inputReader($value);
         $id = '';
-        foreach ($node->mutations as $index => $mutation) {
+        foreach ($mutations as $index => $mutation) {
             if ($match(Values::get($mutation, 'conditions'), $reader)) $id .= $index.',';
         }
         return $id;
@@ -1104,11 +1109,11 @@ final class Engine
         $mutations = $node->mutations;
         $variants = [];
         return static function ($value, Run $run, Position $at) use ($self, $mutations, &$variants, $resolver): void {
-            $node = $self();
-            $id = self::matchingMutations($node, $value, $run->match);
+            $id = self::matchingMutations($mutations, $value, $run->match);
             if (!isset($variants[$id])) {
                 if (count($variants) >= self::MUTATION_VARIANTS_LIMIT) $variants = [];
                 try {
+                    $node = $self();
                     $rules = self::mutatedRules($node, $id);
                     $variants[$id] = [self::compileNode($rules, $resolver), $rules, self::matched($id), null];
                 } catch (\Throwable $error) {

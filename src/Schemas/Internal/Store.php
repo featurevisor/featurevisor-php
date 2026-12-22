@@ -51,7 +51,8 @@ final class Store
     private ?string $revision = null;
     /** How many times the instance's context or sticky values changed, counted from the first view's use. */
     private int $contextChanges = 0;
-    /** @var array<int, callable> */
+    private bool $watchesContext = false;
+    /** @var array<int, callable> Stops of what the store listens to, closed with it. */
     private array $watching = [];
 
     public function __construct(Featurevisor $f)
@@ -86,6 +87,10 @@ final class Store
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor SDK whose modules answer package evaluations, the release published with it or later');
         }
         $this->api = $captured;
+        // What was worked out of the schemas goes with the datafile that was set.
+        $this->watching[] = $f->on('datafile_set', function (): void {
+            $this->facts = [];
+        });
     }
 
     public function close(): void
@@ -242,7 +247,8 @@ final class Store
      */
     public function contextVersion(): int
     {
-        if ($this->watching === []) {
+        if (!$this->watchesContext) {
+            $this->watchesContext = true;
             foreach (['context_set', 'sticky_features_set', 'sticky_variables_set'] as $event) {
                 $this->watching[] = $this->f->on($event, function (): void {
                     $this->contextChanges++;
@@ -275,37 +281,39 @@ final class Store
 
     /**
      * What a schema's rules say of it, worked out once per datafile, by what it is and the schema's key.
-     * Asked on every validation, so it makes no text to look one up.
+     * Asked on every validation, so it makes no text to look one up, and no closure.
      */
-    private function fact(string $name, string $key, Closure $work): bool
+    private function know(string $name, string $key): bool
     {
-        $this->fresh();
-        if (!isset($this->facts[$name][$key])) $this->facts[$name][$key] = $work($this->node($key), $this);
-        return $this->facts[$name][$key];
+        $node = $this->node($key);
+        $found = $name === 'values' ? Views::readsValues($node, $this)
+            : ($name === 'input' ? Reading::readsInput($node, $this)
+            : ($name === 'always' ? Views::alwaysChanges($node, $this) : Views::followsContext($node, $this)));
+        return $this->facts[$name][$key] = $found;
     }
 
     /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
     public function readsValues(string $key): bool
     {
-        return $this->fact('values', $key, static fn($node, self $store): bool => Views::readsValues($node, $store));
+        return $this->facts['values'][$key] ?? $this->know('values', $key);
     }
 
     /** Whether a schema can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */
     public function readsInput(string $key): bool
     {
-        return $this->fact('input', $key, static fn($node, self $store): bool => Reading::readsInput($node, $store));
+        return $this->facts['input'][$key] ?? $this->know('input', $key);
     }
 
     /** Whether a schema has mutations that always apply, which a handle outside a view describes it with. */
     public function alwaysChanges(string $key): bool
     {
-        return $this->fact('always', $key, static fn($node, self $store): bool => Views::alwaysChanges($node, $store));
+        return $this->facts['always'][$key] ?? $this->know('always', $key);
     }
 
     /** Whether what a schema says or accepts follows the context, through what its rules read. */
     public function followsContext(string $key): bool
     {
-        return $this->fact('context', $key, static fn($node, self $store): bool => Views::followsContext($node, $store));
+        return $this->facts['context'][$key] ?? $this->know('context', $key);
     }
 
     /**

@@ -31,19 +31,22 @@ final class Located
 
     /**
      * @param mixed $node
+     * @param array<int, string> $mpath
+     * @param array<int, Scope> $scopes
+     * @param mixed $around
      * @param mixed $value
      * @param mixed $input
      */
-    public function __construct(Closure $validate, $node, Location $field, $value, $input)
+    public function __construct(Closure $validate, $node, array $mpath, array $scopes, bool $required, ?string $dependentOn, $around, bool $excluded, $value, $input)
     {
         $this->validate = $validate;
         $this->node = $node;
-        $this->mpath = $field->mpath;
-        $this->scopes = $field->scopes;
-        $this->required = $field->required;
-        $this->dependentOn = $field->dependentOn;
-        $this->around = $field->around;
-        $this->excluded = $field->excluded;
+        $this->mpath = $mpath;
+        $this->scopes = $scopes;
+        $this->required = $required;
+        $this->dependentOn = $dependentOn;
+        $this->around = $around;
+        $this->excluded = $excluded;
         $this->value = $value;
         $this->input = $input;
     }

@@ -31,7 +31,7 @@ final class Views
         return static function ($node, $value) use ($match, $failClosed) {
             if (!Engine::hasMutations($node)) return $node;
             try {
-                $matched = Engine::matchingMutations($node, $value, $match);
+                $matched = Engine::matchingMutations($node->mutations, $value, $match);
             } catch (\Throwable $error) {
                 if ($failClosed) throw $error;
                 return $node;
