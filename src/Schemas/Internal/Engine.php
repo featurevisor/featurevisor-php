@@ -4,7 +4,7 @@ namespace Featurevisor\Schemas\Internal;
 
 use Closure;
 use Featurevisor\Mutations;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 
 /**
  * Compiles schema nodes, as the datafile holds them, into validators: the port
@@ -120,7 +120,7 @@ final class Engine
         // The field's title, so a message can say {title} is required.
         if ($at->lookup->title !== null) $params['title'] = $at->lookup->title;
         $message = Messages::choose($code, $params, $at, $run->sources, $own);
-        $run->issues[] = new Issue($message, $at->path, $code, Values::native($params), $run->schema);
+        $run->issues[] = new SchemaIssue($message, $at->path, $code, Values::native($params), $run->schema);
     }
 
     /**

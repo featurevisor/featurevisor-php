@@ -4,9 +4,9 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\FlattenedIssues;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\Schemas;
-use Featurevisor\Schemas\ValidationException;
+use Featurevisor\Schemas\SchemaException;
 use PHPUnit\Framework\TestCase;
 
 /** Runs the snippets of the README's "Schemas" part against the website's `signUp`, and checks each answer it shows. */
@@ -33,7 +33,7 @@ final class SchemasReadmeTest extends TestCase
             '{"message":"Use at least 2 characters","path":["displayName"],"code":"minLength","params":{"minLength":2,"length":1},"schema":"signUp"}',
             json_encode($result->issues[0])
         );
-        self::assertSame('{"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"]}}', json_encode($result->flatten()));
+        self::assertSame('{"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"]}}', json_encode($result->flattened()));
         self::assertSame('{"issues":[{"message":"Use at least 2 characters","path":["displayName"],"code":"minLength","params":{"minLength":2,"length":1},"schema":"signUp"}]}', json_encode($result));
 
         $valid = $s->validate('signUp', ['displayName' => ' Ada '] + self::VALUE);
@@ -45,18 +45,18 @@ final class SchemasReadmeTest extends TestCase
         try {
             $s->parse('signUp', self::VALUE);
             self::fail('parse should throw');
-        } catch (ValidationException $error) {
+        } catch (SchemaException $error) {
             self::assertSame('signUp', $error->getSchema());
-            self::assertSame('{"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"]}}', json_encode($error->flatten()));
+            self::assertSame('{"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"]}}', json_encode($error->getFlattened()));
         }
 
         $signUp = $s->get('signUp');
-        $taken = Issue::of(['email'], 'taken', 'That email is registered');
+        $taken = SchemaIssue::of(['email'], 'taken', 'That email is registered');
         $all = Schemas::orderIssues([...$result->issues, $taken], $signUp);
         self::assertSame(['displayName', 'email'], array_map(static fn($issue): string => $issue->field(), $all));
         self::assertSame(
             '{"formErrors":[],"fieldErrors":{"displayName":["Use at least 2 characters"],"email":["That email is registered"]}}',
-            json_encode(FlattenedIssues::of($all))
+            json_encode(Schemas::flattenIssues($all))
         );
         self::assertSame(['address', 'signUp'], $s->keys());
         self::assertTrue($s->has('signUp'));
@@ -174,7 +174,7 @@ final class SchemasReadmeTest extends TestCase
         );
 
         $result = $signUp->validate($signUp->fromFormData('displayName=A&email=nope&accountType=personal&country=nl'));
-        $flat = json_decode((string) json_encode($result->flatten()), true);
+        $flat = json_decode((string) json_encode($result->flattened()), true);
         self::assertSame(['Use at least 2 characters'], $flat['fieldErrors']['displayName']);
         self::assertSame(['Enter an email such as user-1@example.com'], $flat['fieldErrors']['email']);
     }

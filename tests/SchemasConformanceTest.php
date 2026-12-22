@@ -3,9 +3,9 @@
 namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
-use Featurevisor\Schemas\Constraints;
+use Featurevisor\Schemas\FieldConstraints;
 use Featurevisor\Schemas\FlattenedIssues;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\IssueCode;
 use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\SchemaHandle;
@@ -52,7 +52,7 @@ final class SchemasConformanceTest extends TestCase
         return (string) json_encode($value, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     }
 
-    private static function portable(Issue $issue, bool $message = false): string
+    private static function portable(SchemaIssue $issue, bool $message = false): string
     {
         $fields = ['code' => $issue->code, 'path' => $issue->path, 'params' => $issue->params];
         if ($issue->mutation !== null) $fields['mutation'] = $issue->mutation;
@@ -106,7 +106,7 @@ final class SchemasConformanceTest extends TestCase
             // Twice, so a compiled schema answers as a fresh one does.
             for ($round = 0; $round < 2; $round++) {
                 $result = $schemas->validate($case->schema, $case->value);
-                $actual = array_map(static fn(Issue $issue): string => self::portable($issue), $result->issues);
+                $actual = array_map(static fn(SchemaIssue $issue): string => self::portable($issue), $result->issues);
                 sort($actual);
                 self::assertSame($expected, $actual, $case->name);
                 if ($result->issues === []) {
@@ -149,7 +149,7 @@ final class SchemasConformanceTest extends TestCase
         foreach ($expected->cases as $case) {
             $context = (array) json_decode((string) json_encode($case->context), true);
             $result = self::schemasFor($datafile, $context)->validate($case->schema, $case->value);
-            $actual = array_map(static fn(Issue $issue): string => self::portable($issue, true), $result->issues);
+            $actual = array_map(static fn(SchemaIssue $issue): string => self::portable($issue, true), $result->issues);
             $wanted = array_map(static fn($issue): string => self::canonical(self::loose($issue)), $case->issues);
             sort($actual);
             sort($wanted);
@@ -199,7 +199,7 @@ final class SchemasConformanceTest extends TestCase
     {
         $expected = self::builtDatafile();
         $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
-        $constraints = static fn(Constraints $value): array => array_filter([
+        $constraints = static fn(FieldConstraints $value): array => array_filter([
             'required' => $value->required ?: null, 'minLength' => $value->minLength, 'maxLength' => $value->maxLength,
             'min' => $value->min, 'max' => $value->max, 'step' => $value->step, 'multiple' => $value->multiple ?: null,
         ], static fn($item): bool => $item !== null);
@@ -295,14 +295,14 @@ final class SchemasConformanceTest extends TestCase
             $context = (array) json_decode((string) json_encode($case->context), true);
             $result = self::schemasFor($datafile, $context)->validate($case->schema, $case->value);
             $label = $case->schema.' '.json_encode($case->value);
-            $found = array_map(static fn(Issue $issue): string => self::canonical(json_decode((string) json_encode($issue))), $result->issues);
+            $found = array_map(static fn(SchemaIssue $issue): string => self::canonical(json_decode((string) json_encode($issue))), $result->issues);
             $wanted = array_map(static fn($issue): string => self::canonical($issue), $case->issues);
             sort($found);
             sort($wanted);
             self::assertSame($wanted, $found, $label.': issue JSON');
             self::assertSame(
                 self::flatLoose($case->flattened->formErrors, (array) json_decode((string) json_encode($case->flattened->fieldErrors), true)),
-                self::flatJson($result->flatten()),
+                self::flatJson($result->flattened()),
                 $label.': flattened',
             );
             // A result is one JSON shape: the value when it passes, the issues when it fails, and nothing else.
@@ -327,16 +327,16 @@ final class SchemasConformanceTest extends TestCase
         $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
         foreach ($expected->merged as $case) {
             $handle = $schemas->get($case->schema);
-            $own = array_map(static fn($item): Issue => Issue::of($item->path, $item->code, $item->message), $case->extra);
+            $own = array_map(static fn($item): SchemaIssue => SchemaIssue::of($item->path, $item->code, $item->message), $case->extra);
             $all = Schemas::orderIssues([...$own, ...$handle->validate($case->value)->issues], $handle);
             self::assertSame(
                 self::canonical(array_map(static fn($pair): array => $pair, $case->ordered)),
-                self::canonical(array_map(static fn(Issue $issue): array => [$issue->path, $issue->code], $all)),
+                self::canonical(array_map(static fn(SchemaIssue $issue): array => [$issue->path, $issue->code], $all)),
                 $case->schema.': order',
             );
             self::assertSame(
                 self::flatLoose($case->flattened->formErrors, (array) json_decode((string) json_encode($case->flattened->fieldErrors), true)),
-                self::flatJson(FlattenedIssues::of($all)),
+                self::flatJson(Schemas::flattenIssues($all)),
                 $case->schema.': flattened',
             );
         }
@@ -352,7 +352,7 @@ final class SchemasConformanceTest extends TestCase
             $started = microtime(true);
             $result = $schemas->get($case->schema)->withInput($input)->field($case->field)->validate($value);
             self::assertLessThan(2.0, microtime(true) - $started, $case->field);
-            $found = array_map(static fn(Issue $issue): string => self::portable($issue, true), $result->issues);
+            $found = array_map(static fn(SchemaIssue $issue): string => self::portable($issue, true), $result->issues);
             $wanted = array_map(static fn($issue): string => self::canonical(self::loose($issue)), $case->issues);
             sort($found);
             sort($wanted);
@@ -368,10 +368,10 @@ final class SchemasConformanceTest extends TestCase
             $schemas = Schemas::create(
                 Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']),
                 [],
-                static fn(Issue $issue): ?string => $issue->code === 'required' ? null : $issue->code.'|'.$issue->message,
+                static fn(SchemaIssue $issue): ?string => $issue->code === 'required' ? null : $issue->code.'|'.$issue->message,
             );
             $result = $schemas->validate($case->schema, $case->value);
-            $found = array_map(static fn(Issue $issue): string => $issue->message, $result->issues);
+            $found = array_map(static fn(SchemaIssue $issue): string => $issue->message, $result->issues);
             $wanted = $case->messages;
             sort($found);
             sort($wanted);
@@ -388,7 +388,7 @@ final class SchemasConformanceTest extends TestCase
         foreach ($expected->updates as $step) {
             $f->setDatafile((string) json_encode($step->datafile, JSON_THROW_ON_ERROR));
             $result = $handle->validate(json_decode((string) json_encode($step->value), true));
-            $found = array_map(static fn(Issue $issue): string => self::canonical(json_decode((string) json_encode($issue))), $result->issues);
+            $found = array_map(static fn(SchemaIssue $issue): string => self::canonical(json_decode((string) json_encode($issue))), $result->issues);
             $wanted = array_map(static fn($issue): string => self::canonical($issue), $step->issues);
             self::assertSame($wanted, $found, json_encode($step->datafile));
         }

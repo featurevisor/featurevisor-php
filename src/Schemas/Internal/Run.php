@@ -3,7 +3,7 @@
 namespace Featurevisor\Schemas\Internal;
 
 use Closure;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 
 /**
  * One validation: where issues go and how they are worded.
@@ -16,7 +16,7 @@ final class Run
     public Sources $sources;
     /** @var callable|null */
     public $translate;
-    /** @var array<int, Issue> */
+    /** @var array<int, SchemaIssue> */
     public array $issues = [];
     public bool $trial;
     public bool $failed = false;

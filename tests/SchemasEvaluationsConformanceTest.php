@@ -3,7 +3,7 @@
 namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
 
@@ -82,7 +82,7 @@ final class SchemasEvaluationsConformanceTest extends TestCase
         $result = $schemas->validate($case['schema'], $case['value']);
 
         // Issues as an unordered list, by path and code, and by mutation where the expected issue gives one.
-        $actual = array_map(static fn(Issue $issue): array => ['path' => $issue->path, 'code' => $issue->code, 'mutation' => $issue->mutation], $result->issues);
+        $actual = array_map(static fn(SchemaIssue $issue): array => ['path' => $issue->path, 'code' => $issue->code, 'mutation' => $issue->mutation], $result->issues);
         self::assertCount(count($case['issues']), $actual, $case['name']);
         foreach ($case['issues'] as $expected) {
             $found = false;

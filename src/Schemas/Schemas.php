@@ -3,6 +3,7 @@
 namespace Featurevisor\Schemas;
 
 use Featurevisor\Featurevisor;
+use Featurevisor\Schemas\Internal\Paths;
 use Featurevisor\Schemas\Internal\Store;
 
 /**
@@ -42,7 +43,7 @@ final class Schemas
      *
      * @param array<string, string|callable> $messages The application's messages by issue code, text with
      *     placeholders such as "{title} is required", or a callable of the params and the MessageInfo.
-     * @param callable(Issue, MessageInfo): ?string|null $translate Words an issue, or returns null to keep the chosen message.
+     * @param callable(SchemaIssue, MessageInfo): ?string|null $translate Words an issue, or returns null to keep the chosen message.
      */
     public static function create(Featurevisor $f, array $messages = [], ?callable $translate = null): self
     {
@@ -73,7 +74,7 @@ final class Schemas
      * @param mixed $value
      * @param array<string, mixed> $context Merged over the instance's context.
      */
-    public function validate(string $key, $value, array $context = []): ValidationResult
+    public function validate(string $key, $value, array $context = []): SchemaResult
     {
         return $this->get($key)->validate($value, $context);
     }
@@ -88,7 +89,7 @@ final class Schemas
     }
 
     /**
-     * The value, or a ValidationException with the issues found.
+     * The value, or a SchemaException with the issues found.
      *
      * @param mixed $value
      * @param array<string, mixed> $context
@@ -168,6 +169,28 @@ final class Schemas
             return count($first[2]) <=> count($second[2]) ?: $first[1] <=> $second[1];
         });
         return array_map(static fn(array $entry) => $entry[0], $ranked);
+    }
+
+    /**
+     * Groups the messages of any list of issues by field, the ones validating gave and those a server adds, such as "That email is
+     * registered". An issue is an SchemaIssue, or anything with a `path` and a `message`, as an object or an array.
+     *
+     * @param array<int, SchemaIssue|object|array<string, mixed>> $issues
+     */
+    public static function flattenIssues(array $issues): FlattenedIssues
+    {
+        $form = [];
+        $fields = [];
+        foreach ($issues as $issue) {
+            $path = is_array($issue) ? ($issue['path'] ?? []) : ($issue->path ?? []);
+            $message = (string) (is_array($issue) ? ($issue['message'] ?? '') : ($issue->message ?? ''));
+            if ($path === []) {
+                $form[] = $message;
+            } else {
+                $fields[Paths::join($path)][] = $message;
+            }
+        }
+        return new FlattenedIssues($form, $fields);
     }
 
     /** Stops every subscription and removes the module from the Featurevisor instance. */

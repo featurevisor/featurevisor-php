@@ -5,16 +5,16 @@ namespace Featurevisor\Schemas;
 /**
  * What validating a value found: the value as given, and its issues, empty when it passes.
  */
-final class ValidationResult implements \JsonSerializable
+final class SchemaResult implements \JsonSerializable
 {
     /** @var mixed The value as given. */
     public $value;
-    /** @var array<int, Issue> */
+    /** @var array<int, SchemaIssue> */
     public array $issues;
 
     /**
      * @param mixed $value
-     * @param array<int, Issue> $issues
+     * @param array<int, SchemaIssue> $issues
      */
     public function __construct($value, array $issues)
     {
@@ -28,9 +28,9 @@ final class ValidationResult implements \JsonSerializable
     }
 
     /** The issues by field, for showing them next to inputs or in an error response. */
-    public function flatten(): FlattenedIssues
+    public function flattened(): FlattenedIssues
     {
-        return FlattenedIssues::of($this->issues);
+        return Schemas::flattenIssues($this->issues);
     }
 
     /**

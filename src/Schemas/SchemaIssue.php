@@ -7,7 +7,7 @@ use Featurevisor\Schemas\Internal\Paths;
 /**
  * One problem with a value, with what an application needs to word it.
  */
-final class Issue implements \JsonSerializable
+final class SchemaIssue implements \JsonSerializable
 {
     /** The issue worded, such as 'Value at "email" is required.'. */
     public string $message;
@@ -49,7 +49,7 @@ final class Issue implements \JsonSerializable
 
     /**
      * An issue of your own, such as one from a unique index, as the path, the code and the message, with empty
-     * params and schema. Order issues with it, or flatten them with FlattenedIssues::of.
+     * params and schema. Order issues with it, or flatten them with Schemas::flattenIssues.
      *
      * @param array<int, string|int> $path
      */

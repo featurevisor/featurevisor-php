@@ -2,7 +2,7 @@
 
 namespace Featurevisor\Schemas\Internal;
 
-use Featurevisor\Schemas\Constraints;
+use Featurevisor\Schemas\FieldConstraints;
 use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\SchemaOption;
 
@@ -141,25 +141,25 @@ final class Derived
     }
 
     /** @param mixed $node */
-    public static function constraints($node, bool $required, Store $resolver): Constraints
+    public static function constraints($node, bool $required, Store $resolver): FieldConstraints
     {
         $resolved = Engine::resolveNode($node, $resolver);
         $rules = $resolved === null ? null : self::nonNullBranch($resolved, $resolver);
         $isRequired = $required && !self::takesNull($resolved, $resolver) && ($rules === null || self::emptyFails($rules, $resolver));
-        if ($rules === null) return new Constraints($isRequired);
+        if ($rules === null) return new FieldConstraints($isRequired);
 
         $number = static fn(string $key) => Values::isNumber(Values::get($rules, $key)) ? $rules->{$key} : null;
         switch (Values::get($rules, 'type')) {
             case 'string':
                 $minLength = $number('minLength');
                 $maxLength = $number('maxLength');
-                return new Constraints($isRequired, $minLength === null ? null : (int) $minLength, $maxLength === null ? null : (int) $maxLength);
+                return new FieldConstraints($isRequired, $minLength === null ? null : (int) $minLength, $maxLength === null ? null : (int) $maxLength);
             case 'integer':
             case 'number':
                 $range = self::rangeOf($rules);
-                return new Constraints($isRequired, null, null, $range['min'], $range['max'], $range['step']);
+                return new FieldConstraints($isRequired, null, null, $range['min'], $range['max'], $range['step']);
             default:
-                return new Constraints($isRequired, null, null, null, null, null, Values::get($rules, 'type') === 'array');
+                return new FieldConstraints($isRequired, null, null, null, null, null, Values::get($rules, 'type') === 'array');
         }
     }
 
@@ -197,11 +197,11 @@ final class Derived
 
     /**
      * @param mixed $node
-     * @return array<string, Constraints>
+     * @return array<string, FieldConstraints>
      */
     public static function fieldConstraints($node, Store $resolver): array
     {
-        return self::byPath($node, $resolver, static fn($child, bool $required): Constraints => self::constraints($child, $required, $resolver));
+        return self::byPath($node, $resolver, static fn($child, bool $required): FieldConstraints => self::constraints($child, $required, $resolver));
     }
 
     /**

@@ -93,17 +93,17 @@ final class SchemaHandle
      * @param mixed $value
      * @param array<string, mixed> $context Merged over the instance's context.
      */
-    public function validate($value, array $context = []): ValidationResult
+    public function validate($value, array $context = []): SchemaResult
     {
         $input = Values::plain($value);
         // The rules run in the schema's evaluation, and checks in code after it.
         [$run, $located, $read] = $this->answered($context, $input);
         $checks = $located !== null ? $this->checks() : [];
         $issues = $checks === [] ? $run->issues : $this->runChecks($run, $located, $checks, $context);
-        if ($issues !== []) return new ValidationResult($value, $issues);
+        if ($issues !== []) return new SchemaResult($value, $issues);
         // Most values are read as given, so the value given goes back as it is.
-        if ($read === $input) return new ValidationResult($value, []);
-        return new ValidationResult($read === Values::absent() ? null : Values::result($read), []);
+        if ($read === $input) return new SchemaResult($value, []);
+        return new SchemaResult($read === Values::absent() ? null : Values::result($read), []);
     }
 
     /**
@@ -116,7 +116,7 @@ final class SchemaHandle
     }
 
     /**
-     * The value as the rules read it, or a ValidationException with the issues found.
+     * The value as the rules read it, or a SchemaException with the issues found.
      *
      * @param mixed $value
      * @param array<string, mixed> $context
@@ -125,7 +125,7 @@ final class SchemaHandle
     public function parse($value, array $context = [])
     {
         $result = $this->validate($value, $context);
-        if (!$result->isValid()) throw new ValidationException($this->key, $result->issues);
+        if (!$result->isValid()) throw new SchemaException($this->key, $result->issues);
         return $result->value;
     }
 
@@ -224,24 +224,24 @@ final class SchemaHandle
      * of them without a value. It describes, and validates nothing. Without an input, the fields the
      * value itself requires, all missing.
      */
-    public function progress(): Progress
+    public function progress(): SchemaProgress
     {
-        $made = $this->derive('progress', function (): Progress {
+        $made = $this->derive('progress', function (): SchemaProgress {
             $store = $this->store();
             $root = $store->resolve($this->key);
-            if ($root === null) return new Progress();
+            if ($root === null) return new SchemaProgress();
             $view = $this->view;
-            return $store->read($this->key, $view !== null ? $view->context : [], function (array $context, Closure $match) use ($store, $root, $view): Progress {
+            return $store->read($this->key, $view !== null ? $view->context : [], function (array $context, Closure $match) use ($store, $root, $view): SchemaProgress {
                 $matching = Views::adjuster($match);
                 $adjust = $view !== null ? Views::adjustOnce($matching, $this->sharedOf($view)->adjusted) : $matching;
                 $walk = $view !== null ? new Walk($this->valuesOf($view, $root[0], $adjust), $view->start, $adjust) : null;
                 $field = Store::locate($store, $root[0], $this->steps, [], [], $walk);
-                if ($field === null) return new Progress();
+                if ($field === null) return new SchemaProgress();
                 $result = Views::progressOf($field->node, $view !== null ? $field->value : new \stdClass(), $adjust, $store);
-                return new Progress($result['required'], $result['missing']);
+                return new SchemaProgress($result['required'], $result['missing']);
             });
         }, false);
-        return $made ?? new Progress();
+        return $made ?? new SchemaProgress();
     }
 
     /** Whether the field does not apply now, itself or with one it sits in: not judged, and not sent. */
@@ -411,15 +411,15 @@ final class SchemaHandle
     }
 
     /** The HTML validation attributes its rules imply, with required from the object it sits in. */
-    public function constraints(): Constraints
+    public function constraints(): FieldConstraints
     {
-        return $this->derive('constraints', fn($node, bool $required): Constraints => Derived::constraints($node, $required, $this->store())) ?? new Constraints();
+        return $this->derive('constraints', fn($node, bool $required): FieldConstraints => Derived::constraints($node, $required, $this->store())) ?? new FieldConstraints();
     }
 
     /**
      * An object's fields' constraints by dot path, such as "address.city".
      *
-     * @return array<string, Constraints>
+     * @return array<string, FieldConstraints>
      */
     public function fieldConstraints(): array
     {
@@ -956,7 +956,7 @@ final class SchemaHandle
      *
      * @param array<int, Check> $checks
      * @param array<string, mixed> $given
-     * @return array<int, Issue>
+     * @return array<int, SchemaIssue>
      */
     private function runChecks(Run $run, Located $located, array $checks, array $given): array
     {
@@ -1037,7 +1037,7 @@ final class SchemaHandle
      *
      * @param mixed $input
      * @param array<string, mixed> $given
-     * @return array<int, Issue>
+     * @return array<int, SchemaIssue>
      */
     private function rootRuleIssues($input, array $given): array
     {
@@ -1052,7 +1052,7 @@ final class SchemaHandle
 
     /**
      * @param array<int, string|int> $path
-     * @return array<int, Issue>
+     * @return array<int, SchemaIssue>
      */
     private function reportCheck(Run $run, Located $located, string $code, Check $check, array $path): array
     {

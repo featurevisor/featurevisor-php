@@ -543,7 +543,7 @@ function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): a
     if (!is_array($path) || ($path !== [] && array_keys($path) !== range(0, count($path) - 1))) {
         throw new InvalidArgumentException('A `path` in expectedConstraints is a list, such as [address, city], not '.schemaIssueJson($path).'.');
     }
-    $named = static fn(\Featurevisor\Schemas\Constraints $constraints): array => array_filter([
+    $named = static fn(\Featurevisor\Schemas\FieldConstraints $constraints): array => array_filter([
         'required' => $constraints->required ?: null, 'minLength' => $constraints->minLength, 'maxLength' => $constraints->maxLength,
         'min' => $constraints->min, 'max' => $constraints->max, 'step' => $constraints->step, 'multiple' => $constraints->multiple ?: null,
     ], static fn($value): bool => $value !== null);
@@ -556,7 +556,7 @@ function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): a
 }
 
 /** An issue as a test result shows it, without the schema key every issue repeats. */
-function describeSchemaIssue(\Featurevisor\Schemas\Issue $issue): array {
+function describeSchemaIssue(\Featurevisor\Schemas\SchemaIssue $issue): array {
     $described = ['path' => $issue->path, 'code' => $issue->code];
     if ($issue->mutation !== null) $described['mutation'] = $issue->mutation;
     $described['message'] = $issue->message;

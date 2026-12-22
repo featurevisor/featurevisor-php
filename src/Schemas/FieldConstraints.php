@@ -5,7 +5,7 @@ namespace Featurevisor\Schemas;
 /**
  * The HTML validation attributes a field's rules imply, null where the rules set none.
  */
-final class Constraints implements \JsonSerializable
+final class FieldConstraints implements \JsonSerializable
 {
     public bool $required;
     public ?int $minLength;

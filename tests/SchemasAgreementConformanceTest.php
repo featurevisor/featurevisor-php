@@ -3,8 +3,8 @@
 namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
-use Featurevisor\Schemas\Constraints;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\FieldConstraints;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\SchemaOption;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
@@ -60,7 +60,7 @@ final class SchemasAgreementConformanceTest extends TestCase
         return $texts;
     }
 
-    private static function constraintsOf(Constraints $value): array
+    private static function constraintsOf(FieldConstraints $value): array
     {
         return array_filter([
             'required' => $value->required ?: null, 'minLength' => $value->minLength, 'maxLength' => $value->maxLength,
@@ -110,7 +110,7 @@ final class SchemasAgreementConformanceTest extends TestCase
                 $result = $handle->validate($expected->value);
                 // The value given is never changed.
                 self::assertSame($given, json_encode($expected->value), "$label\nthe value given");
-                $actual = array_map(static fn(Issue $issue): string => self::canonical(self::loose(['message' => $issue->message, 'path' => $issue->path,
+                $actual = array_map(static fn(SchemaIssue $issue): string => self::canonical(self::loose(['message' => $issue->message, 'path' => $issue->path,
                     'code' => $issue->code, 'params' => $issue->params, 'mutation' => $issue->mutation, 'schema' => $issue->schema])), $result->issues);
                 $wanted = array_map(static function (\stdClass $issue): string {
                     $issue->schema = 'form';

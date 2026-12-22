@@ -4,14 +4,14 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\CheckInfo;
-use Featurevisor\Schemas\Issue;
-use Featurevisor\Schemas\ValidationResult;
+use Featurevisor\Schemas\SchemaIssue;
+use Featurevisor\Schemas\SchemaResult;
 use Featurevisor\Schemas\Internal\Engine;
 use Featurevisor\Schemas\OptionSource;
 use Featurevisor\Schemas\Refinement;
 use Featurevisor\Schemas\SchemaHandle;
 use Featurevisor\Schemas\Schemas;
-use Featurevisor\Schemas\ValidationException;
+use Featurevisor\Schemas\SchemaException;
 use PHPUnit\Framework\TestCase;
 
 final class SchemasTest extends TestCase
@@ -140,12 +140,12 @@ final class SchemasTest extends TestCase
         try {
             $schemas->parse('signUp', ['password' => 'x']);
             self::fail('parse should throw');
-        } catch (ValidationException $error) {
+        } catch (SchemaException $error) {
             self::assertSame('signUp', $error->getSchema());
             self::assertSame('signUp: 2 issues. Username is required.', $error->getMessage());
-            self::assertSame(['Value at "password" must be at least 8 characters long (got 1).'], $error->flatten()->fieldErrors['password']);
+            self::assertSame(['Value at "password" must be at least 8 characters long (got 1).'], $error->getFlattened()->fieldErrors['password']);
         }
-        $flattened = json_encode($schemas->validate('signUp', self::VALID)->flatten());
+        $flattened = json_encode($schemas->validate('signUp', self::VALID)->flattened());
         self::assertSame('{"formErrors":[],"fieldErrors":{}}', $flattened);
         $issue = json_decode((string) json_encode($schemas->validate('signUp', ['password' => 'long enough'])->issues[0]), true);
         self::assertSame(['message' => 'Username is required.', 'path' => ['username'], 'code' => 'required',
@@ -368,7 +368,7 @@ final class SchemasTest extends TestCase
         $datafile = self::datafile('1', '{"closed":{"hash":"c1","type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}}');
         $schemas = Schemas::create($this->instance($datafile));
         $result = $schemas->validate('closed', (object) ['constructor' => 1, '__proto__' => 2, 'toString' => 3]);
-        self::assertSame(['constructor', '__proto__', 'toString'], array_keys($result->flatten()->fieldErrors));
+        self::assertSame(['constructor', '__proto__', 'toString'], array_keys($result->flattened()->fieldErrors));
     }
 
     public function testKeepsOneValidatorPerNodeForEveryHandleAndViewOfAnInstance(): void
@@ -395,7 +395,7 @@ final class SchemasTest extends TestCase
         }
     }
 
-    private function codesOf(ValidationResult $result): array
+    private function codesOf(SchemaResult $result): array
     {
         return array_map(fn($issue) => $issue->code, $result->issues);
     }
@@ -459,7 +459,7 @@ final class SchemasTest extends TestCase
         $seen = [];
         $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},'
             .'"mutations":[{"key":"strict","conditions":[{"attribute":"mode","operator":"equals","value":"x"}],"operations":[{"op":"append","path":["required"],"value":"a"}]}]}}');
-        $schemas = Schemas::create($this->instance($datafile), [], function (Issue $issue) use (&$seen): ?string {
+        $schemas = Schemas::create($this->instance($datafile), [], function (SchemaIssue $issue) use (&$seen): ?string {
             $seen[] = $issue->mutation;
             return null;
         });

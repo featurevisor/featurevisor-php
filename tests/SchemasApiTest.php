@@ -4,7 +4,7 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\FlattenedIssues;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\IssueCode;
 use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\Schemas;
@@ -39,7 +39,7 @@ final class SchemasApiTest extends TestCase
         $result = self::schemas()->get('signUp')->validate(['username' => 'ad', 'country' => 'fr']);
         self::assertSame(
             '{"formErrors":[],"fieldErrors":{"password":["Value at \"password\" is required."],"username":["Username must be at least 3 characters long."],"country":["Value at \"country\" must be one of nl, de."]}}',
-            json_encode($result->flatten()),
+            json_encode($result->flattened()),
         );
         $issue = json_decode((string) json_encode($result->issues[1]), true);
         self::assertSame(['message', 'path', 'code', 'params', 'schema'], array_keys($issue));
@@ -48,8 +48,8 @@ final class SchemasApiTest extends TestCase
         self::assertSame('signUp', $issue['schema']);
         self::assertSame(3, $issue['params']['minLength']);
         self::assertSame(2, $issue['params']['length']);
-        self::assertStringContainsString('"params":{}', (string) json_encode(new Issue('x', [], 'custom')));
-        self::assertSame('{"formErrors":[],"fieldErrors":{}}', json_encode(FlattenedIssues::of([])));
+        self::assertStringContainsString('"params":{}', (string) json_encode(new SchemaIssue('x', [], 'custom')));
+        self::assertSame('{"formErrors":[],"fieldErrors":{}}', json_encode(Schemas::flattenIssues([])));
     }
 
     public function testConstraintsAndProgressSerialiseWithJavaScriptNames(): void
@@ -69,11 +69,11 @@ final class SchemasApiTest extends TestCase
     {
         $handle = self::schemas()->get('signUp');
         $result = $handle->validate(['username' => 'ad', 'password' => 'long enough', 'country' => 'fr']);
-        $taken = new Issue('That username is taken', ['username'], 'taken');
+        $taken = new SchemaIssue('That username is taken', ['username'], 'taken');
         self::assertSame([], $taken->params);
         self::assertSame('', $taken->schema);
         $all = Schemas::orderIssues([$result->issues[1], $taken, $result->issues[0], ['path' => [], 'message' => 'Whole form']], $handle);
-        $flat = FlattenedIssues::of($all);
+        $flat = Schemas::flattenIssues($all);
         self::assertSame(['Whole form'], $flat->formErrors);
         self::assertSame(['country', 'username'], array_keys($flat->fieldErrors));
         self::assertSame(['That username is taken', 'Username must be at least 3 characters long.'], $flat->fieldErrors['username']);
@@ -82,7 +82,7 @@ final class SchemasApiTest extends TestCase
     public function testConstantsAreTheWireStrings(): void
     {
         $result = self::schemas()->get('signUp')->validate(['username' => 'ad', 'country' => 'fr']);
-        $codes = array_map(fn(Issue $issue): string => $issue->code, $result->issues);
+        $codes = array_map(fn(SchemaIssue $issue): string => $issue->code, $result->issues);
         self::assertContains(IssueCode::MIN_LENGTH, $codes);
         self::assertContains(IssueCode::REQUIRED, $codes);
         self::assertContains(IssueCode::ENUM, $codes);
@@ -262,7 +262,7 @@ final class SchemasApiTest extends TestCase
         self::assertSame('{"value":{"username":"ada","password":"long enough"}}', json_encode($handle->validate(['username' => 'ada', 'password' => 'long enough'])));
         $failed = json_decode((string) json_encode($handle->validate([])), true);
         self::assertSame(['issues'], array_keys($failed));
-        $own = Issue::of(['email'], 'taken', 'That email is registered');
+        $own = SchemaIssue::of(['email'], 'taken', 'That email is registered');
         self::assertSame(['email'], $own->path);
         self::assertSame('taken', $own->code);
         self::assertSame('That email is registered', $own->message);

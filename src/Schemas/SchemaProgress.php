@@ -7,7 +7,7 @@ namespace Featurevisor\Schemas;
  * paths with each row's index, such as "guests.0.name". Fields are listed in the order the rules ask
  * for them, then by name.
  */
-final class Progress implements \JsonSerializable
+final class SchemaProgress implements \JsonSerializable
 {
     /** @var array<int, string> */
     public array $required;
