@@ -504,6 +504,9 @@ final class SchemasConformanceTest extends TestCase
             self::assertSame(self::canonical($case->value), self::canonical($read), $case->schema.' '.$case->body);
             self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($handle->validate($read)->issues), $case->schema.' '.$case->body.': issues');
         }
+        foreach ($section->dependents as $case) {
+            self::assertSame(self::canonical(self::loose($case->dependents)), self::canonical(self::loose(self::schemasFor($datafile)->get($case->schema)->dependents($case->path))), $case->schema.' '.$case->path.': dependents');
+        }
         foreach ($section->fields as $case) {
             $context = (array) json_decode((string) json_encode($case->context), true);
             $handle = self::schemasFor($datafile, $context)->get($case->schema);

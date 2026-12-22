@@ -102,4 +102,79 @@ final class SchemasRoundTwoTest extends TestCase
         self::assertSame('s', $handle->validate(['sizes' => ['s' => 10]])->issues[0]->params['key']);
         self::assertSame('m', $handle->field('sizes.m')->validate(12)->issues[0]->params['key']);
     }
+
+    /** @return array<string, mixed> */
+    private static function contacts(): array
+    {
+        $on = static fn(string $key, string $input, string $field): array => ['key' => $key, 'conditions' => [['input' => $input, 'operator' => 'equals', 'value' => true]],
+            'operations' => [['op' => 'appendUnique', 'path' => ['required'], 'value' => $field]]];
+        return ['contacts' => [
+            'hash' => 'con1', 'type' => 'object',
+            'properties' => [
+                'contact' => ['type' => 'string'], 'summary' => ['type' => 'string'],
+                'notifications' => ['type' => 'object', 'properties' => ['sms' => ['type' => 'boolean'], 'phone' => ['type' => 'string']], 'mutations' => [$on('smsOn', 'sms', 'phone')]],
+                'invites' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string'], 'email' => ['type' => 'string']],
+                    'mutations' => [['key' => 'named', 'conditions' => [['input' => 'name', 'operator' => 'exists']], 'operations' => [['op' => 'appendUnique', 'path' => ['required'], 'value' => 'email']]]]]],
+                'emergencyContacts' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['primary' => ['type' => 'boolean']]]],
+                'lines' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['qty' => ['type' => 'number']]]],
+                'total' => ['type' => 'string'],
+            ],
+            'mutations' => [$on('smsContact', 'notifications.sms', 'contact')],
+        ]];
+    }
+
+    private static function contactsHandle(): \Featurevisor\Schemas\SchemaHandle
+    {
+        return Schemas::create(self::instance(self::contacts()))->get('contacts', refine: [
+            new Refinement(key: 'uniqueEmail', path: 'invites[].email', reads: ['invites[].email'], check: fn() => true),
+            new Refinement(key: 'summaryFits', path: 'summary', reads: ['invites[].email'], check: fn() => true),
+            new Refinement(key: 'onePrimary', path: 'emergencyContacts', reads: ['emergencyContacts[].primary'], check: fn(array $rows): bool => count(array_filter($rows, fn($row) => !empty($row['primary']))) === 1),
+            new Refinement(key: 'rowFits', path: 'emergencyContacts[]', reads: ['emergencyContacts[].primary'], check: fn($row): bool => isset($row['primary'])),
+            new Refinement(key: 'needsContact', path: 'emergencyContacts', reads: ['contact'], check: fn() => false),
+            new Refinement(key: 'totalFits', path: 'total', reads: ['lines'], check: fn() => true),
+        ]);
+    }
+
+    public function testAFieldsHandleRunsACheckThatReadsOnlyInsideTheField(): void
+    {
+        $handle = self::contactsHandle();
+        $codes = static fn($result): array => array_map(static fn($issue): string => $issue->code, $result->issues);
+        self::assertSame(['refine'], $codes($handle->field('emergencyContacts')->validate([['primary' => true], ['primary' => true]])));
+        self::assertSame([], $codes($handle->field('emergencyContacts')->validate([['primary' => true]])));
+        // A row's handle does not hold the other rows that a read of `[]` names, so it runs none of them.
+        self::assertSame([], $codes($handle->field('emergencyContacts.1')->validate(new \stdClass())));
+    }
+
+    public function testDependentsAreWhatReadsTheFieldAroundItAndInsideIt(): void
+    {
+        $handle = self::contactsHandle();
+        self::assertSame(['contact', 'notifications.phone'], $handle->dependents('notifications.sms'));
+        self::assertSame(['contact'], $handle->dependents('notifications'));
+        self::assertSame(['summary'], $handle->dependents('invites'));
+        // The unique email check names every row, so it stays for a row and goes for the list's own field.
+        self::assertSame(['invites[].email', 'summary'], $handle->dependents('invites.0'));
+        self::assertSame(['invites.1.email'], $handle->dependents('invites.1.name'));
+        // A check that reads `lines` hears a change inside a row.
+        self::assertSame(['total'], $handle->dependents('lines.0.qty'));
+        self::assertSame([], $handle->dependents('nothing.here'));
+    }
+
+    public function testTheFieldsOfARequiredGroupDoNotListEachOther(): void
+    {
+        $group = ['type' => 'object', 'properties' => ['street' => ['type' => 'string'], 'city' => ['type' => 'string']]];
+        $form = static fn(array $extra): array => array_merge([
+            'hash' => 'r1', 'type' => 'object',
+            'properties' => ['note' => ['type' => 'string'], 'billing' => $group, 'maybe' => ['oneOf' => [$group, ['const' => null]]]],
+            'required' => ['billing'],
+        ], $extra);
+        $s = Schemas::create(self::instance([
+            'required' => $form([]),
+            'nullable' => $form(['required' => ['billing', 'maybe']]),
+            'changed' => $form(['mutations' => [['key' => 'drop', 'conditions' => [['input' => 'note', 'operator' => 'exists']], 'operations' => [['op' => 'remove', 'path' => ['required']]]]]]),
+        ]));
+        self::assertSame([], $s->get('required')->dependents('billing.street'));
+        self::assertSame(['maybe.city'], $s->get('required')->dependents('maybe.street'));
+        self::assertSame(['maybe.city'], $s->get('nullable')->dependents('maybe.street'));
+        self::assertSame(['billing.city'], $s->get('changed')->dependents('billing.street'));
+    }
 }

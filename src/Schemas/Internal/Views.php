@@ -808,12 +808,14 @@ final class Views
         $entries = [];
         // The fields whose exclusion a field decides, by that field.
         $hides = [];
+        // The places whose `required` a mutation writes, and those it writes whole, which can change what an object always requires.
+        $rewritten = [];
         $add = static function (string $read, string $target) use (&$index): void {
             if ($target === '' || $target === $read) return;
             if (!isset($index[$read])) $index[$read] = [$target];
             elseif (!in_array($target, $index[$read], true)) $index[$read][] = $target;
         };
-        $visit = static function ($current, string $at, array $seen, ?string $owner) use (&$visit, $add, &$entries, &$hides, $resolver): void {
+        $visit = static function ($current, string $at, array $seen, ?string $owner) use (&$visit, $add, &$entries, &$hides, &$rewritten, $resolver): void {
             if (!$current instanceof \stdClass) return;
             if ($owner !== null) {
                 foreach (Keywords::readKeywords($current) as $keyword) {
@@ -835,6 +837,7 @@ final class Views
                 $fields = self::changedFields($write['operation'], $written, $listed, $resolver);
                 // A field written whole is excluded, or not, as what is written says.
                 $excludes = $written['rest'] === [] || Values::has($written['part'], 'excluded');
+                if ($written['rest'] === [] || $written['rest'][0] === 'required') $rewritten[] = self::placed($at, $written['at']);
                 Engine::inputsOf(Values::get($write['mutation'], 'conditions'), static function (string $path) use ($fields, $add, $at, $excludes, &$hides): void {
                     foreach ($fields as $field) {
                         $add(self::joinDots($at, $path), self::placed($at, $field));
@@ -932,7 +935,7 @@ final class Views
                 $inside($child, $path, $seen, $found);
             }
         };
-        $optionals = static function ($current, string $at, array $seen) use (&$optionals, $holdsObject, $ownFields, $inside, $pathOf, $add, $resolver): void {
+        $optionals = static function ($current, string $at, array $seen) use (&$optionals, $holdsObject, $ownFields, $inside, $pathOf, $add, $rewritten, $resolver): void {
             if (!$current instanceof \stdClass) return;
             $key = Values::get($current, 'schema');
             if (is_string($key)) {
@@ -941,7 +944,12 @@ final class Views
             }
             foreach (self::childrenOf($current) as [$child, $name, $many]) {
                 $path = $pathOf($at, $name, $many);
-                if ($name !== null && $holdsObject($child)) {
+                // An object the parent always requires is there whatever its fields hold, so they decide nothing about
+                // it, unless a mutation can change what the parent requires.
+                $required = Values::get($current, 'required');
+                $always = Values::isList($required) && in_array($name, $required, true)
+                    && !in_array($at, $rewritten, true) && !Derived::takesNull($child, $resolver);
+                if ($name !== null && !$always && $holdsObject($child)) {
                     $fields = array_map(static fn(string $field): string => Paths::joinKey($path, $field), $ownFields($child, $seen));
                     $found = [];
                     $inside($child, $path, $seen, $found);

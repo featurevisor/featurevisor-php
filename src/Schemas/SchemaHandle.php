@@ -253,14 +253,48 @@ final class SchemaHandle
     {
         $index = $this->derive('dependents', fn(): array => Views::dependentsOf($this->written(), $this->store()), false) ?? [];
         ['path' => $read, 'indexes' => $indexes] = Views::canonicalRead(Paths::parse($path));
+        $own = Paths::parse($path);
         $found = array_map(static fn(string $dependent): string => Views::placeIndexes($dependent, $read, $indexes), $index[$read] ?? []);
         // What a check in code or an option source reads makes its field one to validate again. A check reads every row
         // its reads name, so its field stays every row's, and one that reads its own field across rows, such as a unique
         // email, makes the other rows' fields dependents.
-        foreach ($this->checkReads() as $each) {
-            if ($each['read'] === $read && ($each['target'] !== $read || str_contains($each['target'], '[]')) && !in_array($each['target'], $found, true)) $found[] = $each['target'];
+        $checks = $this->checkReads();
+        $checkedAt = static function (string $at) use ($checks): array {
+            $targets = [];
+            foreach ($checks as $each) {
+                if ($each['read'] === $at && ($each['target'] !== $at || str_contains($each['target'], '[]'))) $targets[] = $each['target'];
+            }
+            return $targets;
+        };
+        $list = [...$found, ...$checkedAt($read)];
+        // A change inside what a rule reads changes what it reads, so what reads around this field is a dependent too,
+        // the nearest first and never the whole value. Only the prefixes are looked up, not the whole index.
+        $around = [];
+        for ($length = count($own) - 1; $length > 0; $length--) {
+            ['path' => $key] = Views::canonicalRead(array_slice($own, 0, $length));
+            foreach ($index[$key] ?? [] as $dependent) $around[] = Views::placeIndexes($dependent, $key, $indexes);
+            foreach ($checkedAt($key) as $target) $around[] = $target;
         }
-        return $found;
+        // A change here changes everything inside it, so what reads a field inside is a dependent too.
+        $canonical = Paths::parse($read);
+        $within = static fn(string $inner): bool => strlen($inner) > strlen($read)
+            && str_starts_with($inner, $read)
+            && ($inner[strlen($read)] === '.' || $inner[strlen($read)] === '[')
+            && Paths::startsWith(Paths::parse($inner), $canonical);
+        $inner = [];
+        foreach ($index as $key => $dependents) {
+            if ($within((string) $key)) {
+                foreach ($dependents as $dependent) $inner[] = Views::placeIndexes($dependent, (string) $key, $indexes);
+            }
+        }
+        foreach ($checks as $each) {
+            if ($within($each['read']) && ($each['target'] !== $each['read'] || str_contains($each['target'], '[]'))) $inner[] = $each['target'];
+        }
+        // Dependents at or inside this field are left out, since validating it covers them, compared as paths.
+        foreach ([...$around, ...$inner] as $dependent) {
+            if (!Paths::startsWith(Paths::parse($dependent), $own)) $list[] = $dependent;
+        }
+        return array_values(array_unique($list));
     }
 
     /**
@@ -1087,13 +1121,21 @@ final class SchemaHandle
                 $result[] = new Check($key, $message, $kind, $ownerSteps, $parsedReads, $callable, $path);
                 return;
             }
-            // A field's handle carries the checks at or inside it. One that reads other
-            // fields needs the whole input, which only a view from the schema's root holds.
-            if (($parsedReads !== [] && !$this->isRootView()) || count($ownerSteps) < count($this->steps)) return;
+            // A field's handle carries the checks at or inside it. One that reads other fields needs the whole
+            // input, which only a view from the schema's root holds, unless it reads only inside the field,
+            // where the issues it is matched against are.
+            $whole = $this->isRootView();
+            if (count($ownerSteps) < count($this->steps)) return;
+            if (!$whole) {
+                foreach ($parsedReads as $read) {
+                    if (!Paths::startsWith($read, $this->steps)) return;
+                }
+            }
             foreach ($this->steps as $index => $own) {
                 if (!self::reaches($ownerSteps[$index], $own)) return;
             }
-            $result[] = new Check($key, $message, $kind, array_slice($ownerSteps, count($this->steps)), $parsedReads, $callable, $path);
+            $inside = $whole ? $parsedReads : array_map(fn(array $read): array => array_slice($read, count($this->steps)), $parsedReads);
+            $result[] = new Check($key, $message, $kind, array_slice($ownerSteps, count($this->steps)), $inside, $callable, $path);
         };
         foreach ($this->options['optionSources'] ?? [] as $source) {
             if ($source->lookup !== null) $add($source->key, $source->message, Check::LOOKUP, $source->path, $source->reads, $source->lookup);

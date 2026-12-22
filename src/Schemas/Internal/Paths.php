@@ -198,6 +198,21 @@ final class Paths
     }
 
     /**
+     * Whether steps start with the given ones, each the same: the same key, the same index, and [] with [].
+     *
+     * @param array<int, PathStep> $steps
+     * @param array<int, PathStep> $start
+     */
+    public static function startsWith(array $steps, array $start): bool
+    {
+        foreach ($start as $at => $step) {
+            $other = $steps[$at] ?? null;
+            if ($other === null || $other->kind !== $step->kind || $other->key !== $step->key || $other->index !== $step->index) return false;
+        }
+        return true;
+    }
+
+    /**
      * @param array<int, string|int> $path
      * @param array<int, PathStep> $steps
      */
