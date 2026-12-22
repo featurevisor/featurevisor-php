@@ -375,7 +375,8 @@ final class Engine
             if ($sole !== null) return null;
             $sole = $branch;
         }
-        return $sole;
+        // Where no branch takes a list, an empty PHP array is an empty object.
+        return $sole === null && $value === [] ? self::soleBranch($node, new \stdClass(), $resolver) : $sole;
     }
 
     private static function compileConstList(\stdClass $node, Store $resolver): Closure
@@ -1545,9 +1546,14 @@ final class Engine
                     $held = Values::get($held, $part);
                     $scopes = self::ownScopes($field, count($at->lookup->mpath) + $depth + 1, $resolver, $scopes);
                 }
+                // An entry about the node itself is titled, and names its key, as the node's rules are.
                 $title = $parts === [] ? $at->lookup->title : self::titleOf($field, $resolver);
                 $message = Values::get($entry, 'message');
                 $target = new Position([...$at->path, ...$parts], self::lookup([...$at->lookup->mpath, ...$parts], $scopes, $title, is_string($message) ? $message : null));
+                if ($parts === []) {
+                    $target->listTitle = $at->listTitle;
+                    $target->openKey = $at->valueKey();
+                }
                 // The entry's own params, read only now that it reports, never over refine or title.
                 $params = Values::get($entry, 'params');
                 $params = $params instanceof \stdClass ? self::entryParams($params, $value, $run->read) : [];

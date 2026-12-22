@@ -71,6 +71,8 @@ final class Schemas
     }
 
     /**
+     * Validates a value against a schema, as its handle does.
+     *
      * @param mixed $value
      * @param array<string, mixed> $context Merged over the instance's context.
      */
@@ -80,6 +82,8 @@ final class Schemas
     }
 
     /**
+     * Whether a value passes a schema.
+     *
      * @param mixed $value
      * @param array<string, mixed> $context
      */
@@ -173,7 +177,7 @@ final class Schemas
 
     /**
      * Groups the messages of any list of issues by field, the ones validating gave and those a server adds, such as "That email is
-     * registered". An issue is an SchemaIssue, or anything with a `path` and a `message`, as an object or an array.
+     * registered". An issue is a SchemaIssue, or anything with a `path` and a `message`, as an object or an array.
      *
      * @param array<int, SchemaIssue|object|array<string, mixed>> $issues
      */

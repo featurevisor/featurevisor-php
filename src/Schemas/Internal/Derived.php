@@ -51,6 +51,29 @@ final class Derived
         return $resolved === null ? null : self::nonNullBranch($resolved, $resolver);
     }
 
+    /** Whether a field holds an object: its own, a schema's it references, a nullable one or one with variants. @param mixed $field */
+    public static function holdsObject($field, Store $resolver): bool
+    {
+        $node = Engine::resolveNode($field, $resolver);
+        if ($node === null) return false;
+        return self::isObjectNode($node) || self::isObjectNode(self::nonNullBranch($node, $resolver));
+    }
+
+    /**
+     * Whether an empty PHP array in a field is an empty object, as associative JSON decoding gives `{}`: where the field
+     * holds an object, or a `oneOf` takes one and no list.
+     *
+     * @param mixed $field
+     */
+    public static function wantsObject($field, Store $resolver): bool
+    {
+        if (self::holdsObject($field, $resolver)) return true;
+        $node = Engine::resolveNode($field, $resolver);
+        if ($node === null || !Values::isList(Values::get($node, 'oneOf'))) return false;
+        $branch = Engine::soleBranch($node, [], $resolver);
+        return $branch !== null && self::holdsObject($branch, $resolver);
+    }
+
     /** @param mixed $node */
     public static function isObjectNode($node): bool
     {

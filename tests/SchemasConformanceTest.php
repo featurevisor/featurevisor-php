@@ -5,10 +5,12 @@ namespace Featurevisor\Tests;
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\FieldConstraints;
 use Featurevisor\Schemas\FlattenedIssues;
-use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\IssueCode;
+use Featurevisor\Schemas\OptionSource;
+use Featurevisor\Schemas\Refinement;
 use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\SchemaHandle;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\SchemaOption;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
@@ -142,6 +144,54 @@ final class SchemasConformanceTest extends TestCase
         return $fixture;
     }
 
+    /** The checks of the same fixture: which are asked, what holds one back and how their issues are worded. */
+    public function testBuiltDatafileRunsChecksAsJavaScriptDoes(): void
+    {
+        $checks = self::builtDatafile()->checks;
+        $datafile = (string) json_encode($checks->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        self::assertNotEmpty($checks->cases);
+        foreach ($checks->cases as $index => $case) {
+            $asked = [];
+            // Each check and lookup is written as data, and answers that whatever its value is.
+            $told = static function (string $key, $answer) use (&$asked): \Closure {
+                return static function ($value) use (&$asked, $key, $answer) {
+                    $asked[] = [$key, $value];
+                    return $answer;
+                };
+            };
+            $refine = array_map(static fn(\stdClass $check): Refinement => new Refinement(
+                key: $check->key,
+                check: $told($check->key, is_bool($check->answer) ? $check->answer : ['params' => self::loose($check->answer->params)]),
+                path: $check->path,
+                reads: $check->reads ?? [],
+                message: $check->message ?? null,
+            ), $case->refine);
+            $optionSources = array_map(static fn(\stdClass $source): OptionSource => new OptionSource(
+                key: $source->key,
+                path: $source->path,
+                lookup: $told($source->key, $source->finds ? 'found' : null),
+                reads: $source->reads ?? [],
+                message: $source->message ?? null,
+            ), $case->optionSources);
+            $handle = self::schemasFor($datafile)->get($case->schema, refine: $refine, optionSources: $optionSources);
+            $one = property_exists($case, 'input') ? $handle->withInput($case->input) : $handle;
+            if (property_exists($case, 'field')) $one = $one->field($case->field);
+
+            $said = 'checks case '.$index;
+            $actual = array_map(static fn(SchemaIssue $issue): string => self::canonical(self::loose($issue)), $one->validate($case->value)->issues);
+            $wanted = array_map(static fn($issue): string => self::canonical(self::loose($issue)), $case->issues);
+            self::assertSame($wanted, $actual, $said);
+            $actual = array_map(static fn($call): string => self::canonical(self::loose($call)), $asked);
+            $wanted = array_map(static fn($call): string => self::canonical(self::loose($call)), $case->asked);
+            sort($actual);
+            sort($wanted);
+            self::assertSame($wanted, $actual, $said.' asked');
+            foreach ((array) $case->dependents as $path => $dependents) {
+                self::assertSame($dependents, $handle->dependents((string) $path), $said.' dependents of '.$path);
+            }
+        }
+    }
+
     public function testBuiltDatafileValidatesAsJavaScriptDoes(): void
     {
         $expected = self::builtDatafile();
@@ -249,12 +299,13 @@ final class SchemasConformanceTest extends TestCase
             $handle = self::schemasFor($datafile)->get($case->schema);
             $saved = property_exists($case, 'saved') ? $case->saved : null;
             $context = (array) json_decode((string) json_encode($case->context), true);
-            // A saved `[]` is an empty object where the schema wants one, since PHP cannot tell it from one, so a case that
-            // saves an empty list where an object belongs is read loosely. Every other empty object is compared as one.
-            $loose = str_contains((string) json_encode($saved), '[]');
-            $wanted = $loose ? self::loose($case->startingValues) : $case->startingValues;
-            $found = $handle->startingValues($saved, $context);
-            self::assertSame(self::canonical($wanted), self::canonical($loose ? self::loose($found) : $found), $case->schema.' '.json_encode($saved));
+            $wanted = clone $case->startingValues;
+            // PHP cannot tell a saved `[]` from an empty object, so under an optional group it starts as one does,
+            // which is not at all, where JavaScript keeps the list.
+            foreach ($saved instanceof \stdClass ? get_object_vars($saved) : [] as $key => $item) {
+                if ($item === []) unset($wanted->{$key});
+            }
+            self::assertSame(self::canonical($wanted), self::canonical($handle->startingValues($saved, $context)), $case->schema.' '.json_encode($saved));
         }
     }
 

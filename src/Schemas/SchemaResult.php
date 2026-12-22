@@ -3,11 +3,12 @@
 namespace Featurevisor\Schemas;
 
 /**
- * What validating a value found: the value as given, and its issues, empty when it passes.
+ * What validating a value found: its issues, empty when it passes, and the value, as the rules read it when it
+ * passes and as given when it fails.
  */
 final class SchemaResult implements \JsonSerializable
 {
-    /** @var mixed The value as given. */
+    /** @var mixed */
     public $value;
     /** @var array<int, SchemaIssue> */
     public array $issues;
@@ -22,6 +23,7 @@ final class SchemaResult implements \JsonSerializable
         $this->issues = $issues;
     }
 
+    /** Whether the value passes, with no issues. */
     public function isValid(): bool
     {
         return $this->issues === [];

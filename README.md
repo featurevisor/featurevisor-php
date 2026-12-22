@@ -814,6 +814,8 @@ $first = Schemas::orderIssues($result->issues, $signUp)[0] ?? null;
 Both take any issue with a `path`, as an object or as an array, so one your server answers with, under a code of its own, goes beside its field like the rest. `SchemaIssue::of($path, $code, $message)` builds one, with empty `params` and `schema`, and `Schemas::flattenIssues($issues)` flattens any list of them:
 
 ```php
+use Featurevisor\Schemas\SchemaIssue;
+
 $taken = SchemaIssue::of(["email"], "taken", "That email is registered");
 $all = Schemas::orderIssues([...$result->issues, $taken], $signUp);
 
@@ -850,7 +852,7 @@ A handle is stable and reads the current datafile whenever it is used. A handle 
 | `reads()`                                       | The fields its rules' conditions read, and on the schema's handle those its checks and option sources name in `reads` |
 | `dependents($path)`                             | The fields to [validate again](#validate-again-at-the-right-time) when one changes                                    |
 | `version()`                                     | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time)                   |
-| `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                  |
+| `subscribe($listener)`                          | A call when `version()` [changes](#listen-for-changes)                                                                |
 | `hash()`                                        | Text the build writes, which changes with the schema or what its conditions read                                      |
 | `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                   |
 
@@ -974,7 +976,7 @@ It checks nothing and changes nothing you give it. Before the datafile has arriv
 
 ### Follow the values typed so far
 
-A handle's constraints and choices describe the schema's own rules, with the mutations that always apply. `withInput($input)` gives the same handle with an input, such as a form's values, and the [mutations](https://featurevisor.com/docs/schemas/mutations/) that match it applied. A tax ID then shows as required once a business account is chosen, before anything is sent:
+Without an input, a handle's constraints and choices apply only the mutations whose conditions read none, answered with the instance's context. `withInput($input)` gives the same handle with an input, such as a form's values, and the [mutations](https://featurevisor.com/docs/schemas/mutations/) that match it applied. A tax ID then shows as required once a business account is chosen, before anything is sent:
 
 ```php
 $values = [
@@ -1091,7 +1093,7 @@ $s = Schemas::create(
     "required" => "errors.required",
     "pattern" => "errors.pattern",
   ],
-  translate: fn ($issue, $info) => __($issue->message, [...$issue->params, "locale" => $info->context()["locale"]]),
+  translate: fn ($issue, $info) => __($issue->message, [...$issue->params, "locale" => $info->context()["locale"] ?? "en"]),
 );
 ```
 
@@ -1287,7 +1289,7 @@ A schemas instance reports through the same [diagnostics](#diagnostics), so a sc
 | `schema_keyword_unsupported` | The schema has a rule or a `format` this release of the package does not know, or conditions with a construct this SDK does not read        |
 | `schema_read_skipped`        | `ifMissing: skip` let a value pass without its limit, at `debug`                                                                            |
 
-Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit.
+Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit. `schema_pattern_unsupported` holds only the `pattern` and is reported once for each pattern.
 
 #### Bounds
 

@@ -147,7 +147,11 @@ final class Variants
             if (get_object_vars($said) !== []) $options->{is_string($value) ? $value : Values::stringify($value)} = $said;
         }
         $own = $shared instanceof \stdClass ? $shared : new \stdClass();
-        $choice = Values::assign(Values::get(self::fieldsOf($variants['branches'][0]['node']), $key), $own, (object) [
+        // Followed, since a reference left in would lead to the first branch's constant for every branch.
+        $first = Values::get(self::fieldsOf($variants['branches'][0]['node']), $key);
+        $rules = Engine::followNode($first, $resolver);
+        $messages = Values::assign(Values::get($rules, 'messages'), Values::get($first, 'messages'));
+        $choice = Values::assign($rules, (object) ['messages' => $messages], $own, (object) [
             'enum' => array_map(static fn(array $branch) => $branch['value'], $variants['branches']),
             'annotations' => Values::assign((object) ['options' => $options], Values::get($own, 'annotations')),
         ]);
@@ -196,7 +200,7 @@ final class Variants
         }
         $mutations = Values::get($branch, 'mutations');
         if (Values::isList($mutations)) {
-            $shared = (object) ['required' => self::listed([$key], Values::get($node, 'required'))];
+            $shared = self::listed([$key], Values::get($node, 'required'));
             $settled->mutations = array_map(static function ($mutation) use ($node, $shared) {
                 if (!$mutation instanceof \stdClass) return $mutation;
                 $copy = clone $mutation;
@@ -230,9 +234,10 @@ final class Variants
      * the branch's, such as its `required`, leaves what the node shares in place, and says which keys are its own.
      *
      * @param mixed $operation
+     * @param array<int, mixed> $required
      * @return mixed
      */
-    private static function beside($operation, \stdClass $node, \stdClass $shared)
+    private static function beside($operation, \stdClass $node, array $required)
     {
         if (!$operation instanceof \stdClass) return $operation;
         $op = Values::get($operation, 'op');
@@ -241,7 +246,7 @@ final class Variants
         if (!Values::isList($path) || count($path) !== 1 || ($op !== 'set' && $op !== 'remove')) return $operation;
         $keyword = $path[0];
         if ($keyword === 'required') {
-            return (object) ['op' => 'set', 'path' => $path, 'value' => array_merge($shared->required, Values::isList($value) ? $value : []), 'own' => Values::isList($value) ? $value : []];
+            return (object) ['op' => 'set', 'path' => $path, 'value' => array_merge($required, Values::isList($value) ? $value : []), 'own' => Values::isList($value) ? $value : []];
         }
         if ($keyword === 'properties' || $keyword === 'dependentRequired') {
             return (object) ['op' => 'set', 'path' => $path, 'value' => Values::assign(Values::get($node, $keyword), $value), 'own' => Values::keys($value)];
@@ -263,19 +268,16 @@ final class Variants
         return self::settledAt($node, $entry, self::chosen($entry['found'], $value), $resolver);
     }
 
-    /** The first variant that has a field, for a path in a schema that no value has chosen a variant of. */
+    /** The first variant that has a field the variants do not share, for a path no value has chosen one for. */
     public static function variantWith(\stdClass $node, string $key, Store $resolver): ?\stdClass
     {
         $entry = self::knownOf($node, $resolver);
         if ($entry === null || $entry['found'] === null) return null;
-        $shared = $key === $entry['found']['key'] || Values::has(self::fieldsOf($node), $key);
         $index = -1;
-        if (!$shared) {
-            foreach ($entry['found']['branches'] as $at => $branch) {
-                if (Values::has(self::fieldsOf($branch['node']), $key)) {
-                    $index = $at;
-                    break;
-                }
+        foreach ($entry['found']['branches'] as $at => $branch) {
+            if (Values::has(self::fieldsOf($branch['node']), $key)) {
+                $index = $at;
+                break;
             }
         }
         return self::settledAt($node, $entry, $index, $resolver);

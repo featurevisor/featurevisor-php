@@ -90,8 +90,8 @@ final class Store
             $this->close();
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor instance that is open, with modules that read datafile sections');
         }
-        // Validations answer through every module phase since the evaluation contract, which
-        // renamed the earlier evaluate to read, so an SDK from before has no read.
+        // A validation is an evaluate, through every module phase, and a description only a read. An SDK whose evaluate
+        // answers without the phases has no read.
         if (!isset($captured['read'])) {
             $this->close();
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor SDK whose modules answer package evaluations, the release published with it or later');
@@ -677,5 +677,23 @@ final class Store
     private static function stringItems(): \stdClass
     {
         return self::$stringItems ??= (object) ['type' => 'string'];
+    }
+
+    /**
+     * A path's steps with `*` for each key an open object does not list, as the paths of what rules read name one. A
+     * path the schema does not describe is as it was.
+     *
+     * @param array<int, PathStep> $steps
+     * @param mixed $root
+     * @return array<int, PathStep>
+     */
+    public static function withOpenKeys(array $steps, $root, self $resolver): array
+    {
+        $found = self::locate($resolver, $root, $steps);
+        if ($found === null) return $steps;
+        foreach ($found->mpath as $at => $name) {
+            if ($name === '*' && $steps[$at]->kind === PathStep::KEY && $steps[$at]->key !== '*') $steps[$at] = new PathStep(PathStep::VALUES);
+        }
+        return $steps;
     }
 }

@@ -76,14 +76,6 @@ final class Reading
         return $first === $second || (is_float($first) && is_float($second) && is_nan($first) && is_nan($second));
     }
 
-    /** What names a value among others under one node: an object by itself, any other value by what it is. */
-    private static function valueKey($value): string
-    {
-        if (is_object($value)) return 'o'.spl_object_id($value);
-        if (is_array($value)) return Values::arrayKey($value);
-        return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
-    }
-
     /**
      * Whether a value is read otherwise than as given anywhere under a node, or can be once a mutation
      * matches, so a schema that never does costs nothing more.
@@ -125,6 +117,7 @@ final class Reading
      */
     public function read($node, $value)
     {
+        if ($value === [] && $node instanceof \stdClass) $value = $this->objectWhereWanted($node, $value);
         return $this->readAt($node, $value, 0, 0);
     }
 
@@ -173,29 +166,26 @@ final class Reading
         return $found;
     }
 
-    /** Whether a field holds an object: its own, a schema's it references, or a nullable one's. @param mixed $field */
-    private function holdsObject($field): bool
-    {
-        return self::holds($field, $this->resolver);
-    }
-
-    /** @param mixed $field */
-    private static function holds($field, Store $resolver): bool
-    {
-        $node = Engine::resolveNode($field, $resolver);
-        if ($node === null) return false;
-        return Derived::isObjectNode($node) || Variants::of($node, $resolver) !== null || Derived::isObjectNode(Derived::nonNullBranch($node, $resolver));
-    }
-
     /** Whether a node has a field that holds an object, which is absent when it is left with no values. */
     private static function hasObjectField(\stdClass $node, Store $resolver): bool
     {
         $properties = $node->properties ?? null;
         if (!$properties instanceof \stdClass) return false;
         foreach (get_object_vars($properties) as $field) {
-            if (self::holds($field, $resolver)) return true;
+            if (Derived::holdsObject($field, $resolver)) return true;
         }
         return false;
+    }
+
+    /**
+     * An empty PHP array as an empty object where a node wants one, since associative JSON decoding gives `{}` as
+     * `[]`. A list stays a list.
+     *
+     * @return mixed
+     */
+    private function objectWhereWanted(\stdClass $node, array $empty)
+    {
+        return Derived::wantsObject($node, $this->resolver) ? new \stdClass() : $empty;
     }
 
     private function fieldsOf(\stdClass $node, \stdClass $value, int $depth)
@@ -203,6 +193,7 @@ final class Reading
         $properties = $node->properties ?? null;
         $additional = $node->additionalProperties ?? null;
         $copy = null;
+        $empty = null;
         foreach (get_object_vars($value) as $key => $given) {
             $key = (string) $key;
             if ($properties instanceof \stdClass) {
@@ -222,16 +213,47 @@ final class Reading
             } else {
                 $found = $absent ? null : $this->readAt($field, $given, $depth, 0);
             }
+            if (!$absent && $found === []) $found = $this->objectWhereWanted($field, $found);
             // An optional object left with no values, as a form's untouched group is, is not there.
-            if (!$absent && $properties instanceof \stdClass && property_exists($properties, $key) && $found instanceof \stdClass && get_object_vars($found) === [] && $this->holdsObject($field)) {
-                $absent = !array_key_exists($key, Engine::requiredKeys($node, $value));
+            if (!$absent && $properties instanceof \stdClass && property_exists($properties, $key) && $found instanceof \stdClass && get_object_vars($found) === [] && Derived::holdsObject($field, $this->resolver)) {
+                $empty[] = $key;
             }
             if (!$absent && ($found === $given || self::identical($found, $given))) continue;
             $copy ??= clone $value;
             if ($absent) unset($copy->{$key});
             else $copy->{$key} = $found;
         }
+        $untouched = $empty === null ? [] : self::notAskedFor($node, $copy ?? $value, $empty);
+        if ($untouched !== []) {
+            $copy ??= clone $value;
+            foreach ($untouched as $key) unset($copy->{$key});
+        }
         return $copy ?? $value;
+    }
+
+    /**
+     * Of an object's keys whose own object holds nothing, as a form's untouched group does, those that nothing asks
+     * for, which are not there. One that is asked for is there, and so can bring others in turn.
+     *
+     * @param array<int, string> $empty
+     * @return array<int, string>
+     */
+    private static function notAskedFor(\stdClass $node, \stdClass $value, array $empty): array
+    {
+        $held = clone $value;
+        foreach ($empty as $key) unset($held->{$key});
+        $left = $empty;
+        do {
+            $before = count($left);
+            $required = Engine::requiredKeys($node, $held);
+            $rest = [];
+            foreach ($left as $key) {
+                if (array_key_exists($key, $required)) $held->{$key} = $value->{$key};
+                else $rest[] = $key;
+            }
+            $left = $rest;
+        } while ($left !== [] && count($left) < $before);
+        return $left;
     }
 
     /**
@@ -258,7 +280,7 @@ final class Reading
             }
             $branch = Engine::soleBranch($rules, $value, $this->resolver);
             if ($branch !== null) return $this->readAt($branch, $value, $depth, $hops + 1);
-            $took = $this->settling ? ($this->taken[spl_object_id($rules)][self::valueKey($value)] ?? null) : null;
+            $took = $this->settling ? ($this->taken[spl_object_id($rules)][Values::nameOf($value)] ?? null) : null;
             return $took !== null ? $this->readAt($took[0], $took[1], $depth, $hops + 1) : $value;
         }
         if (is_string($value)) return ($rules->trim ?? null) === true ? Values::trim($value) : $value;
@@ -269,6 +291,7 @@ final class Reading
             $changed = false;
             foreach ($value as $item) {
                 $found = $this->readAt($items, $item, $depth, 0);
+                if ($found === []) $found = $this->objectWhereWanted($items, $found);
                 $changed = $changed || !self::identical($found, $item);
                 $read[] = $found;
             }
@@ -315,7 +338,7 @@ final class Reading
     public function took(\stdClass $node, $value, $branch, $read): void
     {
         $this->differs = $this->differs || !self::identical($read, $value);
-        $this->taken[spl_object_id($node)][self::valueKey($value)] = [$branch, $read, $value];
+        $this->taken[spl_object_id($node)][Values::nameOf($value)] = [$branch, $read, $value];
     }
 
     /**

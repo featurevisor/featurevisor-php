@@ -131,12 +131,6 @@ final class Values
         return true;
     }
 
-    /** @param mixed $value */
-    public static function isObject($value): bool
-    {
-        return $value instanceof \stdClass;
-    }
-
     /**
      * An object's entries with string keys, in its order.
      *
@@ -318,6 +312,18 @@ final class Values
             return $object;
         }
         return $value;
+    }
+
+    /**
+     * What names a value among others under one node: an object by itself, any other value by what it is.
+     *
+     * @param mixed $value
+     */
+    public static function nameOf($value): string
+    {
+        if (is_object($value)) return 'o'.spl_object_id($value);
+        if (is_array($value)) return self::arrayKey($value);
+        return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
     }
 
     /**

@@ -118,7 +118,9 @@ final class SchemasFormsTest extends TestCase
         // An empty array is an empty record, as an empty form is, and the defaults fill what it lacks.
         self::assertSame($defaults, $handle->startingValues([]));
         // A key the schema does not allow is left out, and a field saved as null starts empty.
-        self::assertSame(['name' => 'Ada', 'address' => ['city' => 'Delft']], $handle->startingValues(['id' => 7, 'name' => 'Ada', 'kind' => null, 'address' => []]));
+        // The address is an optional group, so one saved with nothing in it, as `[]` or an object, is not started.
+        self::assertSame(['name' => 'Ada'], $handle->startingValues(['id' => 7, 'name' => 'Ada', 'kind' => null, 'address' => []]));
+        self::assertSame(['name' => 'Ada'], $handle->startingValues(['name' => 'Ada', 'kind' => null, 'address' => new \stdClass()]));
         self::assertEquals(new \stdClass(), self::schemas()->get('missing')->startingValues(['a' => 1]));
         self::assertSame('{}', json_encode(self::schemas()->get('missing')->startingValues()));
     }

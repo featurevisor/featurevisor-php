@@ -40,7 +40,6 @@ final class SchemaHandle
     private string $key;
     /** @var array{messages?: array<string, mixed>, refine?: array<int, Refinement>, optionSources?: array<int, OptionSource>} */
     private array $options;
-    /** @var array<string, array<string, mixed>> */
     /** @var array<string, array<string, mixed>>|null The form's messages, made when an issue first needs them. */
     private ?array $form = null;
     /** @var array<int, PathStep> */
@@ -109,6 +108,8 @@ final class SchemaHandle
     }
 
     /**
+     * Whether a value passes, checks in code included.
+     *
      * @param mixed $value
      * @param array<string, mixed> $context
      */
@@ -150,7 +151,7 @@ final class SchemaHandle
     }
 
     /**
-     * The handle for one of an object's fields by its key, the same handle at
+     * The handle for one of an object's fields by its key, the same handle `field`
      * gives when the key reads as itself, and its own for a key such as "a.b",
      * "*" or "2024", which a path would read otherwise.
      */
@@ -219,8 +220,8 @@ final class SchemaHandle
         if ($this->steps !== []) return [];
         $found = [];
         foreach ([...($this->options['optionSources'] ?? []), ...($this->options['refine'] ?? [])] as $owner) {
-            $target = Views::canonicalRead(Paths::parse($owner->path))['path'];
-            foreach ($owner->reads as $read) $found[] = ['read' => Views::canonicalRead(Paths::parse($read))['path'], 'target' => $target];
+            $target = Views::canonicalRead(Paths::parse($owner->path));
+            foreach ($owner->reads as $read) $found[] = ['read' => Views::canonicalRead(Paths::parse($read)), 'target' => $target];
         }
         return $found;
     }
@@ -247,7 +248,8 @@ final class SchemaHandle
      * The fields, relative to this handle, whose rules read the field at a path, so a form validates
      * them again when it changes: where a mutation's or an issue entry's conditions read it, the
      * fields that mutation changes and the field that entry reports at, matching now or not. A row's
-     * path, such as "items.2.room", gives that row's fields, "items.2.price".
+     * path, such as "items.2.room", gives that row's fields, "items.2.price", and a key of an open
+     * object that key's.
      *
      * @return array<int, string>
      */
@@ -257,8 +259,9 @@ final class SchemaHandle
         // No form holds a field so deep, so a path a request makes up costs nothing.
         if (count($own) > Paths::MAX_STEPS) return [];
         $index = $this->derive('dependents', fn(): array => Views::dependentsOf($this->written(), $this->store()), false) ?? [];
-        ['path' => $read, 'indexes' => $indexes] = Views::canonicalRead($own);
-        $found = array_map(static fn(string $dependent): string => Views::placeIndexes($dependent, $read, $indexes), $index[$read] ?? []);
+        $general = Store::withOpenKeys($own, $this->written(), $this->store());
+        $read = Views::canonicalRead($general);
+        $found = array_map(static fn(string $dependent): string => Views::placeDependent($dependent, $read, $own), $index[$read] ?? []);
         // What a check in code or an option source reads makes its field one to validate again. A check reads every row
         // its reads name, so its field stays every row's, and one that reads its own field across rows, such as a unique
         // email, makes the other rows' fields dependents.
@@ -275,8 +278,8 @@ final class SchemaHandle
         // the nearest first and never the whole value. Only the prefixes are looked up, not the whole index.
         $around = [];
         for ($length = count($own) - 1; $length > 0; $length--) {
-            ['path' => $key] = Views::canonicalRead(array_slice($own, 0, $length));
-            foreach ($index[$key] ?? [] as $dependent) $around[] = Views::placeIndexes($dependent, $key, $indexes);
+            $key = Views::canonicalRead(array_slice($general, 0, $length));
+            foreach ($index[$key] ?? [] as $dependent) $around[] = Views::placeDependent($dependent, $key, $own);
             foreach ($checkedAt($key) as $target) $around[] = $target;
         }
         // A change here changes everything inside it, so what reads a field inside is a dependent too.
@@ -288,7 +291,7 @@ final class SchemaHandle
         $inner = [];
         foreach ($index as $key => $dependents) {
             if ($within((string) $key)) {
-                foreach ($dependents as $dependent) $inner[] = Views::placeIndexes($dependent, (string) $key, $indexes);
+                foreach ($dependents as $dependent) $inner[] = Views::placeDependent($dependent, (string) $key, $own);
             }
         }
         foreach ($checks as $each) {
@@ -390,7 +393,7 @@ final class SchemaHandle
         // and once for every row of a schema whose rules cannot differ between rows.
         $store = $this->store();
         $static = $store->isStatic($this->key);
-        $canonical = $static ? Views::canonicalRead($this->steps)['path'] : '';
+        $canonical = $static ? Views::canonicalRead($this->steps) : '';
         $store->sync();
         $field = $static ? ($store->starts[$this->key][$canonical] ?? null) : null;
         if ($field === null) {
@@ -402,10 +405,11 @@ final class SchemaHandle
                     'references' => Views::referencesOf($node, $store),
                     'default' => Values::child(Engine::annotationsOf($node, $store), 'default'),
                     'renderAs' => $renderAs,
+                    'wantsObject' => $object || Derived::wantsObject($node, $store),
                     'keys' => $object ? Derived::fieldKeys($node, $store) : [],
                     'open' => $object && Derived::allowsOtherKeys($node, $store),
                 ];
-            }) ?? ['references' => [], 'default' => $absent, 'renderAs' => null, 'keys' => [], 'open' => false];
+            }) ?? ['references' => [], 'default' => $absent, 'renderAs' => null, 'wantsObject' => false, 'keys' => [], 'open' => false];
             if ($static && $store->entry($this->key) !== null) {
                 if (count($store->starts[$this->key] ?? []) >= 1024) $store->starts[$this->key] = [];
                 $store->starts[$this->key][$canonical] = $field;
@@ -428,14 +432,14 @@ final class SchemaHandle
             return $rows;
         }
         // An empty PHP array is an empty object where a schema wants one, as `$request->all()` gives for an empty form.
-        if ($renderAs === 'object' && $given === []) $given = new \stdClass();
+        if ($given === [] && $field['wantsObject']) $given = new \stdClass();
         if ($renderAs !== 'object' || ($given !== $absent && !$given instanceof \stdClass)) return $given;
 
         $values = new \stdClass();
         // An object nothing was saved for starts only where the object around it requires it.
         $constraints = $this->fieldConstraints();
-        $keep = function (string $key, $value) use ($values, $above, $written, $absent, $constraints): void {
-            $optional = !(isset($constraints[$key]) && $constraints[$key]->required);
+        $keep = function (string $key, $value, bool $listed = true) use ($values, $above, $written, $absent, $constraints): void {
+            $optional = $listed && !(isset($constraints[$key]) && $constraints[$key]->required);
             $child = $this->child($key);
             // An optional object saved with no value, as a form keeps an untouched group, starts as one nothing was saved for.
             $saved = $optional && $child->readsAsNothing($value) ? $absent : $value;
@@ -444,10 +448,11 @@ final class SchemaHandle
         };
         $keys = $field['keys'];
         foreach ($keys as $key) $keep($key, Values::child($given, $key));
-        // Any other key is one the schema allows, or one it would refuse the whole form for.
+        // Any other key is one the schema allows, or one it would refuse the whole form for. Somebody added it, so it
+        // stays whatever it holds.
         if ($given instanceof \stdClass && $field['open']) {
             foreach (Values::keys($given) as $key) {
-                if (!in_array($key, $keys, true)) $keep($key, $given->{$key});
+                if (!in_array($key, $keys, true)) $keep($key, $given->{$key}, false);
             }
         }
         return $given instanceof \stdClass || (!$optional && get_object_vars($values) !== []) ? $values : $absent;
@@ -461,6 +466,7 @@ final class SchemaHandle
      */
     private function readsAsNothing($saved): bool
     {
+        if ($saved === []) return (bool) $this->derive('wantsObject', fn($node): bool => Derived::wantsObject($node, $this->store()));
         if (!$saved instanceof \stdClass) return false;
         if (get_object_vars($saved) === []) return true;
         $store = $this->store();
@@ -704,15 +710,14 @@ final class SchemaHandle
     }
 
     /**
-     * Calls back when the datafile changes this handle's schema, until the returned callable is called.
+     * Calls back when the handle's version changes, with a datafile that changes the schema or a change of the context
+     * or sticky values its rules read, until the returned callable is called.
      *
      * @param callable(): void $listener
      * @return callable(): void
      */
     public function subscribe(callable $listener): callable
     {
-        // Calls back when the handle's version changes: with a datafile that changes the schema, and with a change of the
-        // context or sticky values its rules read.
         $version = $this->version();
         return $this->schemas->listen(function () use (&$version, $listener): void {
             $current = $this->version();
@@ -926,16 +931,7 @@ final class SchemaHandle
             : ($run->always ? $this->plainWalk($run->match, true, $run) : null);
         $field = Store::locate($store, $root[0], $this->steps, [], [], $walk);
         if ($field === null) return null;
-        // An item without a title of its own takes its list's, the nearest list's where lists nest. Each list is walked
-        // to from the root, so a path longer than any form holds is not searched.
-        $listTitle = null;
-        $last = count($this->steps) > Paths::MAX_STEPS ? -1 : count($this->steps) - 1;
-        for ($end = $last; $end >= 0 && $listTitle === null; $end--) {
-            $kind = $this->steps[$end]->kind;
-            if ($kind !== PathStep::INDEX && $kind !== PathStep::ITEMS) break;
-            $list = Store::locate($store, $root[0], array_slice($this->steps, 0, $end), [], [], $walk);
-            $listTitle = $list !== null ? Engine::titleOf($list->node, $store) : null;
-        }
+        $listTitle = $this->listTitleOf($root[0], $this->steps, $walk);
         // A path that names one place in a view has been read there. Any other is read alone.
         $placed = $placeable
             && array_reduce($inside, static fn(bool $all, PathStep $step): bool => $all && ($step->kind === PathStep::KEY || $step->kind === PathStep::INDEX), true);
@@ -1022,16 +1018,16 @@ final class SchemaHandle
 
     /**
      * The node this handle describes, in a view with the matching mutations applied at every depth, and
-     * whether the object it sits in requires it. With `$open`, it keeps every variant, whichever one the
-     * view's values say.
+     * whether the object it sits in requires it.
      *
      * @return array{node: mixed, required: bool, excluded: bool, readOnly: bool, value?: mixed}|null
      */
-    private function describe(?View $view, bool $reads = false, bool $open = false): ?array
+    private function describe(bool $reads): ?array
     {
         $store = $this->store();
         $root = $store->resolve($this->key);
         if ($root === null) return null;
+        $view = $this->view;
         if ($view === null) {
             $described = function (?Closure $match, ?callable $read) use ($store, $root, $reads): ?array {
                 $walk = $this->plainWalk($match);
@@ -1052,11 +1048,11 @@ final class SchemaHandle
                 : $described(null, null);
         }
         // A view's mutations match in the schema's evaluation, with the view's context.
-        return $store->read($this->key, $view->context, function (array $context, Closure $match, callable $read) use ($store, $root, $view, $reads, $open): ?array {
+        return $store->read($this->key, $view->context, function (array $context, Closure $match, callable $read) use ($store, $root, $view, $reads): ?array {
             $adjust = Views::adjustOnce(Views::adjuster($match), $this->sharedOf($view)->adjusted);
             $field = Store::locate($store, $root[0], $this->steps, [], [], new Walk($this->valuesOf($view, $root[0], $adjust), $view->start, $adjust));
             return $field === null ? null : [
-                'node' => Views::resolveTree($field->node, $field->value, $adjust, $store, $reads ? $read : null, $field->around, $open || $field->open),
+                'node' => Views::resolveTree($field->node, $field->value, $adjust, $store, $reads ? $read : null, $field->around, $field->open),
                 'required' => $field->required,
                 'excluded' => $field->excluded,
                 'readOnly' => $field->readOnly,
@@ -1126,7 +1122,7 @@ final class SchemaHandle
         }
         if (array_key_exists($kind, $this->memo['made'])) return $this->memo['made'][$kind];
         if ($describes && !array_key_exists('described', $this->memo)) {
-            $this->memo['described'] = $this->describe($this->view, $store->readsValues($this->key));
+            $this->memo['described'] = $this->describe($store->readsValues($this->key));
         }
         $described = $this->memo['described'] ?? null;
         $made = $make($described['node'] ?? null, $described['required'] ?? false, $described);
@@ -1348,21 +1344,59 @@ final class SchemaHandle
     }
 
     /**
+     * The title of the nearest list a field's path is an item of, the one an item without a title of its own takes.
+     * Each list is walked to from the root, so a path longer than any form holds is not searched.
+     *
+     * @param mixed $root
+     * @param array<int, PathStep> $steps
+     */
+    private function listTitleOf($root, array $steps, ?Walk $walk): ?string
+    {
+        $store = $this->store();
+        $title = null;
+        $last = count($steps) > Paths::MAX_STEPS ? -1 : count($steps) - 1;
+        for ($end = $last; $end >= 0 && $title === null; $end--) {
+            $kind = $steps[$end]->kind;
+            if ($kind !== PathStep::INDEX && $kind !== PathStep::ITEMS) break;
+            $list = Store::locate($store, $root, array_slice($steps, 0, $end), [], [], $walk);
+            $title = $list !== null ? Engine::titleOf($list->node, $store) : null;
+        }
+        return $title;
+    }
+
+    /**
+     * The key of the open object's value that steps lead to, which its issues carry.
+     *
+     * @param array<int, PathStep> $steps
+     * @param array<int, string> $mpath
+     */
+    private static function openKeyOf(array $steps, array $mpath): ?string
+    {
+        if ($steps === [] || $mpath === [] || $mpath[count($mpath) - 1] !== '*') return null;
+        $last = $steps[count($steps) - 1];
+        return $last->kind === PathStep::KEY ? (string) $last->key : null;
+    }
+
+    /**
      * @param array<int, string|int> $path
      * @return array<int, SchemaIssue>
      */
-    private function reportCheck(Run $run, Located $located, string $code, Check $check, array $path, ?array $given = null): array
+    private function reportCheck(Run $run, Located $located, string $code, Check $check, array $path, ?array $given): array
     {
         $store = $this->store();
         // The field as the value's mutations leave it, as the rules' issues name it, so one a mutation adds has its title.
         $field = Store::locate($store, $located->node, Paths::stepsOf($path), $located->mpath, $located->scopes, new Walk($located->value, 0, Views::adjuster($run->match)));
-        $last = $path === [] ? null : $path[count($path) - 1];
-        // An item without a title of its own takes its list's, as the rules' issues do.
-        $listTitle = is_int($last)
-            ? (Engine::titleOf(Store::locate($store, $located->node, Paths::stepsOf(array_slice($path, 0, -1)), $located->mpath, $located->scopes)->node ?? null, $store) ?? (count($path) === 1 ? $located->listTitle : null))
-            : ($path === [] ? $located->listTitle : null);
+        $steps = Paths::stepsOf($path);
+        $walk = new Walk($located->value, 0, Views::adjuster($run->match));
+        $title = null;
+        if ($field !== null) {
+            // An item without a title of its own takes its list's, as the rules' issues do. A field's own handle can be
+            // of a list inside the one with the title.
+            $title = Engine::titleOf($field->node, $store) ?? $this->listTitleOf($located->node, $steps, $walk)
+                ?? (array_filter($path, 'is_int') === $path ? $located->listTitle : null);
+        }
         $lookup = $field !== null
-            ? Engine::lookup($field->mpath, $field->scopes, Engine::titleOf($field->node, $store))
+            ? Engine::lookup($field->mpath, $field->scopes, $title)
             : Engine::lookup([...$located->mpath, ...array_map('strval', $path)], $located->scopes);
         $extra = [];
         foreach ($given ?? [] as $name => $item) {
@@ -1371,7 +1405,7 @@ final class SchemaHandle
         $params = $check->kind === Check::REFINE ? array_merge($extra, ['refine' => $check->key]) : ['optionSource' => $check->key];
         $reporting = new Run($run->schema, $run->sources, $run->translate, $run->match);
         $position = new Position($path, $lookup);
-        if ($field !== null) $position->listTitle = $listTitle;
+        if ($field !== null) $position->openKey = self::openKeyOf([...$this->steps, ...$steps], $field->mpath);
         Engine::report($reporting, $position, $code, $params, $code === 'refineError' ? null : $check->message);
         Engine::translate($reporting);
         return $reporting->issues;
@@ -1401,10 +1435,9 @@ final class SchemaHandle
             if ($located->required) {
                 // A key an open object requires is worded by its own key, as validating the whole value words it,
                 // while its value's rules are worded by `*`.
-                $last = $this->steps[count($this->steps) - 1];
-                $open = $last->kind === PathStep::KEY && $located->mpath !== [] && $located->mpath[count($located->mpath) - 1] === '*';
-                $at = $open
-                    ? Engine::missingField([], [...array_slice($located->mpath, 0, -1), (string) $last->key], $located->scopes, null, $store)
+                $open = self::openKeyOf($this->steps, $located->mpath);
+                $at = $open !== null
+                    ? Engine::missingField([], [...array_slice($located->mpath, 0, -1), $open], $located->scopes, null, $store)
                     : Engine::missingField([], $located->mpath, $located->scopes, $located->node, $store);
                 Engine::report($run, $at, 'required', Engine::missingParams($this->name(), $located->dependentOn));
             }
@@ -1412,8 +1445,7 @@ final class SchemaHandle
             $position = new Position([], Engine::lookup($located->mpath, $located->scopes), $located->around);
             $position->listTitle = $located->listTitle;
             // A value of an open object carries its key in its issues, as validating the whole value does.
-            $last = $this->steps === [] ? null : $this->steps[count($this->steps) - 1];
-            if ($last !== null && $last->kind === PathStep::KEY && $located->mpath !== [] && $located->mpath[count($located->mpath) - 1] === '*') $position->openKey = (string) $last->key;
+            $position->openKey = self::openKeyOf($this->steps, $located->mpath);
             ($located->validate)($located->value, $run, $position);
         }
         if ($located !== null && !$located->excluded && $located->whole !== null) $this->entriesAround($located->whole, $run, $located->judged);

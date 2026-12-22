@@ -3,7 +3,7 @@
 namespace Featurevisor\Schemas;
 
 /**
- * The codes an Issue has, as constants, so a typo in a `switch` is an error and an editor completes them.
+ * The codes a SchemaIssue has, as constants, so a typo in a `switch` is an error and an editor completes them.
  * The values are the strings on the wire, the keyword that failed, as in JavaScript.
  */
 final class IssueCode

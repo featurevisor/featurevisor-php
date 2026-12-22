@@ -53,7 +53,7 @@ final class Views
     {
         return static function ($node, $value) use ($adjust, $known) {
             if (!$node instanceof \stdClass || !Values::has($node, 'mutations')) return $node;
-            $key = self::valueKey($value);
+            $key = Values::nameOf($value);
             // Held as an object, since an array would be copied whole for each value a list's rows bring.
             $byValue = $known[$node] ?? null;
             if ($byValue === null) $known[$node] = $byValue = new \ArrayObject();
@@ -63,14 +63,6 @@ final class Views
             }
             return $byValue[$key][1];
         };
-    }
-
-    /** What names a value among others: an object by itself, any other value by what it is. */
-    private static function valueKey($value): string
-    {
-        if (is_object($value)) return 'o'.spl_object_id($value);
-        if (is_array($value)) return Values::arrayKey($value);
-        return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
     }
 
     /** Applies the mutations that always apply, for what describes a schema without an input. */
@@ -935,6 +927,11 @@ final class Views
             if ($properties instanceof \stdClass) {
                 foreach (Values::keys($properties) as $name) $found[$name] = true;
             }
+            // An open object can require a key it does not list.
+            $required = Values::get($current, 'required');
+            if (Values::isList($required)) {
+                foreach ($required as $name) $found[(string) $name] = true;
+            }
             $branches = Values::get($current, 'oneOf');
             if (Values::isList($branches)) {
                 foreach ($branches as $branch) $found = $ownFields($branch, $seen, $found);
@@ -1020,76 +1017,35 @@ final class Views
     }
 
     /**
-     * A path as readsOf writes it, with `[]` for every index, and the indexes it held in order.
+     * A path as readsOf writes it, with `[]` for every index.
      *
      * @param array<int, PathStep> $steps
-     * @return array{path: string, indexes: array<int, int>}
      */
-    public static function canonicalRead(array $steps): array
+    public static function canonicalRead(array $steps): string
     {
-        $path = '';
-        $indexes = [];
-        foreach ($steps as $step) {
-            if ($step->kind === PathStep::KEY) {
-                $path = Paths::joinKey($path, (string) $step->key);
-            } elseif ($step->kind === PathStep::VALUES) {
-                $path = Paths::joinPaths($path, '*');
-            } else {
-                $path .= '[]';
-                if ($step->kind === PathStep::INDEX) $indexes[] = (int) $step->index;
-            }
-        }
-        return ['path' => $path, 'indexes' => $indexes];
+        return Paths::format(array_map(static fn(PathStep $step): PathStep => $step->kind === PathStep::INDEX ? new PathStep(PathStep::ITEMS) : $step, $steps));
     }
 
     /**
-     * A dependent's path for a form library, with the indexes of the field that changed where the two
-     * share a list, so a row's dependents are that row's: `items[].price` for `items.2.room` is
-     * `items.2.price`. A list they do not share keeps `[]`.
+     * A dependent's path for a form library, by the row and the key of the field that changed where the two share a
+     * list or an open object, so a row's dependents are that row's: `items[].price` for `items.2.room` is
+     * `items.2.price`, and `labels.*.note` for `labels.nl.text` is `labels.nl.note`. What they do not share keeps `[]`
+     * and `*`. `$read` is what the change was found by, as `readsOf` writes it.
      *
-     * @param array<int, int> $indexes
+     * @param array<int, PathStep> $changed
      */
-    public static function placeIndexes(string $dependent, string $changed, array $indexes): string
+    public static function placeDependent(string $dependent, string $read, array $changed): string
     {
-        $steps = Paths::parse($dependent);
-        $changedSteps = Paths::parse($changed);
-        $same = static fn(PathStep $step, ?PathStep $other): bool => $other !== null && $step->kind === $other->kind && ($step->kind !== PathStep::KEY || $step->key === $other->key);
-        $list = 0;
-        $unshared = false;
+        $readSteps = Paths::parse($read);
+        $shared = true;
         $placed = [];
-        foreach ($steps as $at => $step) {
-            if ($step->kind !== PathStep::ITEMS || $unshared) {
-                $placed[] = $step;
-                continue;
-            }
-            // The same list in both, reached by the same fields, and an index the change names.
-            $shared = $list < count($indexes);
-            for ($index = 0; $shared && $index <= $at; $index++) $shared = $same($steps[$index], $changedSteps[$index] ?? null);
-            if (!$shared) {
-                $unshared = true;
-                $placed[] = $step;
-                continue;
-            }
-            $placed[] = new PathStep(PathStep::INDEX, null, $indexes[$list++]);
+        foreach (Paths::parse($dependent) as $at => $step) {
+            $other = $readSteps[$at] ?? null;
+            $shared = $shared && $at < count($changed) && $other !== null && $step->kind === $other->kind
+                && ($step->kind !== PathStep::KEY || $step->key === $other->key);
+            $placed[] = $shared ? $changed[$at] : $step;
         }
         return Paths::format($placed);
-    }
-
-    /**
-     * The fields required now in a value, by dots with each row's index, with each node's matching
-     * mutations applied for the value at it, inside the objects and rows the value holds, and those of
-     * them without a value.
-     *
-     * @param mixed $node
-     * @param mixed $value
-     * @return array{required: array<int, string>, missing: array<int, string>}
-     */
-    /** Whether a field holds an object: its own, a schema's it references, a nullable one or one with variants. @param mixed $field */
-    private static function holdsObject($field, Store $resolver): bool
-    {
-        $node = Engine::resolveNode($field, $resolver);
-        if ($node === null) return false;
-        return Derived::isObjectNode($node) || Variants::of($node, $resolver) !== null || Derived::isObjectNode(Derived::nonNullBranch($node, $resolver));
     }
 
     /**
@@ -1118,11 +1074,23 @@ final class Views
         return $offered($value);
     }
 
+    /**
+     * The fields required now in a value, by dots with each row's index, with each node's matching
+     * mutations applied for the value at it, inside the objects, open keys and rows the value holds,
+     * and those of them without a value.
+     *
+     * @param mixed $node
+     * @param mixed $value
+     * @return array{required: array<int, string>, missing: array<int, string>}
+     */
     public static function progressOf($node, $value, Closure $adjust, Store $resolver, ?callable $read = null): array
     {
         $required = [];
         $missing = [];
-        $visit = static function ($current, string $at, $value, array $seen) use (&$visit, &$required, &$missing, $adjust, $resolver, $read): void {
+        // `$seen` is the schemas followed at this place in the value, which going deeper into it starts again, so a schema
+        // that holds itself counts at every depth, as far as validating follows one.
+        $visit = static function ($current, string $at, $value, int $depth = 0, array $seen = []) use (&$visit, &$required, &$missing, $adjust, $resolver, $read): void {
+            if ($depth > Engine::MAX_REFERENCE_DEPTH) return;
             $resolved = $adjust($current, $value);
             $followed = $seen;
             while ($resolved instanceof \stdClass && is_string(Values::get($resolved, 'schema'))) {
@@ -1136,7 +1104,7 @@ final class Views
             $branch = Variants::variantFor($resolved, $value, $resolver);
             if ($branch === null && Values::isList(Values::get($resolved, 'oneOf'))) $branch = Engine::soleBranch($resolved, $value, $resolver);
             if ($branch !== null) {
-                $visit($branch, $at, $value, $followed);
+                $visit($branch, $at, $value, $depth, $followed);
                 return;
             }
             // An empty PHP array is an empty object where the schema does not say it is a list.
@@ -1144,7 +1112,7 @@ final class Views
             if (is_array($value)) {
                 $items = Values::get($resolved, 'items');
                 if ($items === null || !Values::isList($value)) return;
-                foreach ($value as $index => $item) $visit($items, Paths::joinPaths($at, (string) $index), $item, $followed);
+                foreach ($value as $index => $item) $visit($items, Paths::joinPaths($at, (string) $index), $item, $depth + 1);
                 return;
             }
             if (!$value instanceof \stdClass) return;
@@ -1155,13 +1123,16 @@ final class Views
                 $name = (string) $name;
                 $field = Values::get($properties, $name);
                 // An object is no field to fill: its own required fields are, below.
-                if (Values::get($field, 'excluded') === true || self::holdsObject($field, $resolver)) continue;
+                if (Values::get($field, 'excluded') === true || Derived::holdsObject($field, $resolver)) continue;
                 $path = Paths::joinKey($at, $name);
                 $required[] = $path;
                 // A field with nothing, an empty list, or a value that is no longer one of its choices is missing.
                 // The choices it has now, such as those a lookup by another field gives.
                 $choices = $read !== null && $field instanceof \stdClass && Keywords::readKeywords($field) !== [] ? Keywords::describeNode($field, $read, $value) : $field;
-                if (!property_exists($value, $name) || $value->{$name} === [] || !self::isChoice($choices, $value->{$name}, $resolver)) $missing[] = $path;
+                // An empty PHP array under an open key whose values are objects is an empty object, not an empty list.
+                $empty = property_exists($value, $name) && $value->{$name} === []
+                    && ($field !== null || !Derived::holdsObject(Values::get($resolved, 'additionalProperties'), $resolver));
+                if (!property_exists($value, $name) || $empty || !self::isChoice($choices, $value->{$name}, $resolver)) $missing[] = $path;
             }
             if ($properties !== null) {
                 // In name order, which every SDK can follow whatever its maps keep. A required object nothing was
@@ -1171,14 +1142,22 @@ final class Views
                 foreach ($names as $name) {
                     $field = $properties->{$name};
                     if (property_exists($value, $name)) {
-                        $visit($field, Paths::joinKey($at, $name), $value->{$name}, $followed);
-                    } elseif (array_key_exists($name, $keys) && Values::get($field, 'excluded') !== true && self::holdsObject($field, $resolver)) {
-                        $visit($field, Paths::joinKey($at, $name), new \stdClass(), $followed);
+                        $visit($field, Paths::joinKey($at, $name), $value->{$name}, $depth + 1);
+                    } elseif (array_key_exists($name, $keys) && Values::get($field, 'excluded') !== true && Derived::holdsObject($field, $resolver)) {
+                        $visit($field, Paths::joinKey($at, $name), new \stdClass(), $depth + 1, $followed);
                     }
                 }
             }
+            $additional = Values::get($resolved, 'additionalProperties');
+            if ($additional instanceof \stdClass) {
+                $names = Values::keys($value);
+                sort($names, SORT_STRING);
+                foreach ($names as $name) {
+                    if (!Values::has($properties, $name)) $visit($additional, Paths::joinKey($at, $name), $value->{$name}, $depth + 1);
+                }
+            }
         };
-        $visit($node, '', $value, []);
+        $visit($node, '', $value);
         return ['required' => $required, 'missing' => $missing];
     }
 }
