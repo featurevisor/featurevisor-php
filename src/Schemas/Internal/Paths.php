@@ -142,7 +142,7 @@ final class Paths
     /** A path with a key after it: by a dot, or quoted in brackets where a path would read the key otherwise. */
     public static function joinKey(string $at, string $key): string
     {
-        if (!self::readsAsKey($key)) return $at.'['.json_encode($key, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE).']';
+        if (!self::readsAsKey($key)) return $at.'['.json_encode($key, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE).']';
         return $at === '' ? $key : $at.'.'.$key;
     }
 
