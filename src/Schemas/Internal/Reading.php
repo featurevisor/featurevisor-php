@@ -137,15 +137,17 @@ final class Reading
     private function readAt($node, $value, int $depth, int $hops)
     {
         if ($value === null || $value === Values::absent() || $hops > Engine::MAX_REFERENCE_DEPTH) return $value;
+        $mutations = $node instanceof \stdClass ? ($node->mutations ?? null) : null;
+        $rounds = is_array($mutations) && Values::isList($mutations) ? count($mutations) : 0;
+        // Without mutations, a node is the rules it holds.
+        if ($rounds === 0) return $this->under($node, $value, $depth, $hops);
         $adjust = $this->adjust;
         // It was read before it was judged, so the mutations that match it now are those that did.
         if ($this->settling) return $this->under($adjust($node, $value), $value, $depth, $hops);
-        $mutations = Values::get($node, 'mutations');
-        $rounds = Values::isList($mutations) ? count($mutations) : 0;
         $rules = $adjust($node, $value);
         for ($round = 0; $round < $rounds; $round++) {
             $found = $this->under($rules, $value, $depth, $hops);
-            if (self::identical($found, $value)) return $found;
+            if ($found === $value || self::identical($found, $value)) return $found;
             $next = $adjust($node, $found);
             if ($next === $rules) return $found;
             $rules = $next;
@@ -170,17 +172,17 @@ final class Reading
 
     private function fieldsOf(\stdClass $node, \stdClass $value, int $depth)
     {
-        $properties = Values::get($node, 'properties');
-        $additional = Values::get($node, 'additionalProperties');
+        $properties = $node->properties ?? null;
+        $additional = $node->additionalProperties ?? null;
         $copy = null;
         foreach (get_object_vars($value) as $key => $given) {
             $key = (string) $key;
             $field = $properties instanceof \stdClass && property_exists($properties, $key) ? $properties->{$key} : $additional;
             if (!$field instanceof \stdClass) continue;
-            $absent = self::isExcluded($field)
+            $absent = ($field->excluded ?? null) === true
                 || (Values::isBlank($given) && Values::get(Engine::resolveNode($field, $this->resolver), 'blank') === 'absent');
             $found = $absent ? null : $this->readAt($field, $given, $depth, 0);
-            if (!$absent && self::identical($found, $given)) continue;
+            if (!$absent && ($found === $given || self::identical($found, $given))) continue;
             $copy ??= clone $value;
             if ($absent) unset($copy->{$key});
             else $copy->{$key} = $found;
@@ -196,25 +198,26 @@ final class Reading
     private function under($rules, $value, int $depth, int $hops)
     {
         if (!$rules instanceof \stdClass) return $value;
-        if (is_string(Values::get($rules, 'schema'))) return $this->follow($rules, $value, $depth, $hops);
-        $variant = Variants::variantFor($rules, $value, $this->resolver);
-        if ($variant !== null) {
-            // Fields of a variant the value is not are left over from another choice, as an excluded one is.
-            $stray = Variants::strayFields($rules, $value, $this->resolver);
-            $own = $value;
-            if ($stray !== []) {
-                $own = clone $value;
-                foreach ($stray as $key) unset($own->{$key});
+        if (is_string($rules->schema ?? null)) return $this->follow($rules, $value, $depth, $hops);
+        $branches = $rules->oneOf ?? null;
+        if (is_array($branches) && Values::isList($branches)) {
+            $variant = Variants::variantFor($rules, $value, $this->resolver);
+            if ($variant !== null) {
+                // Fields of a variant the value is not are left over from another choice, as an excluded one is.
+                $stray = Variants::strayFields($rules, $value, $this->resolver);
+                $own = $value;
+                if ($stray !== []) {
+                    $own = clone $value;
+                    foreach ($stray as $key) unset($own->{$key});
+                }
+                return $this->readAt($variant, $own, $depth, $hops + 1);
             }
-            return $this->readAt($variant, $own, $depth, $hops + 1);
-        }
-        if (Values::isList(Values::get($rules, 'oneOf'))) {
             $branch = Engine::soleBranch($rules, $value, $this->resolver);
             if ($branch !== null) return $this->readAt($branch, $value, $depth, $hops + 1);
             $took = $this->settling ? ($this->taken[spl_object_id($rules)][self::valueKey($value)] ?? null) : null;
             return $took !== null ? $this->readAt($took[0], $took[1], $depth, $hops + 1) : $value;
         }
-        if (is_string($value)) return Values::get($rules, 'trim') === true ? Values::trim($value) : $value;
+        if (is_string($value)) return ($rules->trim ?? null) === true ? Values::trim($value) : $value;
         if (is_array($value)) {
             $items = Values::get($rules, 'items');
             if (!$items instanceof \stdClass || !Values::isList($value)) return $value;

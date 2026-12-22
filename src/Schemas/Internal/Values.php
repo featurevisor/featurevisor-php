@@ -61,12 +61,22 @@ final class Values
     /** Text without the white space around it. */
     public static function trim(string $text): string
     {
+        // Most text starts and ends with what is no white space, and nothing past ASCII needs the set.
+        if ($text === '' || (self::plainEdge($text[0]) && self::plainEdge($text[strlen($text) - 1]))) return $text;
         return preg_replace('/\A'.self::SPACE.'+|'.self::SPACE.'+\z/u', '', $text) ?? $text;
+    }
+
+    /** Whether a byte is ASCII and no white space, so text that starts or ends with it has none there. */
+    private static function plainEdge(string $byte): bool
+    {
+        return $byte > ' ' && $byte < "\x7f";
     }
 
     /** Whether text is empty or all white space. */
     public static function isBlankText(string $text): bool
     {
+        if ($text === '') return true;
+        if (self::plainEdge($text[0])) return false;
         return preg_match('/\A'.self::SPACE.'*\z/u', $text) === 1;
     }
 
@@ -77,7 +87,8 @@ final class Values
      */
     public static function isBlank($value): bool
     {
-        return $value === null || (is_string($value) ? self::isBlankText($value) : is_float($value) && is_nan($value));
+        if (is_string($value)) return $value === '' || (!self::plainEdge($value[0]) && self::isBlankText($value));
+        return $value === null || (is_float($value) && is_nan($value));
     }
 
     /** @param mixed $value */
