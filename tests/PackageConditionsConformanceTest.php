@@ -25,7 +25,7 @@ final class PackageConditionsConformanceTest extends TestCase
         $fixture = json_decode($text, true, 512, JSON_THROW_ON_ERROR);
         $raw = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
         self::assertSame('featurevisor.sdk-package-conditions', $fixture['kind']);
-        self::assertSame(2, $fixture['schemaVersion']);
+        self::assertSame(3, $fixture['schemaVersion']);
         self::assertNotEmpty($fixture['cases']);
         $calls = 0;
         foreach ($fixture['cases'] as $index => $case) {
@@ -191,5 +191,44 @@ final class PackageConditionsConformanceTest extends TestCase
         $step = array_shift($path);
         $node[$step] = $path === [] ? $value : self::with($node[$step], $path, $value);
         return $node;
+    }
+
+    /** Runs the reads of the fixture, each twice on its own instance, as a package's evaluation reads them. */
+    public function testEveryRead(): void
+    {
+        $fixture = json_decode((string) file_get_contents(__DIR__.'/../conformance/sdk-package-conditions.json'), true, 512, JSON_THROW_ON_ERROR);
+        self::assertNotEmpty($fixture['reads']);
+        foreach ($fixture['reads'] as $case) {
+            $reported = [];
+            $f = Featurevisor::createFeaturevisor([
+                'datafile' => $fixture['datafile'],
+                'context' => $fixture['context'],
+                'logLevel' => 'warn',
+                'onDiagnostic' => static function (array $diagnostic) use (&$reported): void { $reported[] = $diagnostic['code']; },
+            ]);
+            if (array_key_exists('module', $case)) {
+                $added = $case['module']['context'];
+                $f->addModule(['name' => 'context', 'beforeEvaluation' => static function (array $options) use ($added): array {
+                    $options['context'] = array_merge($options['context'], $added);
+                    return $options;
+                }]);
+            }
+            $api = null;
+            $f->addModule(['name' => 'package', 'setup' => function (array $moduleApi) use (&$api): void { $api = $moduleApi; }]);
+            for ($round = 0; $round < 2; $round++) {
+                $value = $api['read'](
+                    ['type' => 'schema', 'key' => 'subject', 'context' => $case['context'] ?? []],
+                    static fn(PackageEvaluationScope $scope) => $scope->read($case['source'])
+                );
+                if ($case['missing'] ?? false) {
+                    self::assertSame(Conditions::missingValue(), $value, $case['name']);
+                } else {
+                    self::assertSame($case['expected'], $value, $case['name']);
+                }
+            }
+            // Every warning and error the read may report is one the case lists.
+            self::assertSame([], array_values(array_diff($reported, $case['diagnostics'] ?? [])), $case['name']);
+            $f->close();
+        }
     }
 }

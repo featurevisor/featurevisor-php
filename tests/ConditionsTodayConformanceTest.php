@@ -24,7 +24,7 @@ final class ConditionsTodayConformanceTest extends TestCase
     public function testFixtureVersion(): void
     {
         [$cases, $fixture] = self::fixture();
-        self::assertSame(1, $fixture->version);
+        self::assertSame(2, $fixture->version);
         self::assertCount(168, $cases);
     }
 

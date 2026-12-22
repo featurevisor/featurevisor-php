@@ -780,6 +780,25 @@ class Featurevisor
                         $this->reportPackageFailure('matchConditions failed', $error, $type, $key);
                         return false;
                     }
+                },
+                $strict
+                ? function (array $source) use ($evaluated, &$failure) {
+                    if ($failure !== null) throw $failure;
+                    try {
+                        // A feature's own conditions and a variable's never see a package's readers.
+                        return $this->read($source, $evaluated, null);
+                    } catch (\Throwable $error) {
+                        $failure = $error;
+                        throw $error;
+                    }
+                }
+                : function (array $source) use ($evaluated, $type, $key) {
+                    try {
+                        return $this->read($source, $evaluated, null);
+                    } catch (\Throwable $error) {
+                        $this->reportPackageFailure('read failed', $error, $type, $key);
+                        return $this->missing;
+                    }
                 });
             if (!$strict) return ['result' => $callback($scope)];
 

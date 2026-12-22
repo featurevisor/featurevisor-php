@@ -16,11 +16,14 @@ final class PackageEvaluationScope
 
     private Closure $match;
 
+    private Closure $read;
+
     /** @param array<string, mixed> $context */
-    public function __construct(array $context, Closure $match)
+    public function __construct(array $context, Closure $match, Closure $read)
     {
         $this->context = $context;
         $this->match = $match;
+        $this->read = $read;
     }
 
     /** @return array<string, mixed> */
@@ -42,5 +45,22 @@ final class PackageEvaluationScope
     public function matchConditions($conditions, array $readers = []): bool
     {
         return ($this->match)($conditions, $readers);
+    }
+
+    /**
+     * Reads what a condition's valueFrom reads, in the evaluation's one dependency
+     * session, with the entry as what asked for it: an attribute of the scope's
+     * context, or a global variable or a feature's variable with its path, by the
+     * keys `attribute`, `variable`, `feature` and `path`. A source with no value
+     * gives Conditions::missingValue(), which differs from null. In evaluate, a read
+     * that fails, such as a variable that reads itself, fails the evaluation and
+     * reads nothing after it. In read it fails only itself.
+     *
+     * @param array<string, mixed> $source
+     * @return mixed
+     */
+    public function read(array $source)
+    {
+        return ($this->read)($source);
     }
 }

@@ -169,8 +169,8 @@ final class Conditions
         }
 
         if ($operator === 'before' || $operator === 'after') {
-            $contextDate = self::portableDate($contextValue);
-            $conditionDate = self::portableDate($value);
+            $contextDate = self::portableDate($contextValue, true);
+            $conditionDate = self::portableDate($value, true);
             if ($contextDate === null || $conditionDate === null) {
                 return false;
             }
@@ -293,19 +293,22 @@ final class Conditions
 
     /**
      * Milliseconds since the epoch of a portable timestamp, as `before` and
-     * `after` read one, or null for a value that is not one.
+     * `after` read one, or null for a value that is not one. With `$dates`, as
+     * `before` and `after` read both sides, a date alone, such as 2026-12-24, is
+     * midnight UTC of that day.
      *
      * @param mixed $value
      */
-    public static function getPortableTimestamp($value): ?float
+    public static function getPortableTimestamp($value, bool $dates = false): ?float
     {
-        $date = self::portableDate($value);
+        $date = self::portableDate($value, $dates);
         return $date === null ? null : $date->getTimestamp() * 1000.0 + (int) $date->format('v');
     }
 
-    private static function portableDate($value): ?\DateTimeInterface
+    private static function portableDate($value, bool $dates = false): ?\DateTimeInterface
     {
         try {
+            if ($dates && is_string($value) && strlen($value) === 10) $value .= 'T00:00:00Z';
             if ($value instanceof \DateTimeInterface) {
                 $year = (int) $value->format('Y');
                 if ($year < 1 || $year > 9999 || abs($value->getOffset()) > 14 * 3600) {
