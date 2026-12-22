@@ -308,6 +308,17 @@ final class SchemasLimitsTest extends TestCase
         self::assertNull($field->withInput('a')->payload());
     }
 
+    public function testAnObjectWhoseKeysCountFromZeroComesBackAsAnObject(): void
+    {
+        $s = self::schemas(['o' => ['hash' => 'o', 'type' => 'object', 'additionalProperties' => ['type' => 'object', 'additionalProperties' => ['type' => 'string', 'trim' => true]]]]);
+        $given = '{"0":{"0":" a ","1":" b "},"x":{"1":" c "},"y":{}}';
+        $want = '{"0":{"0":"a","1":"b"},"x":{"1":"c"},"y":{}}';
+        $result = $s->validate('o', json_decode($given));
+        self::assertSame([], $result->issues);
+        self::assertSame($want, json_encode($result->value));
+        self::assertSame($want, json_encode($s->get('o')->withInput(json_decode($given))->payload()));
+    }
+
     public function testAMergedDatafileCanChangeWhatTellsVariantsApart(): void
     {
         $branch = static fn(string $kind, string $field): array => ['type' => 'object', 'properties' => ['kind' => ['schema' => $kind], $field => ['type' => 'string']], 'required' => ['kind', $field]];

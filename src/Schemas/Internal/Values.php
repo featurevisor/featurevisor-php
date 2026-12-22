@@ -417,8 +417,9 @@ final class Values
     }
 
     /**
-     * What validating, a view and a form give back: arrays and lists, with an empty object kept as an
-     * object, so what encodes as JSON says what the schema says.
+     * What validating, a view and a form give back: arrays and lists. An object an array would turn into
+     * a list, an empty one or one whose keys count from 0, is kept as an object, so what encodes as
+     * JSON says what the schema says.
      *
      * @param mixed $value
      * @return mixed
@@ -428,10 +429,9 @@ final class Values
         if ($depth > self::MAX_TEXT_DEPTH) return $value;
         if ($value instanceof \stdClass) {
             $vars = get_object_vars($value);
-            if ($vars === []) return new \stdClass();
             $result = [];
             foreach ($vars as $key => $item) $result[$key] = self::result($item, $depth + 1);
-            return $result;
+            return self::isList($result) ? (object) $result : $result;
         }
         if (is_array($value)) {
             $result = [];

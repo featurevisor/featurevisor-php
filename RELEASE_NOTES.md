@@ -56,6 +56,7 @@ Fixes:
 - What a request sends can no longer decide how long a validation takes. A `oneOf` whose branches lead back to their own schema took twice as long with every level, and a check in code beside many failing rows compared each row with every issue. A field's path of more than 256 steps is validated on its own.
 - Validating every field of a view reads the view's input once for all of them, not once per field.
 - A listener for `datafile_set`, `context_set` or a sticky event that your application registered before creating `Schemas` reads the new rules from a handle it holds.
+- An object whose keys count from 0, such as `{"0": "a"}`, comes back from validating as a `stdClass`, as an empty object does, rather than as a list.
 - A datafile set with the same revision shows at once, in handles, views and `version()`.
 - A schema that comes back to itself, or is a variant of itself, never runs a walk without end, and a reference that comes back to a schema at the same value fails closed at once.
 - `uniqueItems` finds a repeat in one pass whatever the length of the list.
