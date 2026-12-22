@@ -302,15 +302,28 @@ final class SchemaHandle
     private function start($saved, array $above, bool $written = false)
     {
         $absent = Values::absent();
-        $references = $this->derive('references', fn($node): array => Views::referencesOf($node, $this->store())) ?? [];
+        // What it takes to start the field, worked out together, since each field is asked once for every round.
+        $field = $this->derive('start', function ($node): array {
+            $store = $this->store();
+            $renderAs = Derived::renderAs($node, $store);
+            $object = $renderAs === 'object';
+            return [
+                'references' => Views::referencesOf($node, $store),
+                'default' => Values::child(Engine::annotationsOf($node, $store), 'default'),
+                'renderAs' => $renderAs,
+                'keys' => $object ? Derived::fieldKeys($node, $store) : [],
+                'open' => $object && Derived::allowsOtherKeys($node, $store),
+            ];
+        }) ?? ['references' => [], 'default' => $absent, 'renderAs' => null, 'keys' => [], 'open' => false];
+        $references = $field['references'];
         if (($written || $saved === $absent) && array_intersect($references, $above) !== []) return $saved;
         if (count($above) >= Engine::MAX_REFERENCE_DEPTH) return $saved;
         $above = array_merge($above, $references);
-        $given = $saved === $absent ? self::copied($this->defaultValue()) : $saved;
+        $given = $saved === $absent ? self::copied($field['default']) : $saved;
         $written = $written || $saved === $absent;
         // Saved as nothing, which a form shows as an empty input, and never as the default.
         if ($given === null) return $absent;
-        $renderAs = $this->renderAs();
+        $renderAs = $field['renderAs'];
         if ($renderAs === 'list' && is_array($given) && Values::isList($given)) {
             $rows = [];
             foreach ($given as $index => $row) {
@@ -327,25 +340,15 @@ final class SchemaHandle
             $own = $value === null ? $absent : $this->child($key)->start($value, $above, $written);
             if ($own !== $absent) $values->{$key} = $own;
         };
-        $keys = $this->fieldKeys();
+        $keys = $field['keys'];
         foreach ($keys as $key) $keep($key, Values::child($given, $key));
         // Any other key is one the schema allows, or one it would refuse the whole form for.
-        if ($given instanceof \stdClass && $this->derive('open', fn($node): bool => Derived::allowsOtherKeys($node, $this->store()))) {
+        if ($given instanceof \stdClass && $field['open']) {
             foreach (Values::keys($given) as $key) {
                 if (!in_array($key, $keys, true)) $keep($key, $given->{$key});
             }
         }
         return $given instanceof \stdClass || get_object_vars($values) !== [] ? $values : $absent;
-    }
-
-    /**
-     * What a field's default holds, or the absent marker.
-     *
-     * @return mixed
-     */
-    private function defaultValue()
-    {
-        return Values::child($this->derive('annotationsNode', fn($node): ?\stdClass => Engine::annotationsOf($node, $this->store())), 'default');
     }
 
     /**
