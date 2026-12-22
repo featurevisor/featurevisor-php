@@ -1079,6 +1079,17 @@ function executeTestAssertion(array $test, array $assertion, array $datafiles, a
     $type = count($discriminators) === 1 ? $discriminators[0] : 'test';
     $assertionIndex = (int) ($assertion['_case']['assertionIndex'] ?? 0);
     $pathBase = $type === 'scenario' ? [] : ['assertions', $assertionIndex];
+    // A spec lint refuses fails every case with one error for each refusal, before anything is built, read or evaluated.
+    $refusal = $test['_test']['refusal'] ?? null;
+    if (is_array($refusal) && count($refusal) > 0) {
+        $source = (string) ($test['_test']['source'] ?? '');
+        $errors = array_map(static function ($entry) use ($source): array {
+            $path = is_array($entry['path'] ?? null) ? $entry['path'] : [];
+            $where = count($path) > 0 ? ', '.implode('.', array_map('strval', $path)) : '';
+            return testFailure('spec', $path, 'a spec lint accepts', null, ['code' => 'invalid_test_spec'], $source.$where.': '.($entry['message'] ?? ''));
+        }, $refusal);
+        return ['hasError' => true, 'errors' => $errors, 'duration' => 0];
+    }
     if (!empty($assertion['__invalidDiscriminator'])) {
         $actual = [];
         foreach (['feature', 'variable', 'segment', 'scenario', 'schema'] as $key) $actual[$key] = array_key_exists($key, $test);
@@ -1225,9 +1236,13 @@ function runTestSet(string $projectPath, array $config, array $cliOptions, ?stri
         $type = $discriminators[0] ?? 'test';
         $invalid = count($discriminators) !== 1;
         $assertions = $test['assertions'] ?? [];
-        if ($invalid) $assertions = [['description' => 'malformed test spec', '__invalidDiscriminator' => true]];
+        $refused = is_array($test['_test']['refusal'] ?? null) && count($test['_test']['refusal']) > 0;
+        if ($refused) {
+            // A refused spec fails as one case when it has no expanded assertion, and is never filtered by target.
+            if (count($assertions) === 0) $assertions = [['description' => 'refused spec']];
+        } elseif ($invalid) $assertions = [['description' => 'malformed test spec', '__invalidDiscriminator' => true]];
         elseif ($type === 'scenario' && count($assertions) === 0) $assertions = [['description' => 'malformed scenario spec', '__missingAssertions' => true]];
-        if (!$invalid && in_array($type, ['feature', 'variable', 'scenario', 'schema'], true) && count($cliOptions['targets']) > 0) {
+        if (!$refused && !$invalid && in_array($type, ['feature', 'variable', 'scenario', 'schema'], true) && count($cliOptions['targets']) > 0) {
             $assertions = array_values(array_filter($assertions, static function (array $assertion) use ($cliOptions): bool {
                 return !isset($assertion['target']) || in_array($assertion['target'], $cliOptions['targets'], true);
             }));
