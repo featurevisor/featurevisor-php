@@ -40,6 +40,7 @@ What is new:
 - A key a path would read otherwise is written quoted, `labels["member.joined"]`, wherever a path is written, and the reader takes it back. `field` takes a row's index as a whole number.
 - An issue about a value of an open object carries its `key`, a lookup keyed by a field with no value waits silently, `progress()` counts a choice a lookup took away as missing, and a missing discriminator names only a mutation that changes which branches there are.
 - A check runs only for a field the value's rules have now, a check that reads its field across rows lists the other rows as dependents, and params that are not JSON values fail the check closed. `subscribe` follows `version()`, a context the rules read included, and a datafile set with the same revision changes it.
+- A field's handle runs a check that reads only inside the field, `dependents()` of a path also lists what reads around it and inside it, and the fields of an object its parent always requires no longer list each other.
 - `readOnly` on an object reaches its fields, a saved optional object that holds no value starts as nothing saved, and one with only excluded values keeps them. A construct the SDK does not know is worded with its keys in order of code points.
 - The CLI fails each case of a spec lint refuses with the refusals of that case, and reaches a spec path by its keys and indexes.
 - A schema key the datafile lacks leaves nothing behind in any per key cache, and what is kept for keys a request can name stays bounded.
