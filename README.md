@@ -769,24 +769,24 @@ Every issue has a `message`, a `path` of object keys and list indices, the `code
 
 Validation reports every issue it finds, so a form can mark every field at once. This message is the schema's own, from its [messages](https://featurevisor.com/docs/schemas/#word-the-issues). An issue the schema does not word has a default message in English. It names the path and what it found, such as `Value at "displayName" must be at most 40 characters long (got 41).`, or the field's [title](https://featurevisor.com/docs/schemas/annotations/#title-the-fields) where it has one, `Display name must be at most 40 characters long.`, with the title in `params["title"]` too. An issue whose rule a [mutation](https://featurevisor.com/docs/schemas/mutations/) set names that in `mutation`.
 
-| Code                                   | Raised when                                                                          | Params                                                                                            |
-| -------------------------------------- | ------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| `type`                                 | The value has another type                                                           | `type`, `received`                                                                                |
-| `const`, `enum`                        | The value is not one allowed                                                         | `const`, or `options` and `titles`, or `optionSource`                                             |
-| `minimum`, `maximum`                   | A number is out of range                                                             | The limit and `value`                                                                             |
-| `exclusiveMinimum`, `exclusiveMaximum` | A number is at or past a limit it must stay within                                   | The limit and `value`                                                                             |
-| `multipleOf`                           | An integer is not a whole multiple                                                   | `multipleOf` and `value`                                                                          |
-| `minLength`, `maxLength`               | A string is too short or too long                                                    | The limit and `length`                                                                            |
-| `pattern`, `format`                    | A string has the wrong shape                                                         | `pattern` or `format`                                                                             |
-| `minItems`, `maxItems`                 | A list has too few or too many items                                                 | The limit and `count`                                                                             |
-| `uniqueItems`                          | A list repeats an item                                                               | `index` of the first repeat                                                                       |
+| Code                                   | Raised when                                                                          | Params                                                                                                           |
+| -------------------------------------- | ------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| `type`                                 | The value has another type                                                           | `type`, `received`                                                                                               |
+| `const`, `enum`                        | The value is not one allowed                                                         | `const`, or `options` and `titles`, or `optionSource`                                                            |
+| `minimum`, `maximum`                   | A number is out of range                                                             | The limit and `value`                                                                                            |
+| `exclusiveMinimum`, `exclusiveMaximum` | A number is at or past a limit it must stay within                                   | The limit and `value`                                                                                            |
+| `multipleOf`                           | An integer is not a whole multiple                                                   | `multipleOf` and `value`                                                                                         |
+| `minLength`, `maxLength`               | A string is too short or too long                                                    | The limit and `length`                                                                                           |
+| `pattern`, `format`                    | A string has the wrong shape                                                         | `pattern` or `format`                                                                                            |
+| `minItems`, `maxItems`                 | A list has too few or too many items                                                 | The limit and `count`                                                                                            |
+| `uniqueItems`                          | A list repeats an item                                                               | `index` of the first repeat                                                                                      |
 | `required`, `additionalProperties`     | A key is missing, or there is one it does not allow                                  | `key`, and `dependentOn`, the key that [brings it](https://featurevisor.com/docs/schemas/#require-keys-together) |
-| `oneOf`                                | No branch matches, or more than one does                                             | `matches`                                                                                         |
-| `refine`                               | An `issues` entry matches, or a [check in code](#check-in-code) fails                | `refine`, the entry's key, and the entry's own `params`                                           |
-| `refineError`                          | A check in code throws, a limit has no value, or the schema itself cannot be applied | `refine`, for a check in code                                                                     |
-| `schemaNotFound`                       | The datafile has no such schema or field                                             | `schema`, and `field`                                                                             |
+| `oneOf`                                | No branch matches, or more than one does                                             | `matches`                                                                                                        |
+| `refine`                               | An `issues` entry matches, or a [check in code](#check-in-code) fails                | `refine`, the entry's key, and the entry's own `params`                                                          |
+| `refineError`                          | A check in code throws, a limit has no value, or the schema itself cannot be applied | `refine`, for a check in code                                                                                    |
+| `schemaNotFound`                       | The datafile has no such schema or field                                             | `schema`, and `field`                                                                                            |
 
-The three formats are `date`, such as `2026-12-24`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`. A `required` issue's path is the missing key's, and an `additionalProperties` issue's is the extra key's, so a form shows both beside the field they are about.
+The three formats are `date`, such as `2026-12-24`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`. A key an open object requires is worded by its own key in `messages` and its values by `"*"`, alike in the whole value and in a field's handle, and a form's messages win. A `required` issue's path is the missing key's, and an `additionalProperties` issue's is the extra key's, so a form shows both beside the field they are about.
 
 The codes are constants too, such as `IssueCode::MIN_LENGTH` and `IssueCode::REQUIRED`, which are the strings above, so a `match` on `$issue->code` has no typo to make.
 
@@ -831,29 +831,29 @@ $signUp = $s->get("signUp");
 
 A handle is stable and reads the current datafile whenever it is used. A handle per call is fine too, since the schema's compiled rules are shared, and keeping one for the life of the application costs nothing.
 
-| Member                                          | What it is                                                                                                          |
-| ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `validate`, `isValid`, `parse`                  | As on `$s`, without the key                                                                                         |
-| `field($path)`                                  | The handle of one field, such as `field("displayName")`                                                             |
-| `fields()`                                      | An object's fields' handles, in [order](#read-annotations), each with its `name()`                                  |
-| `constraints()`, `fieldConstraints()`           | HTML validation attributes, `fieldConstraints()` by field path on an object, [below](#read-constraints-and-choices) |
-| `options()`, `fieldOptions()`, `option($value)` | Its choices, `fieldOptions()` by field path on an object, and one choice by value                                   |
-| `renderAs()`                                    | What its rules say the field renders as, such as `"select"`                                                         |
-| `annotations()`                                 | Its [annotations](#read-annotations)                                                                                |
-| `startingValues($saved, $context)`              | The values [a form starts with](#start-a-form)                                                                      |
-| `fromFormData($data)`                           | A value read from [form data](#read-form-data)                                                                      |
-| `withInput($input, $context)`                   | The same handle with an [input](#follow-the-values-typed-so-far), such as the values typed so far                   |
-| `excluded()`                                    | Whether the field [does not apply](#leave-out-what-does-not-apply) now                                              |
-| `payload()`                                     | With an input, that input [as the rules read it](#leave-out-what-does-not-apply)                                    |
-| `progress()`                                    | The fields required now, and those [without a value](#show-what-is-left)                                            |
-| `reads()`                                       | The fields its rules' conditions read                                                                               |
-| `dependents($path)`                             | The fields to [validate again](#validate-again-at-the-right-time) when one changes                                  |
-| `version()`                                     | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time)                 |
-| `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                |
-| `hash()`                                        | Text the build writes, which changes with the schema or what its conditions read                                    |
-| `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                 |
+| Member                                          | What it is                                                                                                            |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `validate`, `isValid`, `parse`                  | As on `$s`, without the key                                                                                           |
+| `field($path)`                                  | The handle of one field, such as `field("displayName")`                                                               |
+| `fields()`                                      | An object's fields' handles, in [order](#read-annotations), each with its `name()`                                    |
+| `constraints()`, `fieldConstraints()`           | HTML validation attributes, `fieldConstraints()` by field path on an object, [below](#read-constraints-and-choices)   |
+| `options()`, `fieldOptions()`, `option($value)` | Its choices, `fieldOptions()` by field path on an object, and one choice by value                                     |
+| `renderAs()`                                    | What its rules say the field renders as, such as `"select"`                                                           |
+| `annotations()`                                 | Its [annotations](#read-annotations)                                                                                  |
+| `startingValues($saved, $context)`              | The values [a form starts with](#start-a-form)                                                                        |
+| `fromFormData($data)`                           | A value read from [form data](#read-form-data)                                                                        |
+| `withInput($input, $context)`                   | The same handle with an [input](#follow-the-values-typed-so-far), such as the values typed so far                     |
+| `excluded()`                                    | Whether the field [does not apply](#leave-out-what-does-not-apply) now                                                |
+| `payload()`                                     | With an input, that input [as the rules read it](#leave-out-what-does-not-apply)                                      |
+| `progress()`                                    | The fields required now, and those [without a value](#show-what-is-left)                                              |
+| `reads()`                                       | The fields its rules' conditions read, and on the schema's handle those its checks and option sources name in `reads` |
+| `dependents($path)`                             | The fields to [validate again](#validate-again-at-the-right-time) when one changes                                    |
+| `version()`                                     | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time)                   |
+| `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                  |
+| `hash()`                                        | Text the build writes, which changes with the schema or what its conditions read                                      |
+| `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                   |
 
-`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
+`field` takes a field name as form libraries write it: `address.city`, `items.0.name` or `items[0].name`, and `items[].name` for every item alike. It follows references, and goes into a nullable object and the [branches one field tells apart](https://featurevisor.com/docs/schemas/#tell-objects-apart). It stops at any other `oneOf`. A field's handle from a view, whose path names one place in the view's input, also runs the `issues` entries of the objects above it that are about the field, judged on the view's whole input with the given value in its place, so passwords that differ are reported by the confirmation field alone. Their paths start at the field, as its own do. A field's handle outside a view runs only its own node's entries, and a handle outside a view applies the mutations whose conditions read no input, answered with the instance's context. A field's handle reports issues with paths relative to the field, and a path the schema lacks fails closed with `schemaNotFound`.
 
 Form libraries validate an empty field by passing no value, and PHP has none apart from `null`. So a field's handle reads `null` as the rules read it, as missing, as [Count an empty input as missing](https://featurevisor.com/docs/schemas/#count-an-empty-input-as-missing) says, unless the field says `blank: value`. `$signUp->field("taxId")->validate(null)` passes, `$signUp->field("displayName")->validate(null)` reports `required`, since `signUp` requires a display name, and `$signUp->field("password")->validate(null)` reports `type`, since its `blank: value` keeps null as a value, which is not text.
 
@@ -898,7 +898,7 @@ $constraints->attributes();
 - `minLength` and `maxLength`, from the same rules on a string
 - `min` and `max`, from a number's limits, so an `integer` with `exclusiveMinimum` of 0 has a `min` of 1
 - `step`, for an `integer`: its `multipleOf`, or 1. A `number` has none, and a number input without one refuses `1.2`, so write `step="any"` before the attributes
-- `multiple`, for a list, such as a multiple select
+- `multiple`, for a list, such as a multiple select, with its `minItems` and `maxItems` when the rules have them
 
 An input left empty fails only some fields. A nullable field reads it as `null`, an unchecked box as `false` and a list with nothing chosen as `[]`, so those leave `required` out. `pattern` is left out too, since browsers compile patterns their own way, and validation still checks it.
 
@@ -922,16 +922,16 @@ A field without choices has none, and a schema the datafile lacks has no constra
 
 `renderAs()` answers the switch every generic form writes, from the field's rules alone. The answers are the constants of `RenderAs`:
 
-| `renderAs()`                              | From                                              |
-| ----------------------------------------- | ------------------------------------------------- |
-| `"text"` (`RenderAs::TEXT`)               | `type: string`, or a nullable one                 |
-| `"date"`, `"date-time"`                   | A string with that `format`                       |
-| `"version"`                               | A string with `format: semver`                    |
-| `"number"`                                | `type: integer` or `type: number`                 |
-| `"boolean"`                               | `type: boolean`, or `const: true`                 |
-| `"select"`                                | Any other `enum`, `const` or `oneOf` of constants |
-| `"multiselect"`                           | A list whose items are choices                    |
-| `"object"`, `"list"`                      | An object, or any other list                      |
+| `renderAs()`                | From                                              |
+| --------------------------- | ------------------------------------------------- |
+| `"text"` (`RenderAs::TEXT`) | `type: string`, or a nullable one                 |
+| `"date"`, `"date-time"`     | A string with that `format`                       |
+| `"version"`                 | A string with `format: semver`                    |
+| `"number"`                  | `type: integer` or `type: number`                 |
+| `"boolean"`                 | `type: boolean`, or `const: true`                 |
+| `"select"`                  | Any other `enum`, `const` or `oneOf` of constants |
+| `"multiselect"`             | A list whose items are choices                    |
+| `"object"`, `"list"`        | An object, or any other list                      |
 
 Any other `oneOf` has no `renderAs()`, and the handle answers `null`. Your own annotation, such as `input: select`, still wins over it.
 
@@ -985,7 +985,7 @@ $signUp->field("taxId")->constraints()->required;                     // false
 $signUp->withInput($values)->field("taxId")->constraints()->required; // true
 ```
 
-Every member follows the input, at every depth: `constraints()`, `options()`, `renderAs()`, `annotations()`, `fields()` and `field()`. Make one where you render rather than keeping one. A view follows the instance's context too, so after `$f->setContext(["plan" => "paid"])` its constraints give the display name `maxLength` 80, from the `longerNames` mutation. `reads()` lists the fields that the conditions of a handle's mutations and issues read, so a form can render again only when one of them changes. For `signUp`, that is `["accountType", "country", "confirmEmail", "email", "displayName", "invites[].admin"]`.
+`withInput` on a field of a view keeps the view's whole input and replaces only that field's value, so the mutations around it still see the rest. Every member follows the input, at every depth: `constraints()`, `options()`, `renderAs()`, `annotations()`, `fields()` and `field()`. Make one where you render rather than keeping one. A view follows the instance's context too, so after `$f->setContext(["plan" => "paid"])` its constraints give the display name `maxLength` 80, from the `longerNames` mutation. `reads()` lists the fields that the conditions of a handle's mutations and issues read, so a form can render again only when one of them changes. For `signUp`, that is `["accountType", "country", "confirmEmail", "email", "displayName", "invites[].admin"]`.
 
 ### Leave out what does not apply
 
@@ -1023,7 +1023,7 @@ $progress->missing;
 // ["email", "confirmEmail", "country", "taxId"]
 ```
 
-Fields come in the order the rules ask for them, then by name, since no SDK can promise the order a datafile's maps were written in.
+`progress()` counts the fields that take a value, never an object: a required object's own required fields count, whether it holds a value yet or not. An empty list is missing, and so is a value that is no longer one of the field's choices. Fields come in the order the rules ask for them, then by name, since no SDK can promise the order a datafile's maps were written in.
 
 ### Validate again at the right time
 
@@ -1044,6 +1044,8 @@ $f->setDatafile($newDatafile);
 
 $signUp->version() === $before; // false, when the new datafile changes the schema
 ```
+
+`dependents()` lists the field a check or an option source is for beside the rest, for each field its `reads` names, with a row's index placed. `version()` is the schema's hash and a digest of what its rules read outside the value in the handle's context, so a language switch changes nothing and no context is held in clear, and it is worked out again after a context, sticky or datafile change.
 
 `hash()` is the hash the build wrote for the schema, or `null` for one the datafile lacks.
 
@@ -1113,12 +1115,13 @@ $signUp = $s->get("signUp", refine: [
 $result = $signUp->validate($value);
 ```
 
-- `check` gets the value at its path, and a `CheckInfo` with the whole `input` and the `context`, where `$info->read("country")` reads another field, which is this SDK's own convenience. It returns `true` when the value passes. Both values are as the rules [read them](https://featurevisor.com/docs/schemas/#read-what-people-enter), so a check never sees an empty or excluded field.
+- `check` gets the value at its path, and a `CheckInfo` with the whole `input` and the `context`, where `$info->read("country")` reads another field, which is this SDK's own convenience. It returns `true` when the value passes, and `false` or `["params" => [...]]` when it fails, whose params join the issue's and fill its message, such as `["params" => ["slug" => $slug]]` for `That {slug} is taken`, never over `refine` or `title`. Both values are as the rules [read them](https://featurevisor.com/docs/schemas/#read-what-people-enter), so a check never sees an empty or excluded field.
 - In a field's handle, `check` gets the field's value as its input, where a handle from a view at the root gets the whole input with the field's value in its place.
 - It runs after the schema's rules, and only when nothing at or inside its path has an issue already, so a name that is too short never reaches your database.
 - Without a `path`, the check gets the whole value, and runs only when the value has no issue at all. `reads` names other fields whose issues hold it back too, such as `items` for a check of an order's total.
 - Its issue has code `refine` and `params["refine"]` `"nameAvailable"`, with the field's title. A check that throws gives `refineError`, and validation fails closed, with one `schema_check_error` [diagnostic](#schema-diagnostics) that carries the error.
-- Checks run in order, synchronously, so `isValid` and `parse` behave as `validate` does.
+- Checks run in order, synchronously, so `isValid` and `parse` behave as `validate` does. The checks that reach one place run in the order given, lookups first, and stop at the first that fails, so a typo the first finds never reaches the service the second asks.
+- Its issue has the title of its field, one a mutation adds included, and an item without a title takes its list's.
 
 A check runs once for every row or value its path reaches, one after another, so a list of 1,000 rows calls it 1,000 times. A check that calls a service can keep its answers by value. On a server, give the same key its own `check`, such as a database lookup, so its issue matches the browser's.
 
@@ -1176,23 +1179,27 @@ $signUp->fromFormData([["displayName", "Ada"], ["accountType", "personal"]]);
 
 In the array, a name that holds a list of texts is a name given several times, and a map inside it is names under it, so `["address" => ["city" => "Delft"]]` is `address.city`. Anything else throws an `InvalidArgumentException`. A body in `multipart/form-data` has no urlencoded form to read, so pass its fields as pairs.
 
-| Form data                                      | Value                                          |
-| ---------------------------------------------- | ---------------------------------------------- |
-| Names such as `address.city` or `items.0.name` | Nested arrays and lists                        |
-| `items[1][name]`, as PHP forms write them      | The same, read from the raw body               |
-| A name given several times, or `tags[]`        | A list, for a list field                       |
-| An empty string                                | Missing, or `null` for a nullable field        |
-| An `integer` or `number` field                 | The number its text spells, or the text        |
-| A number too large to hold, such as an ID      | The text, which the field's type refuses       |
-| `on` or `true` in a `boolean` field            | `true`                                         |
-| `false`, or a box left unchecked               | `false`, as a checkbox sends nothing           |
-| A name the schema does not describe            | Left out, such as a submit button's            |
-| A required list with nothing chosen            | `[]`, as a multiple select sends nothing       |
-| A row of objects with every input empty        | An empty row, so later rows keep their indices |
-| An index not below the number of entries       | Left out                                       |
-| A file                                         | Not read, since a body has no files            |
+| Form data                                                    | Value                                                         |
+| ------------------------------------------------------------ | ------------------------------------------------------------- |
+| Names such as `address.city` or `items.0.name`               | Nested arrays and lists                                       |
+| `items[1][name]`, as PHP forms write them                    | The same, read from the raw body                              |
+| A name given several times, or `tags[]`                      | A list, for a list field                                      |
+| An empty string                                              | Missing, or `null` for a nullable field                       |
+| An `integer` field                                           | The number its sign and digits spell, or the text             |
+| A `number` field                                             | The number its decimal, point and exponent spell, or the text |
+| A number too large to hold, such as an ID                    | The text, which the field's type refuses                      |
+| `on` or `true` in a `boolean` field                          | `true`                                                        |
+| `false`, or a box left unchecked                             | `false`, as a checkbox sends nothing                          |
+| A name the schema does not describe                          | Left out, such as a submit button's                           |
+| A required list with nothing chosen                          | `[]`, as a multiple select sends nothing                      |
+| A row of objects with every input empty                      | An empty row, so every row posted stays                       |
+| An empty item named by its index in a list of values         | An empty string, so it keeps its place                        |
+| A name with a `__proto__`, `prototype` or `constructor` step | Left out                                                      |
+| A file                                                       | Not read, since a body has no files                           |
 
-Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. So a form that sends nothing for its notification boxes reads them as `false`. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds. A form of three entries that names `invites.5000.email` reads no such row, so one field cannot build a list of thousands. A name has at most 256 steps.
+Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. So a form that sends nothing for its notification boxes reads them as `false`. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. An optional object that holds no value once read is not there at all, in `validate`, `payload()` and form data alike, and `startingValues()` never starts an object its parent does not require from defaults alone. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. A list's rows come in index order and are numbered from 0, so a form that removed a row reads the rest in order, and no index is left out: rows are never more than the names posted. `55.000` or `1e3` in an `integer` field stays text, which its type refuses, and a key quoted in brackets, such as `labels["member.joined"]`, is one key, as `field` reads it. A name has at most 256 steps.
+
+In a schema with mutations, `fromFormData` also reads again under a view of what it read, until two readings agree, so the fields a mutation brings for the context or for what was posted are read, such as a variant for business accounts. Give it the request's context second, `$handle->fromFormData($body, ["accountType" => "business"])`, for what the context brings, as `validate` takes one.
 
 ### Validate on the server
 
@@ -1251,7 +1258,8 @@ Schema patterns are JavaScript regular expressions with the `u` flag, and they m
 
 A value is never let through for a rule the package cannot judge. These fail the values they apply to closed, with the issue [Read the issues](#read-the-issues) lists for each:
 
-- A mutation whose operations cannot be applied fails the value with `refineError`.
+- A mutation whose operations cannot be applied, or whose path reaches nothing, such as a `set` under a field that is not there, an `append` to a list that is not there or a `remove` past a list's end, fails the value with `refineError`. A `set` may add a key to an object or an item at a list's end, and operations apply in order, each against the rules as the earlier ones left them.
+- A mutation or an `issues` entry whose conditions use a construct this SDK does not know, such as an operator from a newer release, fails the node with `refineError` and one `schema_keyword_unsupported` diagnostic whose details say `keyword` is `conditions` and name the `construct`, rather than not matching.
 - A `type` the package does not know fails every value with a `type` issue.
 - A schema that uses a keyword, a `format` or a read this release does not know, because the datafile comes from a newer project, fails the values it applies to with `refineError`.
 - A limit or a choice read from an attribute or a variable that has no value fails the field with `refineError`, and one it cannot use does too.
@@ -1263,17 +1271,17 @@ No schema or value can run a walk without end. A schema that comes back to itsel
 
 A schemas instance reports through the same [diagnostics](#diagnostics), so a schema that fails values closed shows up where flags' errors do:
 
-| Code                         | Reported when                                                                                                        |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------------- |
-| `schema_not_found`           | A key the datafile does not have is validated, at `warn`                                                             |
-| `schema_pattern_unsupported` | A pattern does not compile                                                                                           |
-| `schema_mutation_error`      | A mutation cannot be applied, with the error in `originalError`                                                      |
-| `schema_reference_depth`     | A value nests a schema's references to itself more than 128 deep                                                     |
-| `schema_check_error`         | A [check in code](#check-in-code) or a lookup throws, with its error                                                 |
+| Code                         | Reported when                                                                                                                               |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `schema_not_found`           | A key the datafile does not have is validated, at `warn`                                                                                    |
+| `schema_pattern_unsupported` | A pattern does not compile                                                                                                                  |
+| `schema_mutation_error`      | A mutation cannot be applied, with the error in `originalError`                                                                             |
+| `schema_reference_depth`     | A value nests a schema's references to itself more than 128 deep                                                                            |
+| `schema_check_error`         | A [check in code](#check-in-code) or a lookup throws, with its error                                                                        |
 | `schema_read_missing`        | A [limit read from elsewhere](https://featurevisor.com/docs/schemas/mutations/#read-limits-from-elsewhere) has no value, and no `ifMissing` |
-| `schema_read_invalid`        | A limit reads a value it cannot use, such as text for a `maximum`                                                    |
-| `schema_keyword_unsupported` | The schema has a rule or a `format` this release of the package does not know                                        |
-| `schema_read_skipped`        | `ifMissing: skip` let a value pass without its limit, at `debug`                                                     |
+| `schema_read_invalid`        | A limit reads a value it cannot use, such as text for a `maximum`                                                                           |
+| `schema_keyword_unsupported` | The schema has a rule or a `format` this release of the package does not know, or conditions with a construct this SDK does not read        |
+| `schema_read_skipped`        | `ifMissing: skip` let a value pass without its limit, at `debug`                                                                            |
 
 Each but the last fails the value closed, with the issue [Read the issues](#read-the-issues) lists for it. They are reported once until the next datafile, for each schema and what went wrong in it. `schema_read_skipped` is reported every time, so telemetry can count what passed without its limit.
 
@@ -1459,7 +1467,7 @@ See [Testing](https://featurevisor.com/docs/testing/) for authoring specs and [C
 Useful test options:
 
 - `--key-pattern=<pattern>` and `--assertion-pattern=<pattern>` filter tests.
-- `--entity-type=scenario` selects scenarios, and `--entity-type=schema` schema specs, which validate their values with `Featurevisor\Schemas` as the JavaScript CLI does. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
+- `--entity-type=scenario` selects scenarios, and `--entity-type=schema` schema specs, which validate their values with `Featurevisor\Schemas` as the JavaScript CLI does. A schema spec can also say `expectedExcluded`, a list of the paths the view of its value leaves out, and `expectedConstraints` may name `minItems` and `maxItems` of a list. A spec that lint refuses stops the run with lint's error. `--set=<set>` selects one project set. Omitting `--set` runs all sets.
 - `--case=<id>` reruns one expanded case. Copy the opaque ID or rerun command from a failure report.
 - `--json --pretty` produces an indented JSON report.
 - `--coverage` reports observed rule and override selections. `--uncovered` lists features and global variables without associated specs.
