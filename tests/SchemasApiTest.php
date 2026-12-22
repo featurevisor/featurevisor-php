@@ -216,4 +216,67 @@ final class SchemasApiTest extends TestCase
         self::assertSame([], $view->field('items.0.name')->validate('abcd')->issues);
         self::assertSame(['minLength'], array_map(fn($issue) => $issue->code, $view->field('items.1000.name')->validate('x')->issues));
     }
+
+    public function testAFormsMessagesAreWrittenOutOrNested(): void
+    {
+        $schemas = self::schemas();
+        $flat = $schemas->get('signUp', ['username' => ['minLength' => 'Too short {minLength}']]);
+        // A message at the top is for the value itself, and never for the fields inside it.
+        $both = $schemas->get('signUp', ['required' => 'Fill this in', 'username' => ['required' => 'Pick a name']]);
+        self::assertSame('Too short 3', $flat->validate(['username' => 'ab', 'password' => 'long enough'])->issues[0]->message);
+        $messages = array_map(fn($issue) => $issue->message, $both->validate([])->issues);
+        sort($messages);
+        self::assertSame(['Pick a name', 'Value at "password" is required.'], $messages);
+
+        $datafile = json_encode([
+            'schemaVersion' => '4', 'revision' => '1', 'segments' => new \stdClass(), 'features' => new \stdClass(), 'variables' => new \stdClass(),
+            'schemas' => ['order' => ['hash' => 'o', 'type' => 'object', 'properties' => [
+                'address' => ['type' => 'object', 'properties' => ['city' => ['type' => 'string', 'minLength' => 3]]],
+                'invites' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['email' => ['type' => 'string', 'minLength' => 5]]]],
+            ]]],
+        ]);
+        $s = Schemas::create(Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']));
+        $value = ['address' => ['city' => 'a'], 'invites' => [['email' => 'a'], ['email' => 'b']]];
+        $written = $s->get('order', ['address.city' => ['minLength' => 'City?'], 'invites[].email' => ['minLength' => 'Email?']]);
+        $inside = $s->get('order', ['address' => ['city' => ['minLength' => 'City?']], 'invites' => ['[]' => ['email' => ['minLength' => 'Email?']]]]);
+        foreach ([$written, $inside] as $handle) {
+            $found = array_map(fn($issue) => $issue->message, $handle->validate($value)->issues);
+            sort($found);
+            self::assertSame(['City?', 'Email?', 'Email?'], $found);
+        }
+    }
+
+    public function testFormDataReadsTheArrayAFrameworkHandsOver(): void
+    {
+        $handle = self::schemas()->get('signUp');
+        $fromBody = $handle->fromFormData('username=ada&tags=a&tags=b');
+        self::assertEquals($fromBody, $handle->fromFormData(['username' => 'ada', 'tags' => ['a', 'b']]));
+        self::assertEquals($fromBody, $handle->fromFormData([['username', 'ada'], ['tags', 'a'], ['tags', 'b']]));
+        $this->expectException(\InvalidArgumentException::class);
+        $handle->fromFormData(['not', 'pairs', 'at all']);
+    }
+
+    public function testAResultSerializesToOneShape(): void
+    {
+        $handle = self::schemas()->get('signUp');
+        self::assertSame('{"value":{"username":"ada","password":"long enough"}}', json_encode($handle->validate(['username' => 'ada', 'password' => 'long enough'])));
+        $failed = json_decode((string) json_encode($handle->validate([])), true);
+        self::assertSame(['issues'], array_keys($failed));
+        $own = Issue::of(['email'], 'taken', 'That email is registered');
+        self::assertSame(['email'], $own->path);
+        self::assertSame('taken', $own->code);
+        self::assertSame('That email is registered', $own->message);
+        self::assertSame([], $own->params);
+        self::assertSame('', $own->schema);
+    }
+
+    public function testKeysAreInCodePointOrder(): void
+    {
+        $datafile = json_encode([
+            'schemaVersion' => '4', 'revision' => '1', 'segments' => new \stdClass(), 'features' => new \stdClass(), 'variables' => new \stdClass(),
+            'schemas' => ['zeta' => ['hash' => 'z', 'type' => 'string'], 'Alpha' => ['hash' => 'a', 'type' => 'string'], '2' => ['hash' => 't', 'type' => 'string'], "\u{e9}t\u{e9}" => ['hash' => 'e', 'type' => 'string'], 'beta' => ['hash' => 'b', 'type' => 'string']],
+        ]);
+        $s = Schemas::create(Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']));
+        self::assertSame(['2', 'Alpha', 'beta', 'zeta', "\u{e9}t\u{e9}"], $s->keys());
+    }
 }

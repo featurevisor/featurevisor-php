@@ -20,19 +20,35 @@ final class Messages
     ];
 
     /**
-     * A form's messages by field path, keyed by message path.
+     * A form's messages by field path, keyed by message path. A key holding a message, text or a callable, is an
+     * issue code, and a key holding a map is a field path, so "address.city" written out and address with city
+     * inside word the same field, and an item is [] at any index.
      *
-     * @param array<string, array<string, mixed>> $messages
+     * @param array<string, mixed> $messages
      * @return array<string, array<string, mixed>>
      */
     public static function formMessages(array $messages): array
     {
         $byPath = [];
-        foreach ($messages as $field => $codes) {
-            $key = implode(self::SEPARATOR, Paths::messagePath((string) $field));
-            foreach ((array) $codes as $code => $message) $byPath[$key][(string) $code] = $message;
-        }
+        self::collect($messages, '', $byPath);
         return $byPath;
+    }
+
+    /**
+     * @param array<int|string, mixed> $level
+     * @param array<string, array<string, mixed>> $byPath
+     */
+    private static function collect(array $level, string $prefix, array &$byPath, int $depth = 0): void
+    {
+        if ($depth > 64) return;
+        foreach ($level as $key => $value) {
+            $key = (string) $key;
+            if ($value instanceof \stdClass || (is_array($value) && !is_callable($value))) {
+                self::collect((array) $value, $prefix === '' ? $key : $prefix.'.'.$key, $byPath, $depth + 1);
+            } else {
+                $byPath[implode(self::SEPARATOR, Paths::messagePath($prefix))][$key] = $value;
+            }
+        }
     }
 
     /** @param array<int, string> $steps */

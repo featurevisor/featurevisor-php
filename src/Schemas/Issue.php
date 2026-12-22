@@ -47,6 +47,17 @@ final class Issue implements \JsonSerializable
         $this->mutation = $mutation;
     }
 
+    /**
+     * An issue of your own, such as one from a unique index, as the path, the code and the message, with empty
+     * params and schema. Order issues with it, or flatten them with FlattenedIssues::of.
+     *
+     * @param array<int, string|int> $path
+     */
+    public static function of(array $path, string $code, string $message): self
+    {
+        return new self($message, $path, $code);
+    }
+
     /** The path as a field name with dots, such as "items.0.name". */
     public function field(): string
     {

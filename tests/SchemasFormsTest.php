@@ -95,11 +95,17 @@ final class SchemasFormsTest extends TestCase
         self::assertSame(['newsletter' => false], $handle->fromFormData(''));
     }
 
-    public function testFromFormDataRefusesWhatIsNeitherABodyNorPairs(): void
+    public function testFromFormDataReadsTheArrayAFrameworkHandsOver(): void
+    {
+        $handle = self::schemas()->get('form');
+        // What PHP's $_POST holds is names with values, which is a shape of its own, and no pairs.
+        self::assertSame($handle->fromFormData([['name', 'Ada']]), $handle->fromFormData(['name' => 'Ada']));
+    }
+
+    public function testFromFormDataRefusesWhatIsNeitherABodyNorPairsNorNames(): void
     {
         $this->expectException(\InvalidArgumentException::class);
-        // What PHP's $_POST holds is names with values, which are no pairs.
-        self::schemas()->get('form')->fromFormData(['name' => 'Ada']);
+        self::schemas()->get('form')->fromFormData(['Ada', 'Grace']);
     }
 
     public function testStartingValuesTakeNoRecordAndANullRecordAsTheDefaults(): void

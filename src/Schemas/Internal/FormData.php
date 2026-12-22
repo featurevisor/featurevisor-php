@@ -37,6 +37,39 @@ final class FormData
     }
 
     /**
+     * The names and texts of the array a framework hands over, such as `$_POST`: a name holds text, or a list of
+     * texts for a name given several times, and a map inside it is names under it, so `['a' => ['b' => '1']]` is
+     * `a.b`. Numbers and booleans are read as their text, and null as an empty text.
+     *
+     * @param array<int|string, mixed> $data
+     * @return array<int, array{0: string, 1: string}>
+     */
+    public static function fromMap(array $data, string $prefix = '', int $depth = 0): array
+    {
+        $entries = [];
+        if ($depth > 32) return $entries;
+        foreach ($data as $name => $value) {
+            $name = $prefix === '' ? (string) $name : $prefix.'.'.$name;
+            if (is_array($value) && Values::isList($value) && count(array_filter($value, 'is_array')) === 0) {
+                foreach ($value as $item) $entries[] = [self::clean($name), self::clean(self::text($item))];
+            } elseif (is_array($value)) {
+                array_push($entries, ...self::fromMap($value, $name, $depth + 1));
+            } else {
+                $entries[] = [self::clean($name), self::clean(self::text($value))];
+            }
+        }
+        return $entries;
+    }
+
+    /** @param mixed $value */
+    private static function text($value): string
+    {
+        if (is_bool($value)) return $value ? 'true' : 'false';
+        if ($value === null) return '';
+        return is_scalar($value) ? (string) $value : '';
+    }
+
+    /**
      * Text with each invalid UTF-8 sequence read as U+FFFD, one for each maximal bad part, as URLSearchParams reads
      * it in JavaScript, so what is read can always be written as JSON.
      */

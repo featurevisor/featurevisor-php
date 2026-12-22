@@ -4,7 +4,10 @@ namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
 use Featurevisor\Schemas\Constraints;
+use Featurevisor\Schemas\FlattenedIssues;
 use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\IssueCode;
+use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\SchemaHandle;
 use Featurevisor\Schemas\SchemaOption;
 use Featurevisor\Schemas\Schemas;
@@ -260,5 +263,149 @@ final class SchemasConformanceTest extends TestCase
             self::assertSame(self::canonical($case->value), self::canonical($handle->fromFormData($case->data)), $label);
             self::assertSame(self::canonical($case->value), self::canonical($handle->fromFormData($body)), $label);
         }
+    }
+
+    /** Flattened issues as JSON, with the order that validating promises nothing about removed. */
+    private static function flatJson(\JsonSerializable $flat): string
+    {
+        $json = json_decode((string) json_encode($flat), true);
+        return self::flatLoose($json['formErrors'], (array) $json['fieldErrors']);
+    }
+
+    /**
+     * @param array<int, string> $form
+     * @param array<string, array<int, string>> $fields
+     */
+    private static function flatLoose(array $form, array $fields): string
+    {
+        sort($form);
+        foreach ($fields as $name => $messages) {
+            sort($messages);
+            $fields[$name] = $messages;
+        }
+        ksort($fields);
+        return (string) json_encode([$form, $fields]);
+    }
+
+    public function testIssuesAndFlatteningAreTheSameJson(): void
+    {
+        $expected = self::builtDatafile();
+        $datafile = (string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($expected->cases as $case) {
+            $context = (array) json_decode((string) json_encode($case->context), true);
+            $result = self::schemasFor($datafile, $context)->validate($case->schema, $case->value);
+            $label = $case->schema.' '.json_encode($case->value);
+            $found = array_map(static fn(Issue $issue): string => self::canonical(json_decode((string) json_encode($issue))), $result->issues);
+            $wanted = array_map(static fn($issue): string => self::canonical($issue), $case->issues);
+            sort($found);
+            sort($wanted);
+            self::assertSame($wanted, $found, $label.': issue JSON');
+            self::assertSame(
+                self::flatLoose($case->flattened->formErrors, (array) json_decode((string) json_encode($case->flattened->fieldErrors), true)),
+                self::flatJson($result->flatten()),
+                $label.': flattened',
+            );
+            // A result is one JSON shape: the value when it passes, the issues when it fails, and nothing else.
+            $json = json_decode((string) json_encode($result), true);
+            self::assertSame($result->issues === [] ? ['value'] : ['issues'], array_keys($json), $label.': result JSON');
+        }
+    }
+
+    public function testFormBodiesReadAsJavaScriptReadsThem(): void
+    {
+        $expected = self::builtDatafile();
+        $datafile = (string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($expected->forms as $case) {
+            $handle = self::schemasFor($datafile)->get($case->schema);
+            self::assertSame(self::canonical($case->value), self::canonical($handle->fromFormData($case->body)), $case->schema.' '.$case->body);
+        }
+    }
+
+    public function testServerIssuesMergeOrderAndFlatten(): void
+    {
+        $expected = self::builtDatafile();
+        $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($expected->merged as $case) {
+            $handle = $schemas->get($case->schema);
+            $own = array_map(static fn($item): Issue => Issue::of($item->path, $item->code, $item->message), $case->extra);
+            $all = Schemas::orderIssues([...$own, ...$handle->validate($case->value)->issues], $handle);
+            self::assertSame(
+                self::canonical(array_map(static fn($pair): array => $pair, $case->ordered)),
+                self::canonical(array_map(static fn(Issue $issue): array => [$issue->path, $issue->code], $all)),
+                $case->schema.': order',
+            );
+            self::assertSame(
+                self::flatLoose($case->flattened->formErrors, (array) json_decode((string) json_encode($case->flattened->fieldErrors), true)),
+                self::flatJson(FlattenedIssues::of($all)),
+                $case->schema.': flattened',
+            );
+        }
+    }
+
+    public function testAFarIndexIsJudgedAloneAndAtOnce(): void
+    {
+        $expected = self::builtDatafile();
+        $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($expected->farIndexes as $case) {
+            $input = json_decode((string) json_encode($case->input), true);
+            $value = json_decode((string) json_encode($case->value));
+            $started = microtime(true);
+            $result = $schemas->get($case->schema)->withInput($input)->field($case->field)->validate($value);
+            self::assertLessThan(2.0, microtime(true) - $started, $case->field);
+            $found = array_map(static fn(Issue $issue): string => self::portable($issue, true), $result->issues);
+            $wanted = array_map(static fn($issue): string => self::canonical(self::loose($issue)), $case->issues);
+            sort($found);
+            sort($wanted);
+            self::assertSame($wanted, $found, $case->field);
+        }
+    }
+
+    public function testTranslationsReceiveEveryIssue(): void
+    {
+        $expected = self::builtDatafile();
+        $datafile = (string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($expected->translations as $case) {
+            $schemas = Schemas::create(
+                Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']),
+                [],
+                static fn(Issue $issue): ?string => $issue->code === 'required' ? null : $issue->code.'|'.$issue->message,
+            );
+            $result = $schemas->validate($case->schema, $case->value);
+            $found = array_map(static fn(Issue $issue): string => $issue->message, $result->issues);
+            $wanted = $case->messages;
+            sort($found);
+            sort($wanted);
+            self::assertSame($wanted, $found, $case->schema);
+        }
+    }
+
+    public function testOneHandleReadsEachDatafileSetWithTheSameRevision(): void
+    {
+        $expected = self::builtDatafile();
+        $first = (string) json_encode($expected->updates[0]->datafile, JSON_THROW_ON_ERROR);
+        $f = Featurevisor::createFeaturevisor(['datafile' => $first, 'logLevel' => 'fatal']);
+        $handle = Schemas::create($f)->get($expected->updates[0]->schema);
+        foreach ($expected->updates as $step) {
+            $f->setDatafile((string) json_encode($step->datafile, JSON_THROW_ON_ERROR));
+            $result = $handle->validate(json_decode((string) json_encode($step->value), true));
+            $found = array_map(static fn(Issue $issue): string => self::canonical(json_decode((string) json_encode($issue))), $result->issues);
+            $wanted = array_map(static fn($issue): string => self::canonical($issue), $step->issues);
+            self::assertSame($wanted, $found, json_encode($step->datafile));
+        }
+    }
+
+    public function testConstantsNameExactlyTheCodesAndKinds(): void
+    {
+        $expected = self::builtDatafile();
+        $codes = array_values((new \ReflectionClass(IssueCode::class))->getConstants());
+        $kinds = array_values((new \ReflectionClass(RenderAs::class))->getConstants());
+        $wantedCodes = $expected->codes->issues;
+        $wantedKinds = $expected->codes->renderAs;
+        sort($codes);
+        sort($kinds);
+        sort($wantedCodes);
+        sort($wantedKinds);
+        self::assertSame($wantedCodes, $codes);
+        self::assertSame($wantedKinds, $kinds);
     }
 }

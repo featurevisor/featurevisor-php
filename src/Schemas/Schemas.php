@@ -53,7 +53,7 @@ final class Schemas
      * A schema's handle, the same one for the same key, or one with a form's
      * messages by field path, refinements and option sources.
      *
-     * @param array<string, array<string, string|callable>> $messages
+     * @param array<string, mixed> $messages A form's messages: an issue code holding text or a callable, or a field path holding a map of them, written out as "address.city" or nested.
      * @param array<int, Refinement> $refine
      * @param array<int, OptionSource> $optionSources
      */

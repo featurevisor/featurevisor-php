@@ -36,7 +36,7 @@ final class SchemaHandle
 
     private Schemas $schemas;
     private string $key;
-    /** @var array{messages?: array<string, array<string, mixed>>, refine?: array<int, Refinement>, optionSources?: array<int, OptionSource>} */
+    /** @var array{messages?: array<string, mixed>, refine?: array<int, Refinement>, optionSources?: array<int, OptionSource>} */
     private array $options;
     /** @var array<string, array<string, mixed>> */
     /** @var array<string, array<string, mixed>>|null The form's messages, made when an issue first needs them. */
@@ -53,7 +53,7 @@ final class SchemaHandle
 
     /**
      * @internal Get handles from Schemas and from other handles.
-     * @param array{messages?: array<string, array<string, mixed>>, refine?: array<int, Refinement>, optionSources?: array<int, OptionSource>} $options
+     * @param array{messages?: array<string, mixed>, refine?: array<int, Refinement>, optionSources?: array<int, OptionSource>} $options
      * @param array<int, PathStep> $steps
      */
     public function __construct(Schemas $schemas, string $key, array $options = [], array $steps = [], ?View $view = null)
@@ -270,16 +270,16 @@ final class SchemaHandle
      * null, both start from the defaults.
      *
      * @param mixed $saved
-     * @param array<string, mixed>|null $context
+     * @param array<string, mixed> $context
      * @return mixed
      */
-    public function startingValues($saved = null, ?array $context = null)
+    public function startingValues($saved = null, array $context = [])
     {
         // Nothing says which of a record's keys are the schema's before a datafile has it.
         if ($this->store()->entry($this->key) === null) return new \stdClass();
         $given = $saved === null ? Values::absent() : Values::plain($saved);
         $above = $this->steps === [] ? [$this->key] : [];
-        $start = fn($values) => $this->viewing($values, $context ?? [])->start($given, $above);
+        $start = fn($values) => $this->viewing($values, $context)->start($given, $above);
         $values = $start($given);
         for ($round = 1; $round < self::MAX_STARTING_ROUNDS; $round++) {
             $next = $start($values);
@@ -473,15 +473,18 @@ final class SchemaHandle
      * `a[0][b]` into nested arrays. A list of [name, value] pairs works too, for names that come from
      * somewhere else. Names the schema has no field for are left out.
      *
-     * @param string|array<mixed> $data A body, or a list of [name, value] pairs, which anything else throws on.
+     * @param string|array<mixed> $data A body, an array of names with texts as a framework hands one over, or a list of [name, value] pairs, which anything else throws on.
      * @return mixed
      */
     public function fromFormData($data)
     {
         if (is_string($data)) {
             $entries = FormData::parseBody($data);
+        } elseif (is_array($data) && !Values::isList($data)) {
+            // The array a framework hands over, such as $_POST or $request->all(): a name holds text, or a list of texts.
+            $entries = FormData::fromMap($data);
         } else {
-            // Names with values, as $_POST holds them, are not pairs, and read as pairs would misread a field of two items.
+            // A list of [name, value] pairs.
             $entries = [];
             $list = Values::isList($data);
             foreach ($list ? $data : [] as $pair) {
@@ -491,7 +494,7 @@ final class SchemaHandle
                 }
                 $entries[] = [FormData::clean($pair[0]), FormData::clean($pair[1])];
             }
-            if (!$list) throw new \InvalidArgumentException('Form data is the raw body as a string, or a list of [name, value] pairs of strings');
+            if (!$list) throw new \InvalidArgumentException('Form data is the raw body as a string, an array of names with texts, or a list of [name, value] pairs of strings');
         }
         // The data says which variant it is, whatever a view's values do.
         $node = $this->derive('form', function (): mixed {

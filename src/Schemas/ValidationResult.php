@@ -5,7 +5,7 @@ namespace Featurevisor\Schemas;
 /**
  * What validating a value found: the value as given, and its issues, empty when it passes.
  */
-final class ValidationResult
+final class ValidationResult implements \JsonSerializable
 {
     /** @var mixed The value as given. */
     public $value;
@@ -31,5 +31,15 @@ final class ValidationResult
     public function flatten(): FlattenedIssues
     {
         return FlattenedIssues::of($this->issues);
+    }
+
+    /**
+     * Standard Schema's one shape: the value when it passes, the issues when it fails, and nothing else.
+     *
+     * @return array<string, mixed>
+     */
+    public function jsonSerialize(): array
+    {
+        return $this->issues === [] ? ['value' => $this->value] : ['issues' => $this->issues];
     }
 }
