@@ -14,6 +14,8 @@ use Featurevisor\Conditions;
 final class Values
 {
     private const MAX_DEPTH = 256;
+    /** How deep two values are compared, and `textOf` reads one. */
+    public const MAX_TEXT_DEPTH = 1024;
 
     /** Keys whose values are schema nodes, so an empty PHP array there is an empty node. */
     private const NODE_KEYS = ['items' => true, 'additionalProperties' => true];
@@ -23,6 +25,57 @@ final class Values
     public static function absent(): object
     {
         return Conditions::missingValue();
+    }
+
+    /**
+     * A key of an object, or the absent marker for a value that is no object or lacks it.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    public static function child($value, string $key)
+    {
+        return $value instanceof \stdClass && property_exists($value, $key) ? $value->{$key} : self::absent();
+    }
+
+    /**
+     * A new object with each source's entries in turn, a later one over an earlier. Anything but an object adds nothing.
+     *
+     * @param mixed ...$sources
+     */
+    public static function assign(...$sources): \stdClass
+    {
+        $object = new \stdClass();
+        foreach ($sources as $source) {
+            if (!$source instanceof \stdClass) continue;
+            foreach (get_object_vars($source) as $key => $item) $object->{(string) $key} = $item;
+        }
+        return $object;
+    }
+
+    /** White space as `\s` reads it in JavaScript: the set the contract names, which no language's own trim matches. */
+    private const SPACE = '[\x{9}-\x{D}\x{20}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]';
+
+    /** Text without the white space around it. */
+    public static function trim(string $text): string
+    {
+        return preg_replace('/\A'.self::SPACE.'+|'.self::SPACE.'+\z/u', '', $text) ?? $text;
+    }
+
+    /** Whether text is empty or all white space. */
+    public static function isBlankText(string $text): bool
+    {
+        return preg_match('/\A'.self::SPACE.'*\z/u', $text) === 1;
+    }
+
+    /**
+     * Whether a value says nothing was entered: null, NaN, or text that is empty or all white space.
+     *
+     * @param mixed $value
+     */
+    public static function isBlank($value): bool
+    {
+        return $value === null || (is_string($value) ? self::isBlankText($value) : is_float($value) && is_nan($value));
     }
 
     /** @param mixed $value */
@@ -113,7 +166,7 @@ final class Values
      * @param mixed $first
      * @param mixed $second
      */
-    public static function same($first, $second): bool
+    public static function same($first, $second, int $depth = 0): bool
     {
         if ($first === null || $second === null) return $first === null && $second === null;
         if (is_bool($first)) return is_bool($second) && $first === $second;
@@ -123,8 +176,10 @@ final class Values
             if (!is_array($second) || count($first) !== count($second)) return false;
             $first = array_values($first);
             $second = array_values($second);
+            // Deeper than any schema reads, two values are the same, so a hostile one cannot run the stack out.
+            if ($depth > self::MAX_TEXT_DEPTH) return true;
             foreach ($first as $index => $item) {
-                if (!self::same($item, $second[$index])) return false;
+                if (!self::same($item, $second[$index], $depth + 1)) return false;
             }
             return true;
         }
@@ -133,8 +188,9 @@ final class Values
             $mine = self::entries($first);
             $other = self::entries($second);
             if (count($mine) !== count($other)) return false;
+            if ($depth > self::MAX_TEXT_DEPTH) return true;
             foreach ($mine as $key => $item) {
-                if (!array_key_exists($key, $other) || !self::same($item, $other[$key])) return false;
+                if (!array_key_exists($key, $other) || !self::same($item, $other[$key], $depth + 1)) return false;
             }
             return true;
         }
@@ -333,5 +389,43 @@ final class Values
     public static function quote(string $text): string
     {
         return (string) json_encode($text, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * A value as text that two values share when `same` calls them the same, so a repeat in a long list is
+     * found in one pass over it.
+     *
+     * @param mixed $value
+     */
+    public static function textOf($value, int $depth = 0): string
+    {
+        if ($depth > self::MAX_TEXT_DEPTH) return '…';
+        if (is_array($value)) {
+            $parts = [];
+            foreach ($value as $item) $parts[] = self::textOf($item, $depth + 1);
+            return '['.implode(',', $parts).']';
+        }
+        if ($value instanceof \stdClass) {
+            $entries = self::entries($value);
+            ksort($entries, SORT_STRING);
+            $parts = [];
+            foreach ($entries as $key => $item) $parts[] = self::quote((string) $key).':'.self::textOf($item, $depth + 1);
+            return '{'.implode(',', $parts).'}';
+        }
+        if (is_string($value)) return self::quote($value);
+        if (is_int($value) || is_float($value)) return self::numberText((float) $value);
+        return $value === null ? 'null' : ($value ? 'true' : 'false');
+    }
+
+    /**
+     * Whether two scalars are the same value, numbers as doubles, so a keyword's constants can be told apart.
+     *
+     * @param mixed $first
+     * @param mixed $second
+     */
+    public static function sameScalar($first, $second): bool
+    {
+        if (self::isNumber($first) && self::isNumber($second)) return (float) $first === (float) $second;
+        return $first === $second;
     }
 }

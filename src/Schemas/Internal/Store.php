@@ -46,6 +46,8 @@ final class Store
     private static ?\stdClass $stringItems = null;
     /** @var array<string, bool> What was reported for the datafile of $revision, dropped for a new one. */
     private array $reported = [];
+    /** @var array<string, array<string, bool>> What a schema's rules say of it, by what it is and the schema's key, dropped with a datafile. */
+    private array $facts = [];
     private ?string $revision = null;
     /** How many times the instance's context or sticky values changed, counted from the first view's use. */
     private int $contextChanges = 0;
@@ -176,8 +178,8 @@ final class Store
      * beforeEvaluation sees type schema and the key, and every condition reads the context
      * they leave. Conditions read through the SDK, so a segment means in a schema what it
      * means in a flag. Nothing is observed, for what answers nothing on its own, such as a
-     * field's description. The callback gets the context and a matcher of conditions and an
-     * input reader.
+     * field's description. The callback gets the context, a matcher of conditions with an
+     * input reader, and a reader of what a keyword names.
      *
      * @param array<string, mixed> $context
      * @return mixed
@@ -187,7 +189,7 @@ final class Store
         return ($this->api['read'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback) {
             return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope): bool {
                 return $scope->matchConditions($conditions, ['input' => $reader]);
-            });
+            }, static fn(\stdClass $source) => $scope->read($source));
         });
     }
 
@@ -200,7 +202,7 @@ final class Store
      * such as a translator's, is thrown again once modules have seen the evaluation fail.
      *
      * @param array<string, mixed> $context
-     * @param Closure(array<string, mixed>, Closure): array{reason: string, details: array<string, mixed>} $callback
+     * @param Closure(array<string, mixed>, Closure, Closure): array{reason: string, details: array<string, mixed>} $callback
      * @return array<string, mixed> The schema's evaluation.
      */
     public function evaluate(string $schema, array $context, Closure $callback): array
@@ -212,6 +214,13 @@ final class Store
                 return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope, $state): bool {
                     try {
                         return $scope->matchConditions($conditions, ['input' => $reader]);
+                    } catch (\Throwable $error) {
+                        $state->conditionFailed = true;
+                        throw $error;
+                    }
+                }, static function (\stdClass $source) use ($scope, $state) {
+                    try {
+                        return $scope->read($source);
                     } catch (\Throwable $error) {
                         $state->conditionFailed = true;
                         throw $error;
@@ -243,65 +252,133 @@ final class Store
         return $this->contextChanges;
     }
 
+    /**
+     * Drops what was worked out for an earlier datafile, once a new one is in.
+     */
+    private function fresh(): void
+    {
+        $revision = (string) ($this->api['getRevision'])();
+        if ($revision === $this->revision) return;
+        $this->revision = $revision;
+        $this->reported = [];
+        $this->facts = [];
+    }
+
     /** Whether an id is new for the current datafile, and notes it. */
     private function once(string $id): bool
     {
-        $revision = (string) ($this->api['getRevision'])();
-        if ($revision !== $this->revision) {
-            $this->revision = $revision;
-            $this->reported = [];
-        }
+        $this->fresh();
         if (isset($this->reported[$id])) return false;
         $this->reported[$id] = true;
         return true;
     }
 
-    public function unsupportedPattern(string $pattern): void
+    /**
+     * What a schema's rules say of it, worked out once per datafile, by what it is and the schema's key.
+     * Asked on every validation, so it makes no text to look one up.
+     */
+    private function fact(string $name, string $key, Closure $work): bool
     {
-        if (!$this->once('pattern '.$pattern)) return;
-        ($this->api['reportDiagnostic'])([
-            'level' => 'error',
-            'code' => 'schema_pattern_unsupported',
-            'message' => 'Pattern '.Values::quote($pattern).' does not compile in PHP, so it fails every value.',
-            'details' => ['pattern' => $pattern],
-        ]);
+        $this->fresh();
+        if (!isset($this->facts[$name][$key])) $this->facts[$name][$key] = $work($this->node($key), $this);
+        return $this->facts[$name][$key];
     }
 
-    public function mutationFailed(string $schema, ?\Throwable $error): void
+    /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
+    public function readsValues(string $key): bool
     {
-        if (!$this->once('mutation '.$schema)) return;
-        ($this->api['reportDiagnostic'])([
-            'level' => 'error',
-            'code' => 'schema_mutation_error',
-            'message' => 'A mutation of schema '.Values::quote($schema).' cannot be applied, so the rules it changes fail every value.',
-            'originalError' => $error,
-            'details' => ['schemaKey' => $schema],
-        ]);
+        return $this->fact('values', $key, static fn($node, self $store): bool => Views::readsValues($node, $store));
     }
 
-    public function referenceTooDeep(string $schema): void
+    /** Whether a schema can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */
+    public function readsInput(string $key): bool
     {
-        if (!$this->once('depth '.$schema)) return;
-        ($this->api['reportDiagnostic'])([
-            'level' => 'error',
-            'code' => 'schema_reference_depth',
-            'message' => 'Schema '.Values::quote($schema).' fails the value closed, since the value is nested more than '
-                .Engine::MAX_REFERENCE_DEPTH.' references deep.',
-            'details' => ['schemaKey' => $schema],
-        ]);
+        return $this->fact('input', $key, static fn($node, self $store): bool => Reading::readsInput($node, $store));
     }
 
-    /** A check in code, or an option source's lookup, that threw: the value fails closed, said once per check. */
-    public function checkFailed(string $schema, string $check, string $path, \Throwable $error): void
+    /** Whether a schema has mutations that always apply, which a handle outside a view describes it with. */
+    public function alwaysChanges(string $key): bool
     {
-        if (!$this->once("check\0".$schema."\0".$check)) return;
-        ($this->api['reportDiagnostic'])([
-            'level' => 'error',
-            'code' => 'schema_check_error',
-            'message' => 'Check '.Values::quote($check).' of schema '.Values::quote($schema).' threw or rejected, so the value it checks fails closed.',
-            'originalError' => $error,
-            'details' => ['schemaKey' => $schema, 'check' => $check, 'path' => $path],
-        ]);
+        return $this->fact('always', $key, static fn($node, self $store): bool => Views::alwaysChanges($node, $store));
+    }
+
+    /** Whether what a schema says or accepts follows the context, through what its rules read. */
+    public function followsContext(string $key): bool
+    {
+        return $this->fact('context', $key, static fn($node, self $store): bool => Views::followsContext($node, $store));
+    }
+
+    /**
+     * The same as version, and with the context for a schema whose rules read it, for what renders with the schema.
+     */
+    public function contextualVersion(string $key): ?string
+    {
+        $version = $this->version($key);
+        return $version !== null && $this->followsContext($key) ? $version.' '.$this->contextVersion() : $version;
+    }
+
+    /**
+     * Says why a schema fails values closed, once per datafile as an error diagnostic. A limit that is
+     * skipped says so each time, at debug, for telemetry that counts the validations that run without one.
+     *
+     * @param array<string, mixed> $failure code and schema, with what the code names: pattern, error, check, path, keyword, format, read
+     */
+    public function fail(array $failure): void
+    {
+        $code = $failure['code'];
+        $schema = (string) ($failure['schema'] ?? '');
+        $keyword = $failure['keyword'] ?? null;
+        $read = $failure['read'] ?? null;
+        $format = $failure['format'] ?? null;
+        $name = Values::quote($schema);
+        if ($code === 'schema_read_skipped') {
+            ($this->api['reportDiagnostic'])([
+                'level' => 'debug',
+                'code' => $code,
+                'message' => 'Schema '.$name.' validated without '.$keyword.', since '.$read.' has no value.',
+                'details' => ['schemaKey' => $schema, 'keyword' => $keyword, 'read' => $read],
+            ]);
+            return;
+        }
+        $pattern = $failure['pattern'] ?? null;
+        $check = $failure['check'] ?? null;
+        // A pattern fails alike in every schema, so it is reported once whichever carries it.
+        if (!$this->once((string) json_encode([$code, $schema, $pattern, $check, $keyword, $format, $read]))) return;
+        switch ($code) {
+            case 'schema_pattern_unsupported':
+                $message = 'Pattern '.Values::quote((string) $pattern).' does not compile in PHP, so it fails every value.';
+                break;
+            case 'schema_mutation_error':
+                $message = 'A mutation of schema '.$name.' cannot be applied, so the rules it changes fail every value.';
+                break;
+            case 'schema_check_error':
+                $message = 'Check '.Values::quote((string) $check).' of schema '.$name.' threw or rejected, so the value it checks fails closed.';
+                break;
+            case 'schema_keyword_unsupported':
+                $message = 'Schema '.$name.' uses '.($format !== null ? 'format '.Values::quote((string) $format) : 'keyword '.Values::quote((string) $keyword))
+                    .', which this release of Featurevisor\\Schemas does not read, so the values it applies to fail closed. Upgrade the package, or keep the keyword out of what this application\'s target delivers.';
+                break;
+            case 'schema_read_missing':
+                $message = 'Keyword '.$keyword.' of schema '.$name.' reads '.$read.', which has no value, so the values it applies to fail closed. Give it one, or say what the keyword does without it with ifMissing.';
+                break;
+            case 'schema_read_invalid':
+                $message = 'Keyword '.$keyword.' of schema '.$name.' reads '.$read.', whose value it cannot use, so the values it applies to fail closed.';
+                break;
+            default:
+                $message = 'Schema '.$name.' fails the value closed, since the value is nested more than '.Engine::MAX_REFERENCE_DEPTH.' references deep.';
+        }
+        if ($pattern !== null) {
+            $details = ['pattern' => $pattern];
+        } elseif ($check !== null) {
+            $details = ['schemaKey' => $schema, 'check' => $check, 'path' => $failure['path'] ?? ''];
+        } elseif ($keyword !== null) {
+            $details = ['schemaKey' => $schema, 'keyword' => $keyword] + ($format !== null ? ['format' => $format] : []) + ($read !== null ? ['read' => $read] : []);
+        } else {
+            $details = ['schemaKey' => $schema];
+        }
+        $diagnostic = ['level' => 'error', 'code' => $code, 'message' => $message, 'details' => $details];
+        if (($failure['error'] ?? null) !== null) $diagnostic['originalError'] = $failure['error'];
+        ($this->api['reportDiagnostic'])($diagnostic);
     }
 
     /** Reports schema_not_found once per key. */
@@ -317,10 +394,10 @@ final class Store
     }
 
     /**
-     * Follows a path from a node, through references, properties, array items
-     * and the values an open object allows. It stops at oneOf, and gives null for
-     * a path the schema does not describe. In a view, each node on the way, and
-     * each schema it references, has its matching mutations applied for the value there.
+     * Follows a path from a node, through references, properties, array items and the values an open
+     * object allows. It stops at oneOf, and gives null for a path the schema does not describe. In a
+     * view, each node on the way, and each schema it references, has its matching mutations applied
+     * for the value there.
      *
      * @param mixed $root
      * @param array<int, PathStep> $steps
@@ -329,59 +406,104 @@ final class Store
      */
     public static function locate(self $resolver, $root, array $steps, array $mpath = [], array $scopes = [], ?Walk $walk = null): ?Location
     {
+        $absent = Values::absent();
         $node = $root;
-        $value = $walk !== null ? $walk->value : null;
+        $value = $walk !== null ? $walk->value : $absent;
         $required = false;
+        $dependentOn = null;
+        $around = null;
+        $excluded = false;
+        $open = $walk === null || $walk->open;
         foreach ($steps as $index => $step) {
             $inView = $walk !== null && $index >= $walk->start;
             $adjust = $inView ? $walk->adjust : null;
             $required = false;
+            $dependentOn = null;
             // The node's messages, then those of each schema it references, at the same depth.
             $seen = [];
+            // A nullable branch can lead back to the node it is in, which no path goes through.
+            $passed = [];
             $resolved = $adjust !== null ? $adjust($node, $value) : $node;
             while (true) {
-                if (!$resolved instanceof \stdClass) return null;
+                if (!$resolved instanceof \stdClass || in_array($resolved, $passed, true)) return null;
+                $passed[] = $resolved;
                 $messages = Values::get($resolved, 'messages');
                 if ($messages instanceof \stdClass) $scopes[] = new Scope($messages, count($mpath));
                 $key = Values::get($resolved, 'schema');
+                $variant = is_string($key) ? null : Variants::variantFor($resolved, $value, $resolver);
+                if ($variant !== null && $step->kind === PathStep::KEY && !self::hasField($variant, (string) $step->key)) {
+                    $other = Variants::variantWith($resolved, (string) $step->key, $resolver);
+                    // In a view, a field of a variant the value does not say it is does not apply.
+                    if ($other !== null && self::hasField($other, (string) $step->key)) {
+                        $variant = $other;
+                        $excluded = $excluded || ($inView && !$open);
+                    }
+                }
+                // An object that can be null has the fields of its other branch.
+                $inner = $variant ?? (is_string($key) ? null : Derived::nullableOf($resolved, $resolver));
+                if ($inner !== null) {
+                    $resolved = $adjust !== null ? $adjust($inner, $value) : $inner;
+                    continue;
+                }
+                if (Values::isList(Values::get($resolved, 'oneOf'))) return null;
                 if (!is_string($key)) break;
                 if (in_array($key, $seen, true)) return null;
                 $seen[] = $key;
-                $target = $resolver->node($key);
+                $target = Engine::referenceOf($resolved, $resolver);
                 $resolved = $adjust !== null ? $adjust($target, $value) : $target;
             }
-            if (Values::isList(Values::get($resolved, 'oneOf'))) return null;
 
             if ($step->kind === PathStep::KEY) {
+                $name = (string) $step->key;
                 $properties = Values::get($resolved, 'properties');
-                // A key `required` lists is required whatever `properties` holds.
+                // A key the object requires is required whatever properties holds.
                 $listed = Values::get($resolved, 'required');
-                $required = Values::isList($listed) && in_array($step->key, $listed, true);
-                if (Values::has($properties, (string) $step->key)) {
-                    $node = $properties->{$step->key};
-                    $mpath[] = (string) $step->key;
+                $required = Values::isList($listed) && in_array($name, $listed, true);
+                if (!$required && Values::get($resolved, 'dependentRequired') instanceof \stdClass) {
+                    $keys = Engine::requiredKeys($resolved, $value);
+                    $required = array_key_exists($name, $keys);
+                    $dependentOn = $keys[$name] ?? null;
+                }
+                if (Values::has($properties, $name)) {
+                    $node = $properties->{$name};
+                    $excluded = $excluded || Values::get($node, 'excluded') === true;
+                    $mpath[] = $name;
                 } elseif (Values::get($resolved, 'additionalProperties') instanceof \stdClass) {
                     $node = $resolved->additionalProperties;
                     $mpath[] = '*';
                 } else {
                     return null;
                 }
-                if ($inView) $value = $value instanceof \stdClass && property_exists($value, (string) $step->key) ? $value->{$step->key} : null;
+                if ($inView) {
+                    $around = $value;
+                    $value = Values::child($value, $name);
+                }
             } elseif ($step->kind === PathStep::VALUES) {
                 if (!Values::get($resolved, 'additionalProperties') instanceof \stdClass) return null;
                 $node = $resolved->additionalProperties;
                 $mpath[] = '*';
                 // * names no one value.
-                if ($inView) $value = null;
+                $open = true;
+                if ($inView) {
+                    $around = $value;
+                    $value = $absent;
+                }
             } else {
                 // An index or []: every item of an array is described alike.
                 if (Values::get($resolved, 'type') !== 'array') return null;
                 $node = Values::has($resolved, 'items') ? $resolved->items : self::stringItems();
                 $mpath[] = '[]';
-                if ($inView) $value = $step->kind === PathStep::INDEX && Values::isList($value) ? ($value[$step->index] ?? null) : null;
+                $open = $open || $step->kind === PathStep::ITEMS;
+                if ($inView) $value = $step->kind === PathStep::INDEX && is_array($value) && Values::isList($value) ? ($value[$step->index] ?? $absent) : $absent;
             }
         }
-        return new Location($node, $mpath, $scopes, $value, $required);
+        return new Location($node, $mpath, $scopes, $value, $required, $dependentOn, $around, $excluded, $open);
+    }
+
+    /** Whether an object lists a field. */
+    private static function hasField(\stdClass $node, string $key): bool
+    {
+        return Values::has(Values::get($node, 'properties'), $key);
     }
 
     private static function stringItems(): \stdClass

@@ -56,10 +56,10 @@ final class PackageEvaluationScope
      * that fails, such as a variable that reads itself, fails the evaluation and
      * reads nothing after it. In read it fails only itself.
      *
-     * @param array<string, mixed> $source
+     * @param array<string, mixed>|\stdClass $source
      * @return mixed
      */
-    public function read(array $source)
+    public function read($source)
     {
         return ($this->read)($source);
     }

@@ -20,6 +20,7 @@ final class SchemasConformanceTest extends TestCase
      */
     private static function canonical($value): string
     {
+        if ($value instanceof \JsonSerializable) $value = $value->jsonSerialize();
         if ($value instanceof \stdClass) $value = get_object_vars($value);
         if (is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1))) {
             return '['.implode(',', array_map([self::class, 'canonical'], $value)).']';
@@ -51,15 +52,22 @@ final class SchemasConformanceTest extends TestCase
         return json_decode((string) file_get_contents($path), false, 512, JSON_THROW_ON_ERROR);
     }
 
+    /** What a case that passes answers with: the value itself, unless the case says how it is read. */
+    private static function validatedOf(\stdClass $case)
+    {
+        if (property_exists($case, 'validated')) return $case->validated;
+        return property_exists($case, 'payload') ? $case->payload : $case->value;
+    }
+
     public function testValidationConformance(): void
     {
         $fixture = self::read(__DIR__.'/../conformance/schemas-validation.json');
         self::assertSame('featurevisor.schemas-validation', $fixture->kind);
-        self::assertSame(2, $fixture->schemaVersion);
+        self::assertSame(3, $fixture->schemaVersion);
         self::assertNotEmpty($fixture->cases);
         foreach ($fixture->cases as $case) {
             $datafile = ['schemaVersion' => '4', 'revision' => '1', 'segments' => $case->segments ?? new \stdClass(),
-                'features' => new \stdClass(), 'variables' => new \stdClass(), 'schemas' => $case->schemas];
+                'features' => new \stdClass(), 'variables' => $case->variables ?? new \stdClass(), 'schemas' => $case->schemas];
             $diagnostics = [];
             $f = Featurevisor::createFeaturevisor([
                 'datafile' => json_encode($datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
@@ -82,9 +90,16 @@ final class SchemasConformanceTest extends TestCase
             }
             // Twice, so a compiled schema answers as a fresh one does.
             for ($round = 0; $round < 2; $round++) {
-                $actual = array_map(static fn(Issue $issue): string => self::portable($issue), $schemas->validate($case->schema, $case->value)->issues);
+                $result = $schemas->validate($case->schema, $case->value);
+                $actual = array_map(static fn(Issue $issue): string => self::portable($issue), $result->issues);
                 sort($actual);
                 self::assertSame($expected, $actual, $case->name);
+                if ($result->issues === [] && $case->name !== 'an array is not an object') {
+                    self::assertSame(self::canonical(self::validatedOf($case)), self::canonical($result->value), $case->name.': what validating answers with');
+                }
+            }
+            if (property_exists($case, 'payload')) {
+                self::assertSame(self::canonical($case->payload), self::canonical($schemas->get($case->schema)->withInput($case->value)->payload()), $case->name.': payload');
             }
             // The error diagnostics the case reports, each once, when it gives them.
             if (isset($case->diagnostics)) {
@@ -93,6 +108,7 @@ final class SchemasConformanceTest extends TestCase
                 sort($diagnostics);
                 self::assertSame($wanted, $diagnostics, $case->name);
             }
+            $f->close();
         }
     }
 
@@ -126,23 +142,56 @@ final class SchemasConformanceTest extends TestCase
         }
     }
 
+    /** @return array<string, SchemaHandle> The handles the fixture's members describe, by name. */
+    private static function memberHandles(Schemas $schemas): array
+    {
+        $signUp = $schemas->get('signUp');
+        $business = $signUp->withInput(['accountType' => 'business']);
+        $bank = $schemas->get('payment')->withInput(['method' => 'bank', 'amount' => 5000, 'cardToken' => 'a']);
+        $membership = $schemas->get('membership')->withInput([
+            'accountType' => 'personal', 'companyName' => 'Acme', 'nickname' => '', 'seats' => null, 'password' => '',
+            'billing' => ['city' => 5], 'guests' => [['email' => ' ']],
+        ]);
+        $memberBusiness = $schemas->get('membership')->withInput([
+            'accountType' => 'business', 'companyName' => ' Acme ', 'nickname' => '  ', 'billing' => ['country' => 'nl'], 'guests' => [['email' => ' ']],
+        ]);
+        $booking = $schemas->get('booking');
+        $bookingStreet = $booking->withInput(['street' => 'Markt', 'guests' => [['idType' => 'passport'], []]]);
+        $order = $schemas->get('order');
+        $dutchOrder = $order->withInput(['country' => 'nl', 'payment' => 'giftCard'], ['country' => 'nl', 'depositLimit' => 500]);
+        return [
+            'signUp' => $signUp, 'accountType' => $signUp->field('accountType'), 'displayName' => $signUp->field('displayName'),
+            'taxId' => $signUp->field('taxId'), 'businessTaxId' => $business->field('taxId'), 'newsletter' => $signUp->field('newsletter'),
+            'businessNewsletter' => $business->field('newsletter'), 'business' => $business,
+            'checkout' => $schemas->get('checkout'), 'register' => $schemas->get('register'), 'profile' => $schemas->get('profile'),
+            'delivery' => $schemas->get('delivery'), 'deliveryExpress' => $schemas->get('delivery')->withInput(['country' => 'nl', 'express' => true]),
+            'payment' => $schemas->get('payment'), 'paymentIban' => $schemas->get('payment')->field('iban'),
+            'paymentBank' => $bank, 'paymentBankMethod' => $bank->field('method'),
+            'household' => $schemas->get('household'), 'householdHoliday' => $schemas->get('household')->field('holiday'),
+            'householdMoving' => $schemas->get('household')->withInput(['moving' => true]),
+            'membership' => $membership, 'membershipCompany' => $membership->field('companyName'),
+            'membershipBusiness' => $memberBusiness, 'membershipBusinessCompany' => $memberBusiness->field('companyName'),
+            'membershipGuest' => $memberBusiness->field('guests.0'),
+            'booking' => $booking, 'bookingCheckIn' => $booking->field('checkIn'), 'bookingStreet' => $bookingStreet,
+            'bookingStreetCity' => $bookingStreet->field('city'), 'bookingStreetGuest' => $bookingStreet->field('guests.0'),
+            'subscription' => $schemas->get('subscription'), 'subscriptionReader' => $schemas->get('subscription')->field('readers[]'),
+            'subscriptionNotify' => $schemas->get('subscription')->field('notify'),
+            'order' => $order, 'dutchOrder' => $dutchOrder, 'dutchOrderKind' => $dutchOrder->field('documentKind'),
+        ];
+    }
+
     public function testBuiltDatafileDescribesFieldsAsJavaScriptDoes(): void
     {
         $expected = self::builtDatafile();
         $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
-        $signUp = $schemas->get('signUp');
-        $business = $signUp->withInput(['accountType' => 'business']);
-        $handles = [
-            'signUp' => $signUp, 'accountType' => $signUp->field('accountType'), 'displayName' => $signUp->field('displayName'),
-            'taxId' => $signUp->field('taxId'), 'businessTaxId' => $business->field('taxId'), 'business' => $business,
-            'newsletter' => $signUp->field('newsletter'), 'businessNewsletter' => $business->field('newsletter'),
-            'checkout' => $schemas->get('checkout'), 'register' => $schemas->get('register'), 'profile' => $schemas->get('profile'),
-        ];
         $constraints = static fn(Constraints $value): array => array_filter([
             'required' => $value->required ?: null, 'minLength' => $value->minLength, 'maxLength' => $value->maxLength,
             'min' => $value->min, 'max' => $value->max, 'step' => $value->step, 'multiple' => $value->multiple ?: null,
         ], static fn($item): bool => $item !== null);
         $fields = static fn(array $options): array => array_map(static fn(SchemaOption $option): array => $option->fields, $options);
+        $handles = self::memberHandles($schemas);
+        // The fixture lists every member, so a handle nobody built fails here.
+        self::assertSame(array_keys((array) $expected->members), array_keys($handles));
         foreach ($handles as $name => $handle) {
             $wanted = $expected->members->{$name};
             self::assertSame($wanted->path, $handle->path(), $name);
@@ -159,6 +208,40 @@ final class SchemasConformanceTest extends TestCase
             }
             self::assertSame(self::canonical($wanted->constraints), self::canonical($actualConstraints), $name);
             self::assertSame(self::canonical($wanted->options), self::canonical($actualOptions), $name);
+            self::assertSame($wanted->hash, $handle->hash(), $name.': hash');
+            $dependents = [];
+            foreach ($handle->reads() as $read) $dependents[$read] = $handle->dependents($read);
+            self::assertSame(self::canonical($wanted->dependents), self::canonical($dependents), $name.': dependents');
+            self::assertSame(self::canonical($wanted->progress), self::canonical($handle->progress()), $name.': progress');
+            self::assertSame($wanted->excluded, $handle->excluded(), $name.': excluded');
+            self::assertSame(self::canonical($wanted->startingValues), self::canonical($handle->startingValues()), $name.': startingValues');
+            self::assertSame(self::canonical($wanted->payload), self::canonical($handle->payload()), $name.': payload');
+        }
+    }
+
+    public function testBuiltDatafileStartsFormsAsJavaScriptDoes(): void
+    {
+        $expected = self::builtDatafile();
+        $datafile = (string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($expected->starts as $case) {
+            $handle = self::schemasFor($datafile)->get($case->schema);
+            $saved = property_exists($case, 'saved') ? $case->saved : null;
+            $context = (array) json_decode((string) json_encode($case->context), true);
+            self::assertSame(self::canonical($case->startingValues), self::canonical($handle->startingValues($saved, $context)), $case->schema.' '.json_encode($saved));
+        }
+    }
+
+    public function testBuiltDatafileReadsFormDataAsJavaScriptDoes(): void
+    {
+        $expected = self::builtDatafile();
+        $datafile = (string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($expected->forms as $case) {
+            $handle = self::schemasFor($datafile)->get($case->schema);
+            // As pairs, and as the urlencoded body a browser posts them in.
+            $body = implode('&', array_map(static fn(array $pair): string => urlencode($pair[0]).'='.urlencode($pair[1]), $case->data));
+            $label = $case->schema.' '.$body;
+            self::assertSame(self::canonical($case->value), self::canonical($handle->fromFormData($case->data)), $label);
+            self::assertSame(self::canonical($case->value), self::canonical($handle->fromFormData($body)), $label);
         }
     }
 }

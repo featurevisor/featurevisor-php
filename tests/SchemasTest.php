@@ -142,13 +142,13 @@ final class SchemasTest extends TestCase
             self::fail('parse should throw');
         } catch (ValidationException $error) {
             self::assertSame('signUp', $error->getSchema());
-            self::assertSame('signUp: 2 issues. Value at "username" is required.', $error->getMessage());
+            self::assertSame('signUp: 2 issues. Username is required.', $error->getMessage());
             self::assertSame(['Value at "password" must be at least 8 characters long (got 1).'], $error->flatten()->fieldErrors['password']);
         }
         $flattened = json_encode($schemas->validate('signUp', self::VALID)->flatten());
         self::assertSame('{"formErrors":[],"fieldErrors":{}}', $flattened);
         $issue = json_decode((string) json_encode($schemas->validate('signUp', ['password' => 'long enough'])->issues[0]), true);
-        self::assertSame(['message' => 'Value at "username" is required.', 'path' => ['username'], 'code' => 'required',
+        self::assertSame(['message' => 'Username is required.', 'path' => ['username'], 'code' => 'required',
             'params' => ['key' => 'username', 'title' => 'Username'], 'schema' => 'signUp'], $issue);
     }
 

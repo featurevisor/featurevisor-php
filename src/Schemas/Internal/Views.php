@@ -5,18 +5,26 @@ namespace Featurevisor\Schemas\Internal;
 use Closure;
 
 /**
- * What a handle's members describe with an input: rules with every matching mutation applied, at every depth.
+ * What a handle's members describe: rules with every matching mutation applied at every depth, the
+ * fields a form's rules read, what to validate again when one changes, and what a form has yet to fill.
  *
  * @internal
  */
 final class Views
 {
     /**
-     * Applies a node's mutations whose conditions match the value at it, in the schema's
-     * package evaluation. A node whose mutations cannot be applied stays as it is, since a view
-     * describes a form and validating reports the failure. In a validation, failClosed, a
-     * condition that fails is thrown on instead, so the walk stops: the value fails closed, and
-     * nothing words issues the caller never gets.
+     * The schemas a node of a view came through, whose references resolveTree put it in place of.
+     *
+     * @var \WeakMap<\stdClass, array<int, string>>|null
+     */
+    private static ?\WeakMap $inlined = null;
+
+    /**
+     * Applies a node's mutations whose conditions match the value at it, in the schema's package
+     * evaluation. A node whose mutations cannot be applied stays as it is, since a view describes a
+     * form and validating reports the failure. In a validation, failClosed, a condition that fails is
+     * thrown on instead, so the walk stops: the value fails closed, and nothing words issues the
+     * caller never gets.
      */
     public static function adjuster(Closure $match, bool $failClosed = false): Closure
     {
@@ -36,63 +44,270 @@ final class Views
         };
     }
 
+    /**
+     * An adjuster that asks once for each node and value. Every field of a form walks from the schema's
+     * root, so without it each would match all the root's mutations again. `$known` is what a view's
+     * handles share, until the datafile or the context changes.
+     */
+    public static function adjustOnce(Closure $adjust, \WeakMap $known): Closure
+    {
+        return static function ($node, $value) use ($adjust, $known) {
+            if (!$node instanceof \stdClass || !Values::has($node, 'mutations')) return $node;
+            $key = self::valueKey($value);
+            $byValue = $known[$node] ?? [];
+            if (!isset($byValue[$key])) {
+                // The value is kept with its answer, so the id that names it stays its own.
+                $byValue[$key] = [$value, $adjust($node, $value)];
+                $known[$node] = $byValue;
+            }
+            return $byValue[$key][1];
+        };
+    }
+
+    /** What names a value among others: an object by itself, any other value by what it is. */
+    private static function valueKey($value): string
+    {
+        if (is_object($value)) return 'o'.spl_object_id($value);
+        if (is_array($value)) return 'a'.md5(serialize($value));
+        return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
+    }
+
+    /** Applies the mutations that always apply, for what describes a schema without an input. */
+    public static function always(): Closure
+    {
+        static $always = null;
+        return $always ??= self::adjuster(static fn($conditions): bool => $conditions === '*');
+    }
+
+    /** Whether a schema has mutations that always apply, at any depth, which the build could not apply itself. */
+    public static function alwaysChanges($node, Store $resolver): bool
+    {
+        return self::someNode($node, $resolver, static function (\stdClass $each): bool {
+            $mutations = Values::get($each, 'mutations');
+            if (!Values::isList($mutations)) return false;
+            foreach ($mutations as $mutation) {
+                if ($mutation instanceof \stdClass && Values::get($mutation, 'conditions') === '*') return true;
+            }
+            return false;
+        });
+    }
+
+    /**
+     * A node's children: each property with its key, the items and an open object's values with `[]`
+     * and `*`, and each `oneOf` branch with none.
+     *
+     * @return array<int, array{0: mixed, 1: string|null, 2: string|null}>
+     */
+    private static function childrenOf(\stdClass $node): array
+    {
+        $children = [];
+        $properties = Values::get($node, 'properties');
+        if ($properties instanceof \stdClass) {
+            foreach (get_object_vars($properties) as $key => $child) $children[] = [$child, (string) $key, null];
+        }
+        if (Values::get($node, 'items') instanceof \stdClass) $children[] = [$node->items, null, '[]'];
+        if (Values::get($node, 'additionalProperties') instanceof \stdClass) $children[] = [$node->additionalProperties, null, '*'];
+        $branches = Values::get($node, 'oneOf');
+        if (Values::isList($branches)) {
+            foreach ($branches as $branch) $children[] = [$branch, null, null];
+        }
+        return $children;
+    }
+
+    /** A copy of a node with each child mapped, as childrenOf lists them. */
     private static function mapChildren(\stdClass $node, Closure $map): \stdClass
     {
         $copy = clone $node;
         $properties = Values::get($node, 'properties');
         if ($properties instanceof \stdClass) {
             $mapped = new \stdClass();
-            foreach (Values::entries($properties) as $key => $child) $mapped->{$key} = $map($child, $key, false);
+            foreach (get_object_vars($properties) as $key => $child) $mapped->{(string) $key} = $map($child, (string) $key, null);
             $copy->properties = $mapped;
         }
-        if (Values::get($node, 'items') instanceof \stdClass) $copy->items = $map($node->items, null, true);
-        if (Values::get($node, 'additionalProperties') instanceof \stdClass) $copy->additionalProperties = $map($node->additionalProperties, null, true);
-        if (Values::isList(Values::get($node, 'oneOf'))) $copy->oneOf = array_map(static fn($branch) => $map($branch, null, false), $node->oneOf);
+        if (Values::get($node, 'items') instanceof \stdClass) $copy->items = $map($node->items, null, '[]');
+        if (Values::get($node, 'additionalProperties') instanceof \stdClass) $copy->additionalProperties = $map($node->additionalProperties, null, '*');
+        $branches = Values::get($node, 'oneOf');
+        if (Values::isList($branches)) $copy->oneOf = array_map(static fn($branch) => $map($branch, null, null), $branches);
         return $copy;
     }
 
     /**
-     * A node's subtree for a value, with the matching mutations applied at every
-     * node for the value there. References are inlined, so each use of a schema
-     * resolves for its own value. Items and an open object's values resolve for
-     * no value, since each is its own.
+     * The keys of the schemas a node references, one through another and through a nullable one's
+     * branch, in a view or outside one.
+     *
+     * @param mixed $node
+     * @return array<int, string>
+     */
+    public static function referencesOf($node, Store $resolver): array
+    {
+        if (!$node instanceof \stdClass) return [];
+        $branches = Values::get($node, 'oneOf');
+        if (Values::isList($branches)) {
+            $others = array_values(array_filter($branches, static fn($branch): bool => !(Values::has($branch, 'const') && $branch->const === null)));
+            return count($others) === 1 ? self::referencesOf($others[0], $resolver) : [];
+        }
+        $keys = self::$inlined !== null && isset(self::$inlined[$node]) ? self::$inlined[$node] : [];
+        for ($current = $node; $current instanceof \stdClass && is_string(Values::get($current, 'schema')) && !in_array($current->schema, $keys, true); $current = Engine::referenceOf($current, $resolver)) {
+            $keys[] = $current->schema;
+        }
+        return $keys;
+    }
+
+    /**
+     * A node's subtree for a value, with the matching mutations applied at every node for the value
+     * there, and what its keywords read in their place. References are inlined, so each use of a
+     * schema, such as a billing and a shipping address, resolves for its own value. Items and the
+     * values of an open object resolve for no value, since each is its own, and keep every variant to
+     * choose from, as a node does outside a view.
      *
      * @param mixed $node
      * @param mixed $value
      * @param array<int, string> $seen
      * @return mixed
      */
-    public static function resolveTree($node, $value, Closure $adjust, Store $resolver, array $seen = [])
+    public static function resolveTree($node, $value, Closure $adjust, Store $resolver, ?Closure $read = null, $around = null, bool $open = false, array $seen = [])
     {
-        $current = $adjust($node, $value);
-        if (!$current instanceof \stdClass) return $current;
-
+        $adjusted = $adjust($node, $value);
+        if (!$adjusted instanceof \stdClass) return $adjusted;
+        $current = $read !== null && (Keywords::readKeywords($adjusted) !== [] || Keywords::isDefaultRead($adjusted))
+            ? Keywords::describeNode($adjusted, $read, $around)
+            : $adjusted;
         $key = Values::get($current, 'schema');
+        $variant = $open || is_string($key) ? null : Variants::variantFor($current, $value, $resolver);
+        if ($variant !== null) return self::resolveTree($variant, $value, $adjust, $resolver, $read, $around, $open, $seen);
         if (!is_string($key)) {
-            return self::mapChildren($current, static function ($child, ?string $name, bool $many) use ($value, $adjust, $resolver, $seen) {
-                if ($many) {
-                    $childValue = null;
-                } elseif ($name !== null) {
-                    $childValue = $value instanceof \stdClass && property_exists($value, $name) ? $value->{$name} : null;
-                } else {
-                    $childValue = $value;
-                }
-                return self::resolveTree($child, $childValue, $adjust, $resolver, $seen);
+            // What the value's own keys bring is required of it as any key is.
+            if (Values::get($current, 'dependentRequired') instanceof \stdClass) {
+                $current = Values::assign($current, (object) ['required' => array_map('strval', array_keys(Engine::requiredKeys($current, $value)))]);
+            }
+            return self::mapChildren($current, static function ($child, ?string $name, ?string $many) use ($value, $adjust, $resolver, $read, $around, $open, $seen) {
+                return self::resolveTree(
+                    $child,
+                    $many !== null ? Values::absent() : ($name !== null ? Values::child($value, $name) : $value),
+                    $adjust,
+                    $resolver,
+                    $read,
+                    // A field's and an open value's is this object. An item's is the one around its list.
+                    $name !== null || $many === '*' ? $value : $around,
+                    $open || $many !== null,
+                    $seen
+                );
             });
         }
-        $target = in_array($key, $seen, true) ? null : $resolver->node($key);
+        $target = in_array($key, $seen, true) ? null : Engine::referenceOf($current, $resolver);
         if ($target === null) return $current;
-
-        $inner = self::resolveTree($target, $value, $adjust, $resolver, [...$seen, $key]);
+        $inner = self::resolveTree($target, $value, $adjust, $resolver, $read, $around, $open, [...$seen, $key]);
         if (!$inner instanceof \stdClass) return $inner;
         // The reference's own annotations win over the referenced schema's, as they do outside a view.
-        $merged = clone $inner;
-        $merged->annotations = (object) array_replace(Values::entries(Values::get($inner, 'annotations')), Values::entries(Values::get($current, 'annotations')));
-        return $merged;
+        $found = Values::assign($inner, (object) ['annotations' => Values::assign(Values::get($inner, 'annotations'), Values::get($current, 'annotations'))]);
+        self::$inlined ??= new \WeakMap();
+        self::$inlined[$found] = [$key, ...(self::$inlined[$inner] ?? [])];
+        return $found;
+    }
+
+    /** Whether a value a mutation writes holds a keyword that reads, at any depth. */
+    private static function writesReads($value, int $depth = 0): bool
+    {
+        if ($depth > Engine::MAX_REFERENCE_DEPTH) return false;
+        if (is_array($value)) {
+            foreach ($value as $item) {
+                if (self::writesReads($item, $depth + 1)) return true;
+            }
+            return false;
+        }
+        if (!$value instanceof \stdClass) return false;
+        if (Keywords::readKeywords($value) !== [] || Keywords::isDefaultRead($value)) return true;
+        foreach (get_object_vars($value) as $item) {
+            if (self::writesReads($item, $depth + 1)) return true;
+        }
+        return false;
+    }
+
+    /** Whether a mutation's operation can leave a keyword that reads: one it writes, or one in a node it writes. */
+    private static function operationReads($operation): bool
+    {
+        if (!$operation instanceof \stdClass) return false;
+        $path = Values::get($operation, 'path');
+        $value = Values::get($operation, 'value');
+        $last = Values::isList($path) && $path !== [] ? $path[count($path) - 1] : null;
+        return self::writesReads($value)
+            || ($value instanceof \stdClass && (in_array($last, Keywords::READ, true) || $last === 'default'))
+            || ($last === 'annotations' && $value instanceof \stdClass && Keywords::isDefaultRead((object) ['annotations' => $value]));
     }
 
     /**
-     * A copy of values with a value at a path, so the fields around it read as they will.
+     * Whether a test holds for a node or any under it, at any depth and through references.
+     *
+     * @param mixed $node
+     * @param array<int, string> $seen
+     */
+    public static function someNode($node, Store $resolver, Closure $test, array &$seen = []): bool
+    {
+        if (!$node instanceof \stdClass) return false;
+        if ($test($node)) return true;
+        $key = Values::get($node, 'schema');
+        if (is_string($key) && !in_array($key, $seen, true)) {
+            $seen[] = $key;
+            if (self::someNode(Engine::referenceOf($node, $resolver), $resolver, $test, $seen)) return true;
+        }
+        foreach (self::childrenOf($node) as [$child]) {
+            if (self::someNode($child, $resolver, $test, $seen)) return true;
+        }
+        return false;
+    }
+
+    /** Whether a node's own keywords or `default` are read, or can be once one of its mutations matches. */
+    private static function holdsReads(\stdClass $node): bool
+    {
+        if (Keywords::readKeywords($node) !== [] || Keywords::isDefaultRead($node)) return true;
+        $mutations = Values::get($node, 'mutations');
+        if (!Values::isList($mutations)) return false;
+        foreach ($mutations as $mutation) {
+            $operations = Values::get($mutation, 'operations');
+            if (!Values::isList($operations)) continue;
+            foreach ($operations as $operation) {
+                if (self::operationReads($operation)) return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether any keyword of a node, at any depth and through references, or any `default` beside them,
+     * is read rather than written, or can be once a mutation matches, so what describes the node
+     * depends on the context.
+     *
+     * @param mixed $node
+     */
+    public static function readsValues($node, Store $resolver): bool
+    {
+        return self::someNode($node, $resolver, static fn(\stdClass $each): bool => self::holdsReads($each));
+    }
+
+    /**
+     * Whether a node's answers follow the context, at any depth and through references: through what
+     * its keywords read, or through a condition of its mutations or issues that reads more than the
+     * value validated.
+     *
+     * @param mixed $node
+     */
+    public static function followsContext($node, Store $resolver): bool
+    {
+        return self::someNode($node, $resolver, static function (\stdClass $each): bool {
+            if (self::holdsReads($each)) return true;
+            foreach (['mutations', 'issues'] as $list) {
+                $entries = Values::get($each, $list);
+                if (!Values::isList($entries)) continue;
+                foreach ($entries as $entry) {
+                    if ($entry instanceof \stdClass && Engine::readsOutside(Values::get($entry, 'conditions'))) return true;
+                }
+            }
+            return false;
+        });
+    }
+
+    /**
+     * A copy of values with a value at a path, so the fields around it read as they will. `[]` and `*` name no one place.
      *
      * @param mixed $values
      * @param array<int, PathStep> $steps
@@ -105,53 +320,40 @@ final class Views
         $step = $steps[0];
         $rest = array_slice($steps, 1);
         if ($step->kind === PathStep::KEY) {
-            $copy = $values instanceof \stdClass ? clone $values : new \stdClass();
+            $copy = Values::assign($values);
             $key = (string) $step->key;
-            $copy->{$key} = self::place(property_exists($copy, $key) ? $copy->{$key} : null, $rest, $value);
+            $held = Values::child($values, $key);
+            $copy->{$key} = self::place($held, $rest, $value);
             return $copy;
         }
         if ($step->kind === PathStep::INDEX) {
-            $list = Values::isList($values) ? $values : [];
+            $list = is_array($values) && Values::isList($values) ? $values : [];
             $index = (int) $step->index;
             for ($fill = count($list); $fill < $index; $fill++) $list[] = null;
-            $list[$index] = self::place($list[$index] ?? null, $rest, $value);
+            $list[$index] = self::place($list[$index] ?? Values::absent(), $rest, $value);
             return $list;
         }
         return $values;
     }
 
-    /**
-     * Calls back with the input paths conditions read, in input and valueFrom, through every group.
-     *
-     * @param mixed $conditions
-     */
-    public static function inputsOf($conditions, Closure $found): void
+    /** A field path joined as readsOf writes them: dots between keys. */
+    private static function joinRead(string $at, string $path): string
     {
-        if (is_string($conditions)) {
-            $text = trim($conditions);
-            if ($text === '' || strpos('{["', $text[0]) === false) return;
-            try {
-                $conditions = json_decode($text, false, 512, JSON_THROW_ON_ERROR);
-            } catch (\JsonException $error) {
-                return;
-            }
-        }
-        if (Values::isList($conditions)) {
-            foreach ($conditions as $item) self::inputsOf($item, $found);
-            return;
-        }
-        if (!$conditions instanceof \stdClass) return;
-        $input = Values::get($conditions, 'input');
-        if (is_string($input)) $found($input);
-        $source = Values::get($conditions, 'valueFrom');
-        $fromInput = Values::get($source, 'input');
-        if (is_string($fromInput)) $found($fromInput);
-        foreach (['and', 'or', 'not'] as $group) self::inputsOf(Values::get($conditions, $group), $found);
+        return $at === '' ? $path : $at.'.'.$path;
+    }
+
+    /** A path relative to a node, which may be the node's own or start at its items, joined to the node's. */
+    private static function placed(string $at, string $path): string
+    {
+        if ($path === '') return $at;
+        return $path[0] === '[' ? $at.$path : self::joinRead($at, $path);
     }
 
     /**
-     * The fields, relative to a node, that the conditions of its mutations and
-     * issues read, at any depth and through references, as field takes paths.
+     * The fields, relative to a node, that its rules read beside the one they judge: those the
+     * conditions of its mutations and issues name, those that bring others through `dependentRequired`,
+     * and those a keyword looks up its value by, at any depth and through references, as `field` takes
+     * paths: `accountType`, `address.country` or `items[].room`.
      *
      * @param mixed $node
      * @return array<int, string>
@@ -159,30 +361,428 @@ final class Views
     public static function readsOf($node, Store $resolver): array
     {
         $reads = [];
-        $join = static fn(string $at, string $path): string => $at === '' ? $path : $at.'.'.$path;
-        $visit = static function ($current, string $at, array $seen) use (&$visit, &$reads, $join, $resolver): void {
+        $add = static function (string $read) use (&$reads): void {
+            if (!in_array($read, $reads, true)) $reads[] = $read;
+        };
+        $visit = static function ($current, string $at, array $seen, ?string $owner) use (&$visit, $add, $resolver): void {
             if (!$current instanceof \stdClass) return;
+            // A lookup's key is a field beside this one, which nothing names from the field itself.
+            if ($owner !== null) {
+                foreach (Keywords::readKeywords($current) as $keyword) {
+                    Keywords::inputsOfSource($current->{$keyword}, static function (string $path) use ($add, $owner): void {
+                        $add(self::joinRead($owner, $path));
+                    });
+                }
+            }
             foreach (['mutations', 'issues'] as $list) {
                 $entries = Values::get($current, $list);
                 if (!Values::isList($entries)) continue;
                 foreach ($entries as $entry) {
-                    self::inputsOf(Values::get($entry, 'conditions'), static function (string $path) use (&$reads, $join, $at): void {
-                        if (!in_array($join($at, $path), $reads, true)) $reads[] = $join($at, $path);
+                    Engine::inputsOf($entry instanceof \stdClass ? Values::get($entry, 'conditions') : null, static function (string $path) use ($add, $at): void {
+                        $add(self::joinRead($at, $path));
                     });
                 }
             }
-            $key = Values::get($current, 'schema');
-            if (is_string($key) && !in_array($key, $seen, true)) {
-                $visit($resolver->node($key), $at, [...$seen, $key]);
+            // What a mutation writes reads once it matches, as what the node holds does.
+            foreach (self::writesOf($current, $resolver) as $write) {
+                $written = $write['written'];
+                $visit($written['part'], self::placed($at, $written['at']), $seen, self::ownerOf($at, $written, $owner));
             }
-            foreach (Values::entries(Values::get($current, 'properties')) as $name => $child) $visit($child, $join($at, $name), $seen);
-            if (Values::has($current, 'items')) $visit($current->items, $at.'[]', $seen);
-            if (Values::has($current, 'additionalProperties')) $visit($current->additionalProperties, $join($at, '*'), $seen);
-            if (Values::isList(Values::get($current, 'oneOf'))) {
-                foreach ($current->oneOf as $branch) $visit($branch, $at, $seen);
+            // What tells variants apart is read, to know which fields there are.
+            $variants = Variants::of($current, $resolver);
+            if ($variants !== null) $add(self::joinRead($at, $variants['key']));
+            // A key that brings others is read, to know whether they are required.
+            $dependent = Values::get($current, 'dependentRequired');
+            if ($dependent instanceof \stdClass) {
+                foreach (Values::keys($dependent) as $trigger) $add(self::joinRead($at, $trigger));
+            }
+            $key = Values::get($current, 'schema');
+            if (is_string($key) && !in_array($key, $seen, true)) $visit(Engine::referenceOf($current, $resolver), $at, [...$seen, $key], $owner);
+            foreach (self::childrenOf($current) as [$child, $name, $many]) {
+                $visit(
+                    $child,
+                    $name !== null ? self::joinRead($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? self::joinRead($at, $many) : $at)),
+                    $seen,
+                    $name !== null || $many === '*' ? $at : $owner
+                );
             }
         };
-        $visit($node, '', []);
+        $visit($node, '', [], null);
         return $reads;
+    }
+
+    /**
+     * Follows an operation's path through `properties`, `items` and references to the field it writes into.
+     *
+     * @return array{at: string, owner: string|null, before: mixed, rest: array<int, mixed>, part: mixed, past: array<int, array{at: string, node: \stdClass}>}
+     */
+    private static function writtenBy(\stdClass $operation, \stdClass $node, Store $resolver): array
+    {
+        $path = $operation->path;
+        $at = '';
+        $owner = null;
+        $before = $node;
+        $index = 0;
+        $past = [];
+        while ($index < count($path)) {
+            $next = $path[$index + 1] ?? null;
+            $passed = [];
+            for ($each = $before; $each instanceof \stdClass && is_string(Values::get($each, 'schema'));) {
+                $each = Engine::referenceOf($each, $resolver);
+                if (!$each instanceof \stdClass || in_array($each, $passed, true)) break;
+                $passed[] = $each;
+                $past[] = ['at' => $at, 'node' => $each];
+            }
+            $before = Engine::followNode($before, $resolver);
+            if ($path[$index] === 'properties' && is_string($next)) {
+                $owner = $at;
+                $at = self::placed($at, $next);
+                $before = Values::get(Values::get($before, 'properties'), $next);
+                $index += 2;
+            } elseif ($path[$index] === 'items') {
+                $at .= '[]';
+                $before = Values::get($before, 'items');
+                $index += 1;
+            } elseif ($path[$index] === 'oneOf' && is_int($next)) {
+                // A branch's fields sit where the node's do.
+                $branches = Values::get($before, 'oneOf');
+                $before = Values::isList($branches) ? ($branches[$next] ?? null) : null;
+                $index += 2;
+            } else {
+                break;
+            }
+        }
+        $rest = array_slice($path, $index);
+        $part = Values::get($operation, 'value');
+        for ($step = count($rest) - 1; $step >= 0; $step--) {
+            $key = $rest[$step];
+            $part = is_string($key) ? (object) [$key => $part] : [$part];
+        }
+        return ['at' => $at, 'owner' => $owner, 'before' => $before, 'rest' => $rest, 'part' => $part, 'past' => $past];
+    }
+
+    /**
+     * Every operation of a node's mutations, with its mutation and what it writes.
+     *
+     * @return array<int, array{mutation: \stdClass, operation: \stdClass, written: array<string, mixed>}>
+     */
+    public static function writesOf(\stdClass $node, Store $resolver): array
+    {
+        $writes = [];
+        $mutations = Values::get($node, 'mutations');
+        if (!Values::isList($mutations)) return $writes;
+        foreach ($mutations as $mutation) {
+            $operations = Values::get($mutation, 'operations');
+            if (!$mutation instanceof \stdClass || !Values::isList($operations)) continue;
+            foreach ($operations as $operation) {
+                if ($operation instanceof \stdClass && Values::isList(Values::get($operation, 'path'))) {
+                    $writes[] = ['mutation' => $mutation, 'operation' => $operation, 'written' => self::writtenBy($operation, $node, $resolver)];
+                }
+            }
+        }
+        return $writes;
+    }
+
+    /** The object around the field an operation writes into, whose fields a lookup there reads. */
+    private static function ownerOf(string $at, array $written, ?string $owner): ?string
+    {
+        return $written['owner'] === null ? $owner : self::placed($at, $written['owner']);
+    }
+
+    /**
+     * The names a value lists, a string, strings, or the lists of a map, for a change to what is required.
+     *
+     * @param mixed $value
+     * @param array<int, string> $into
+     */
+    private static function namesIn($value, array &$into, int $depth = 0): void
+    {
+        if (is_string($value)) {
+            if (!in_array($value, $into, true)) $into[] = $value;
+        } elseif ($depth > Engine::MAX_REFERENCE_DEPTH) {
+            return;
+        } elseif (is_array($value)) {
+            foreach ($value as $item) self::namesIn($item, $into, $depth + 1);
+        } elseif ($value instanceof \stdClass) {
+            foreach (get_object_vars($value) as $item) self::namesIn($item, $into, $depth + 1);
+        }
+    }
+
+    /**
+     * The fields, relative to a node, that one of its mutation's operations changes: the field it writes
+     * into, or for a change to what that object requires, every field it names. One that sets or removes
+     * a whole list changes every field the list can hold too, whether the node, another mutation or a
+     * schema it reaches into put it there. A change to `messages` changes no rule.
+     *
+     * @param array<string, mixed> $written
+     * @return array<int, string>
+     */
+    private static function changedFields(\stdClass $operation, array $written, Closure $listed, Store $resolver): array
+    {
+        $keyword = $written['rest'][0] ?? null;
+        $at = $written['at'];
+        if ($keyword === 'required' || $keyword === 'dependentRequired') {
+            $names = [];
+            self::namesIn(Values::get($operation, 'value'), $names);
+            $op = Values::get($operation, 'op');
+            if ($op === 'set' || $op === 'remove') {
+                self::namesIn(Values::get($written['before'], $keyword), $names);
+                foreach ($listed($at, $keyword) as $other) self::namesIn($other, $names);
+                // A change to one use of a schema comes after the schema's own, so it undoes those too.
+                foreach ($written['past'] as $past) {
+                    foreach (self::writesOf($past['node'], $resolver) as $write) {
+                        if (self::placed($past['at'], $write['written']['at']) === $at && ($write['written']['rest'][0] ?? null) === $keyword) {
+                            self::namesIn(Values::get($write['operation'], 'value'), $names);
+                        }
+                    }
+                }
+            }
+            return array_map(static fn(string $name): string => self::placed($at, $name), $names);
+        }
+        return $at !== '' ? [$at] : [];
+    }
+
+    /**
+     * Which fields, relative to a node, to validate again when another changes: for each field the
+     * conditions of a mutation or an issue entry read, at any depth and through references, the fields
+     * that mutation changes and the field that entry reports at, whether its conditions match now or
+     * not, as `readsOf` writes paths. An entry's `params` read too, since its message words what they
+     * read. An entry also waits while a field it reads is malformed, so what can change that field's
+     * rules changes the entry's answer, and any rule reads an excluded field as absent.
+     *
+     * @param mixed $node
+     * @return array<string, array<int, string>>
+     */
+    public static function dependentsOf($node, Store $resolver): array
+    {
+        $index = [];
+        $entries = [];
+        // The fields whose exclusion a field decides, by that field.
+        $hides = [];
+        $add = static function (string $read, string $target) use (&$index): void {
+            if ($target === '' || $target === $read) return;
+            if (!isset($index[$read])) $index[$read] = [$target];
+            elseif (!in_array($target, $index[$read], true)) $index[$read][] = $target;
+        };
+        $visit = static function ($current, string $at, array $seen, ?string $owner) use (&$visit, $add, &$entries, &$hides, $resolver): void {
+            if (!$current instanceof \stdClass) return;
+            if ($owner !== null) {
+                foreach (Keywords::readKeywords($current) as $keyword) {
+                    Keywords::inputsOfSource($current->{$keyword}, static function (string $path) use ($add, $owner, $at): void {
+                        $add(self::joinRead($owner, $path), $at);
+                    });
+                }
+            }
+            $writes = self::writesOf($current, $resolver);
+            $listed = static function (string $field, string $keyword) use ($writes): array {
+                $values = [];
+                foreach ($writes as $write) {
+                    if ($write['written']['at'] === $field && ($write['written']['rest'][0] ?? null) === $keyword) $values[] = Values::get($write['operation'], 'value');
+                }
+                return $values;
+            };
+            foreach ($writes as $write) {
+                $written = $write['written'];
+                $fields = self::changedFields($write['operation'], $written, $listed, $resolver);
+                // A field written whole is excluded, or not, as what is written says.
+                $excludes = $written['rest'] === [] || Values::has($written['part'], 'excluded');
+                Engine::inputsOf(Values::get($write['mutation'], 'conditions'), static function (string $path) use ($fields, $add, $at, $excludes, &$hides): void {
+                    foreach ($fields as $field) {
+                        $add(self::joinRead($at, $path), self::placed($at, $field));
+                        if ($excludes) $hides[] = ['by' => self::joinRead($at, $path), 'field' => self::placed($at, $field)];
+                    }
+                });
+                // What it writes reads once the mutation matches, as what the node holds does.
+                $visit($written['part'], self::placed($at, $written['at']), $seen, self::ownerOf($at, $written, $owner));
+            }
+            $issues = Values::get($current, 'issues');
+            if (Values::isList($issues)) {
+                foreach ($issues as $entry) {
+                    if (!$entry instanceof \stdClass) continue;
+                    $path = Values::get($entry, 'path');
+                    $target = is_string($path) ? self::joinRead($at, $path) : $at;
+                    $reads = [];
+                    Engine::inputsOf(Values::get($entry, 'conditions'), static function (string $read) use (&$reads, $at): void {
+                        $reads[] = self::joinRead($at, $read);
+                    });
+                    $params = Values::get($entry, 'params');
+                    if ($params instanceof \stdClass) {
+                        foreach (get_object_vars($params) as $param) {
+                            Keywords::inputsOfSource($param, static function (string $read) use (&$reads, $at): void {
+                                $reads[] = self::joinRead($at, $read);
+                            });
+                        }
+                    }
+                    $entries[] = ['reads' => $reads, 'target' => $target];
+                }
+            }
+            // Choosing another variant takes away the fields of the one before.
+            $variants = Variants::of($current, $resolver);
+            if ($variants !== null) {
+                $by = self::joinRead($at, $variants['key']);
+                foreach ($variants['branches'] as $branch) {
+                    foreach (Values::keys(Values::get($branch['node'], 'properties')) as $name) {
+                        $add($by, self::joinRead($at, $name));
+                        if ($name !== $variants['key']) $hides[] = ['by' => $by, 'field' => self::joinRead($at, $name)];
+                    }
+                }
+            }
+            $dependent = Values::get($current, 'dependentRequired');
+            if ($dependent instanceof \stdClass) {
+                foreach (get_object_vars($dependent) as $trigger => $brings) {
+                    $names = [];
+                    self::namesIn($brings, $names);
+                    foreach ($names as $name) $add(self::joinRead($at, (string) $trigger), self::joinRead($at, $name));
+                }
+            }
+            $key = Values::get($current, 'schema');
+            if (is_string($key) && !in_array($key, $seen, true)) $visit(Engine::referenceOf($current, $resolver), $at, [...$seen, $key], $owner);
+            foreach (self::childrenOf($current) as [$child, $name, $many]) {
+                $visit(
+                    $child,
+                    $name !== null ? self::joinRead($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? self::joinRead($at, $many) : $at)),
+                    $seen,
+                    $name !== null || $many === '*' ? $at : $owner
+                );
+            }
+        };
+        $visit($node, '', [], null);
+        // Entries judge no shape themselves, so one pass over what the rest can change is enough.
+        $shaped = array_map('strval', array_keys($index));
+        foreach ($entries as $entry) {
+            foreach ($entry['reads'] as $read) $add($read, $entry['target']);
+            foreach ($shaped as $changed) {
+                foreach ($index[$changed] as $field) {
+                    if (in_array($field, $entry['reads'], true)) {
+                        $add($changed, $entry['target']);
+                        break;
+                    }
+                }
+            }
+        }
+        // Rules read an excluded field as absent, so what decides that decides what they answer too,
+        // through as many fields as exclude one another in turn.
+        $size = static function () use (&$index): int {
+            $sum = 0;
+            foreach ($index as $fields) $sum += count($fields);
+            return $sum;
+        };
+        for ($before = -1; $hides !== [] && $before !== $size();) {
+            $before = $size();
+            foreach ($hides as $hide) {
+                $by = $hide['by'];
+                $field = $hide['field'];
+                foreach (array_map('strval', array_keys($index)) as $read) {
+                    if ($read === $field || str_starts_with($read, $field.'.') || str_starts_with($read, $field.'[]')) {
+                        foreach ($index[$read] as $target) $add($by, $target);
+                    }
+                }
+            }
+        }
+        return $index;
+    }
+
+    /**
+     * A path as readsOf writes it, with `[]` for every index, and the indexes it held in order.
+     *
+     * @param array<int, PathStep> $steps
+     * @return array{path: string, indexes: array<int, int>}
+     */
+    public static function canonicalRead(array $steps): array
+    {
+        $path = '';
+        $indexes = [];
+        foreach ($steps as $step) {
+            if ($step->kind === PathStep::KEY) {
+                $path = self::joinRead($path, (string) $step->key);
+            } elseif ($step->kind === PathStep::VALUES) {
+                $path = self::joinRead($path, '*');
+            } else {
+                $path .= '[]';
+                if ($step->kind === PathStep::INDEX) $indexes[] = (int) $step->index;
+            }
+        }
+        return ['path' => $path, 'indexes' => $indexes];
+    }
+
+    /**
+     * A dependent's path for a form library, with the indexes of the field that changed where the two
+     * share a list, so a row's dependents are that row's: `items[].price` for `items.2.room` is
+     * `items.2.price`. A list they do not share keeps `[]`.
+     *
+     * @param array<int, int> $indexes
+     */
+    public static function placeIndexes(string $dependent, string $changed, array $indexes): string
+    {
+        $parts = explode('[]', $dependent);
+        $changedParts = explode('[]', $changed);
+        $out = $parts[0];
+        for ($list = 1; $list < count($parts); $list++) {
+            // The same list in both, reached by the same fields, and an index the change names.
+            $shared = $list - 1 < count($indexes)
+                && implode('[]', array_slice($parts, 0, $list)) === implode('[]', array_slice($changedParts, 0, $list));
+            if (!$shared) return $out.'[]'.implode('[]', array_slice($parts, $list));
+            $out = ($out !== '' ? $out.'.' : '').$indexes[$list - 1].$parts[$list];
+        }
+        return $out;
+    }
+
+    /**
+     * The fields required now in a value, by dots with each row's index, with each node's matching
+     * mutations applied for the value at it, inside the objects and rows the value holds, and those of
+     * them without a value.
+     *
+     * @param mixed $node
+     * @param mixed $value
+     * @return array{required: array<int, string>, missing: array<int, string>}
+     */
+    public static function progressOf($node, $value, Closure $adjust, Store $resolver): array
+    {
+        $required = [];
+        $missing = [];
+        $visit = static function ($current, string $at, $value, array $seen) use (&$visit, &$required, &$missing, $adjust, $resolver): void {
+            $resolved = $adjust($current, $value);
+            $followed = $seen;
+            while ($resolved instanceof \stdClass && is_string(Values::get($resolved, 'schema'))) {
+                $key = $resolved->schema;
+                if (in_array($key, $followed, true)) return;
+                $followed[] = $key;
+                $resolved = $adjust(Engine::referenceOf($resolved, $resolver), $value);
+            }
+            if (!$resolved instanceof \stdClass) return;
+            // The variant the value says it is, or the branch that takes it, such as a nullable object's.
+            $branch = Variants::variantFor($resolved, $value, $resolver);
+            if ($branch === null && Values::isList(Values::get($resolved, 'oneOf'))) $branch = Engine::soleBranch($resolved, $value, $resolver);
+            if ($branch !== null) {
+                $visit($branch, $at, $value, $followed);
+                return;
+            }
+            if (is_array($value)) {
+                $items = Values::get($resolved, 'items');
+                if ($items === null || !Values::isList($value)) return;
+                foreach ($value as $index => $item) $visit($items, self::joinRead($at, (string) $index), $item, $followed);
+                return;
+            }
+            if (!$value instanceof \stdClass) return;
+            $properties = Values::get($resolved, 'properties');
+            $properties = $properties instanceof \stdClass ? $properties : null;
+            foreach (Engine::requiredKeys($resolved, $value) as $name => $trigger) {
+                $name = (string) $name;
+                if (Values::get(Values::get($properties, $name), 'excluded') === true) continue;
+                $path = self::joinRead($at, $name);
+                $required[] = $path;
+                if (!property_exists($value, $name)) $missing[] = $path;
+            }
+            if ($properties !== null) {
+                // In name order, which every SDK can follow whatever its maps keep.
+                $names = Values::keys($properties);
+                sort($names, SORT_STRING);
+                foreach ($names as $name) {
+                    if (property_exists($value, $name)) $visit($properties->{$name}, self::joinRead($at, $name), $value->{$name}, $followed);
+                }
+            }
+        };
+        $visit($node, '', $value, []);
+        return ['required' => $required, 'missing' => $missing];
     }
 }

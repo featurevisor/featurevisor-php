@@ -782,7 +782,7 @@ class Featurevisor
                     }
                 },
                 $strict
-                ? function (array $source) use ($evaluated, &$failure) {
+                ? function ($source) use ($evaluated, &$failure) {
                     if ($failure !== null) throw $failure;
                     try {
                         // A feature's own conditions and a variable's never see a package's readers.
@@ -792,7 +792,7 @@ class Featurevisor
                         throw $error;
                     }
                 }
-                : function (array $source) use ($evaluated, $type, $key) {
+                : function ($source) use ($evaluated, $type, $key) {
                     try {
                         return $this->read($source, $evaluated, null);
                     } catch (\Throwable $error) {

@@ -30,6 +30,10 @@ final class Run
     public int $depth;
     /** Answers conditions in the schema's package evaluation, with the context its modules leave: (conditions, input reader) => bool. */
     public Closure $match;
+    /** Reads what a keyword or an entry's param names, in the same evaluation: (source) => value or the absent marker. */
+    public ?Closure $read = null;
+    /** How the value is read, for a schema that does not read every value as given. */
+    public ?Reading $reading = null;
 
     public function __construct(string $schema, Sources $sources, ?callable $translate, Closure $match, bool $trial = false, int $depth = 0)
     {
@@ -41,8 +45,12 @@ final class Run
         $this->depth = $depth;
     }
 
+    /** A run that only notes whether a branch failed, without wording anything. */
     public function trialRun(): self
     {
-        return new self($this->schema, $this->sources, $this->translate, $this->match, true, $this->depth);
+        $trial = new self($this->schema, $this->sources, $this->translate, $this->match, true, $this->depth);
+        $trial->read = $this->read;
+        $trial->reading = $this->reading;
+        return $trial;
     }
 }
