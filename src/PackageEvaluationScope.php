@@ -18,12 +18,24 @@ final class PackageEvaluationScope
 
     private Closure $read;
 
-    /** @param array<string, mixed> $context */
-    public function __construct(array $context, Closure $match, Closure $read)
+    private ?\Throwable $failure = null;
+
+    /**
+     * @param array<string, mixed> $context
+     * @param \Throwable|null $failure What failed the evaluation, kept by the evaluation, so a package can tell a condition that failed from an error of its own.
+     */
+    public function __construct(array $context, Closure $match, Closure $read, ?\Throwable &$failure = null)
     {
         $this->context = $context;
         $this->match = $match;
         $this->read = $read;
+        $this->failure = &$failure;
+    }
+
+    /** What failed the evaluation, a module, a condition or a read, or null while nothing has. */
+    public function failure(): ?\Throwable
+    {
+        return $this->failure;
     }
 
     /** @return array<string, mixed> */

@@ -165,7 +165,7 @@ final class Views
      * @param array<int, string> $seen
      * @return mixed
      */
-    public static function resolveTree($node, $value, Closure $adjust, Store $resolver, ?Closure $read = null, $around = null, bool $open = false, array $seen = [])
+    public static function resolveTree($node, $value, Closure $adjust, Store $resolver, ?callable $read = null, $around = null, bool $open = false, array $seen = [])
     {
         $adjusted = $adjust($node, $value);
         if (!$adjusted instanceof \stdClass) return $adjusted;

@@ -31,6 +31,8 @@ final class SchemaHandle
 {
     /** How often defaults are read again under what they gave. Two that depend on each other never settle. */
     private const MAX_STARTING_ROUNDS = 10;
+    /** How many field handles a handle keeps. */
+    private const HANDLES_LIMIT = 1024;
 
     private Schemas $schemas;
     private string $key;
@@ -573,7 +575,7 @@ final class SchemaHandle
      */
     private function evaluated(array $given, Closure $callback)
     {
-        return $this->store()->read($this->key, $this->contextFor($given), fn(array $context, Closure $match, Closure $read) => $callback($this->run($context, $match, $read)));
+        return $this->store()->read($this->key, $this->contextFor($given), fn(array $context, Closure $match, callable $read) => $callback($this->run($context, $match, $read)));
     }
 
     /**
@@ -596,7 +598,7 @@ final class SchemaHandle
         $run = null;
         $located = null;
         $read = $value;
-        $evaluation = $store->evaluate($this->key, $context, function (array $context, Closure $match, Closure $reads) use ($store, $value, &$run, &$located, &$read): array {
+        $evaluation = $store->evaluate($this->key, $context, function (array $context, Closure $match, callable $reads) use ($store, $value, &$run, &$located, &$read): array {
             // Resolved once, for the rules and the hash.
             $root = $store->resolve($this->key);
             $run = $this->run($context, $match, $reads);
@@ -651,13 +653,14 @@ final class SchemaHandle
      *
      * @param array<string, mixed> $context
      */
-    private function run(array $context, Closure $match, ?Closure $read): Run
+    private function run(array $context, Closure $match, ?callable $read): Run
     {
         $store = $this->store();
         $info = new MessageInfo(static fn(): array => $context);
         $run = new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match);
         $run->read = $read;
-        $run->reading = $store->readsInput($this->key) ? new Reading(Views::adjuster($match, true), $store) : null;
+        [$reads, $run->always] = $store->shape($this->key);
+        $run->reading = $reads ? new Reading(Views::adjuster($match, true), $store) : null;
         return $run;
     }
 
@@ -742,21 +745,29 @@ final class SchemaHandle
         $view = $this->view;
         $reading = $run->reading;
         // The schema itself, which most validations are of, has no path to follow.
-        if ($view === null && $this->steps === [] && !$store->alwaysChanges($this->key)) {
+        if ($view === null && $this->steps === [] && !$run->always) {
             $read = $reading === null ? $value : $reading->read($root[0], $value);
-            return new Located($root[1], $root[0], [], [], false, null, null, false, $read, $read);
+            return new Located($root[1], $root[0], $read);
         }
         $inside = $view !== null ? array_slice($this->steps, $view->start) : [];
         $values = $view !== null ? $this->readView($root[0], Views::place($view->values, $inside, $value), $reading) : null;
         // A condition that fails stops the walk, so the value fails closed and nothing words issues for nothing.
         $field = Store::locate($store, $root[0], $this->steps, [], [], $view !== null
             ? new Walk($values, $view->start, Views::adjuster($run->match, true))
-            : $this->plainWalk());
+            : ($run->always ? new Walk(Values::absent(), 0, Views::always(), true) : null));
         if ($field === null) return null;
         // A path that names one place in a view has been read there. Any other is read alone.
         $placed = $view !== null && array_reduce($inside, static fn(bool $all, PathStep $step): bool => $all && ($step->kind === PathStep::KEY || $step->kind === PathStep::INDEX), true);
         $read = $reading === null ? $value : ($placed ? $field->value : $this->readAlone($field->node, $value, $reading));
-        return new Located($store->compile($field->node), $field->node, $field->mpath, $field->scopes, $field->required, $field->dependentOn, $field->around, $field->excluded, $read, $this->isRootView() ? $values : $read);
+        $located = new Located($store->compile($field->node), $field->node, $read);
+        $located->input = $this->isRootView() ? $values : $read;
+        $located->mpath = $field->mpath;
+        $located->scopes = $field->scopes;
+        $located->required = $field->required;
+        $located->dependentOn = $field->dependentOn;
+        $located->around = $field->around;
+        $located->excluded = $field->excluded;
+        return $located;
     }
 
     /** The node as the datafile holds it, whose every mutation and issue says what its rules read. */
@@ -790,7 +801,7 @@ final class SchemaHandle
             $walk = $this->plainWalk();
             $field = Store::locate($store, $root[0], $this->steps, [], [], $walk);
             if ($field === null) return null;
-            $described = function (?Closure $read) use ($store, $field, $walk): array {
+            $described = function (?callable $read) use ($store, $field, $walk): array {
                 return [
                     'node' => Views::resolveTree($field->node, Values::absent(), $walk !== null ? $walk->adjust : static fn($node) => $node, $store, $read, null, true),
                     'required' => $field->required,
@@ -800,11 +811,11 @@ final class SchemaHandle
             if (!$reads && $walk === null) return ['node' => $field->node, 'required' => $field->required, 'excluded' => $field->excluded, 'value' => $field->value];
             // What its keywords read follows the context around it, with no condition matched.
             return $reads
-                ? $store->read($this->key, [], static fn(array $context, Closure $match, Closure $read) => $described($read))
+                ? $store->read($this->key, [], static fn(array $context, Closure $match, callable $read) => $described($read))
                 : $described(null);
         }
         // A view's mutations match in the schema's evaluation, with the view's context.
-        return $store->read($this->key, $view->context, function (array $context, Closure $match, Closure $read) use ($store, $root, $view, $reads, $open): ?array {
+        return $store->read($this->key, $view->context, function (array $context, Closure $match, callable $read) use ($store, $root, $view, $reads, $open): ?array {
             $adjust = Views::adjustOnce(Views::adjuster($match), $this->sharedOf($view)->adjusted);
             $field = Store::locate($store, $root[0], $this->steps, [], [], new Walk($this->valuesOf($view, $root[0], $adjust), $view->start, $adjust));
             return $field === null ? null : [
@@ -1089,6 +1100,8 @@ final class SchemaHandle
     /** @param callable(): array<int, PathStep> $steps */
     private function handle(string $id, callable $steps): self
     {
+        // A path comes from the application, and can come from a request, so what is kept for paths is bounded.
+        if (!isset($this->handles[$id]) && count($this->handles) >= self::HANDLES_LIMIT) $this->handles = [];
         return $this->handles[$id] ??= new self($this->schemas, $this->key, $this->options, [...$this->steps, ...$steps()], $this->view);
     }
 }

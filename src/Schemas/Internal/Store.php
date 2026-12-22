@@ -46,6 +46,8 @@ final class Store
     private static ?\stdClass $stringItems = null;
     /** @var array<string, bool> What was reported for the datafile of $revision, dropped for a new one. */
     private array $reported = [];
+    /** @var array<string, array{0: bool, 1: bool}> What every validation asks of a schema, by its key, dropped with a datafile. */
+    private array $shapes = [];
     /** @var array<string, array<string, bool>> What a schema's rules say of it, by what it is and the schema's key, dropped with a datafile. */
     private array $facts = [];
     private ?string $revision = null;
@@ -90,6 +92,7 @@ final class Store
         // What was worked out of the schemas goes with the datafile that was set.
         $this->watching[] = $f->on('datafile_set', function (): void {
             $this->facts = [];
+            $this->shapes = [];
         });
     }
 
@@ -187,6 +190,7 @@ final class Store
      * input reader, and a reader of what a keyword names.
      *
      * @param array<string, mixed> $context
+     * @param Closure(array<string, mixed>, Closure, callable): mixed $callback
      * @return mixed
      */
     public function read(string $schema, array $context, Closure $callback)
@@ -194,7 +198,7 @@ final class Store
         return ($this->api['read'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback) {
             return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope): bool {
                 return $scope->matchConditions($conditions, ['input' => $reader]);
-            }, static fn(\stdClass $source) => $scope->read($source));
+            }, [$scope, 'read']);
         });
     }
 
@@ -207,32 +211,20 @@ final class Store
      * such as a translator's, is thrown again once modules have seen the evaluation fail.
      *
      * @param array<string, mixed> $context
-     * @param Closure(array<string, mixed>, Closure, Closure): array{reason: string, details: array<string, mixed>} $callback
+     * @param Closure(array<string, mixed>, Closure, callable): array{reason: string, details: array<string, mixed>} $callback
      * @return array<string, mixed> The schema's evaluation.
      */
     public function evaluate(string $schema, array $context, Closure $callback): array
     {
-        // Whether a condition failed, and an error of the application's own the callback threw.
-        $state = (object) ['conditionFailed' => false, 'thrown' => null];
+        // An error of the application's own the callback threw, which is not what failed the evaluation.
+        $state = (object) ['thrown' => null];
         $evaluation = ($this->api['evaluate'])(['type' => 'schema', 'key' => $schema, 'context' => $context], static function (PackageEvaluationScope $scope) use ($callback, $state) {
             try {
-                return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope, $state): bool {
-                    try {
-                        return $scope->matchConditions($conditions, ['input' => $reader]);
-                    } catch (\Throwable $error) {
-                        $state->conditionFailed = true;
-                        throw $error;
-                    }
-                }, static function (\stdClass $source) use ($scope, $state) {
-                    try {
-                        return $scope->read($source);
-                    } catch (\Throwable $error) {
-                        $state->conditionFailed = true;
-                        throw $error;
-                    }
-                });
+                return $callback($scope->getContext(), static function ($conditions, Closure $reader) use ($scope): bool {
+                    return $scope->matchConditions($conditions, ['input' => $reader]);
+                }, [$scope, 'read']);
             } catch (\Throwable $error) {
-                if ($state->conditionFailed === false) $state->thrown = $error;
+                if ($scope->failure() === null) $state->thrown = $error;
                 throw $error;
             }
         });
@@ -268,6 +260,7 @@ final class Store
         $this->revision = $revision;
         $this->reported = [];
         $this->facts = [];
+        $this->shapes = [];
     }
 
     /** Whether an id is new for the current datafile, and notes it. */
@@ -290,6 +283,17 @@ final class Store
             : ($name === 'input' ? Reading::readsInput($node, $this)
             : ($name === 'always' ? Views::alwaysChanges($node, $this) : Views::followsContext($node, $this)));
         return $this->facts[$name][$key] = $found;
+    }
+
+    /**
+     * What every validation asks of a schema at once: whether it reads a value otherwise than as given, and whether it
+     * has mutations that always apply.
+     *
+     * @return array{0: bool, 1: bool}
+     */
+    public function shape(string $key): array
+    {
+        return $this->shapes[$key] ??= [$this->readsInput($key), $this->alwaysChanges($key)];
     }
 
     /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */

@@ -30,8 +30,10 @@ final class Run
     public int $depth;
     /** Answers conditions in the schema's package evaluation, with the context its modules leave: (conditions, input reader) => bool. */
     public Closure $match;
-    /** Reads what a keyword or an entry's param names, in the same evaluation: (source) => value or the absent marker. */
-    public ?Closure $read = null;
+    /** @var callable|null Reads what a keyword or an entry's param names, in the same evaluation: (source) => value or the absent marker. */
+    public $read = null;
+    /** Whether the schema has mutations that always apply, which a handle outside a view walks with. */
+    public bool $always = false;
     /** How the value is read, for a schema that does not read every value as given. */
     public ?Reading $reading = null;
 

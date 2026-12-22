@@ -1229,7 +1229,7 @@ final class Engine
      * @param mixed $value
      * @return array<string, mixed>
      */
-    private static function entryParams(\stdClass $params, $value, ?Closure $read): array
+    private static function entryParams(\stdClass $params, $value, ?callable $read): array
     {
         $read ??= static fn() => Values::absent();
         $resolved = [];

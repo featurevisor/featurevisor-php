@@ -799,7 +799,7 @@ class Featurevisor
                         $this->reportPackageFailure('read failed', $error, $type, $key);
                         return $this->missing;
                     }
-                });
+                }, $failure);
             if (!$strict) return ['result' => $callback($scope)];
 
             try {

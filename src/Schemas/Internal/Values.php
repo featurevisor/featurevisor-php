@@ -14,6 +14,8 @@ use Featurevisor\Conditions;
 final class Values
 {
     private const MAX_DEPTH = 256;
+
+    private static ?object $absent = null;
     /** How deep two values are compared, and `textOf` reads one. */
     public const MAX_TEXT_DEPTH = 1024;
 
@@ -24,7 +26,7 @@ final class Values
 
     public static function absent(): object
     {
-        return Conditions::missingValue();
+        return self::$absent ??= Conditions::missingValue();
     }
 
     /**
