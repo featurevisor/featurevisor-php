@@ -944,7 +944,9 @@ final class SchemaHandle
         $located->input = $this->isRootView() ? $values : $read;
         $located->mpath = $field->mpath;
         $located->scopes = $field->scopes;
-        $located->required = $field->required;
+        // An optional object the input does not hold, or that holds no values once read, asks for none of
+        // its fields, as validating the whole input does not.
+        $located->required = $field->required && !($placed && count($inside) > 1 && $field->around === Values::absent());
         $located->dependentOn = $field->dependentOn;
         $located->around = $field->around;
         $located->excluded = $field->excluded;
