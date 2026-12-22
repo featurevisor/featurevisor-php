@@ -432,6 +432,7 @@ function selectTestExecutions(string $projectPath, array $cliOptions, array $set
 function testSchema(array $assertion, string $schema, $datafile, array $pathBase): array {
     $started = microtime(true);
     $errors = [];
+    $constraintsFound = [];
     $fail = static function (string $message, $expected, $actual) use (&$errors, $pathBase): void {
         $errors[] = testFailure('schema', $pathBase, $expected, $actual, [], $message);
     };
@@ -449,10 +450,21 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
     } elseif (!array_key_exists($schema, (array) ((is_string($datafile) ? json_decode($datafile, true) : $datafile)['schemas'] ?? []))) {
         $fail('Target "'.(is_string($target) ? $target : 'undefined')."\" does not deliver schema \"$schema\". Tag the schema for it, or list it in its includeSchemas.", $schema, null);
     } else {
-        $f = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'context' => $assertion['context'] ?? [], 'logLevel' => 'fatal']);
+        $f = Featurevisor::createFeaturevisor([
+            'datafile' => $datafile,
+            'context' => $assertion['context'] ?? [],
+            'stickyFeatures' => $assertion['stickyFeatures'] ?? [],
+            'stickyVariables' => $assertion['stickyVariables'] ?? [],
+            'logLevel' => 'fatal',
+        ]);
         $schemas = \Featurevisor\Schemas\Schemas::create($f);
         try {
             $issues = array_map('describeSchemaIssue', $schemas->validate($schema, $assertion['value'] ?? null)->issues);
+            // What a form reads at each expected field, through withInput, compared once validated.
+            if (is_array($assertion['expectedConstraints'] ?? null)) {
+                $view = $schemas->get($schema)->withInput($assertion['value'] ?? null);
+                $constraintsFound = array_map(static fn($expected): array => schemaConstraintsAt($view, is_array($expected) ? ($expected['path'] ?? null) : null), $assertion['expectedConstraints']);
+            }
         } finally {
             $schemas->close();
             $f->close();
@@ -490,7 +502,47 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
             }
         }
     }
+    if ($datafile !== null && is_array($assertion['expectedConstraints'] ?? null)) {
+        $lines = [];
+        foreach ($assertion['expectedConstraints'] as $index => $expected) {
+            $actual = $constraintsFound[$index] ?? [];
+            foreach ($expected as $member => $want) {
+                if ($member === 'path') continue;
+                $got = $actual[$member] ?? null;
+                if ($member === 'required' && $got === null) $got = false;
+                $same = is_numeric($got) && is_numeric($want) && !is_string($got) && !is_string($want) ? (float) $got === (float) $want : $got === $want;
+                if (!$same) {
+                    $lines[] = '       '.schemaIssueJson($expected['path'] ?? null).' '.$member.': expected '.schemaIssueJson($want).', found '.($got === null ? 'undefined' : schemaIssueJson($got));
+                }
+            }
+        }
+        if (count($lines) > 0) $fail("The constraints differ from expectedConstraints:\n".implode("\n", $lines), $assertion['expectedConstraints'], $constraintsFound);
+    }
     return ['hasError' => count($errors) > 0, 'errors' => $errors, 'duration' => (microtime(true) - $started) * 1000];
+}
+
+/**
+ * A field's constraints as a form reads them from a view, by the names the specs use: the object holding it
+ * lists them by key, so a row's field reads its row's, and the value itself has its own.
+ *
+ * @param mixed $path
+ * @return array<string, mixed>
+ */
+function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): array {
+    // Lint says so too, for a spec run before it.
+    if (!is_array($path) || ($path !== [] && array_keys($path) !== range(0, count($path) - 1))) {
+        throw new InvalidArgumentException('A `path` in expectedConstraints is a list, such as [address, city], not '.schemaIssueJson($path).'.');
+    }
+    $named = static fn(\Featurevisor\Schemas\Constraints $constraints): array => array_filter([
+        'required' => $constraints->required ?: null, 'minLength' => $constraints->minLength, 'maxLength' => $constraints->maxLength,
+        'min' => $constraints->min, 'max' => $constraints->max, 'step' => $constraints->step, 'multiple' => $constraints->multiple ?: null,
+    ], static fn($value): bool => $value !== null);
+    if ($path === []) return $view->renderAs() === 'object' ? [] : $named($view->constraints());
+    $last = $path[count($path) - 1];
+    if (is_int($last)) return [];
+    $parent = count($path) > 1 ? $view->field(implode('.', array_slice($path, 0, -1))) : $view;
+    $byKey = $parent->renderAs() === 'object' ? $parent->fieldConstraints() : [];
+    return isset($byKey[$last]) ? $named($byKey[$last]) : [];
 }
 
 /** An issue as a test result shows it, without the schema key every issue repeats. */
