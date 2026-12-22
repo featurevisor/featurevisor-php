@@ -54,11 +54,12 @@ final class Views
         return static function ($node, $value) use ($adjust, $known) {
             if (!$node instanceof \stdClass || !Values::has($node, 'mutations')) return $node;
             $key = self::valueKey($value);
-            $byValue = $known[$node] ?? [];
+            // Held as an object, since an array would be copied whole for each value a list's rows bring.
+            $byValue = $known[$node] ?? null;
+            if ($byValue === null) $known[$node] = $byValue = new \ArrayObject();
             if (!isset($byValue[$key])) {
                 // The value is kept with its answer, so the id that names it stays its own.
                 $byValue[$key] = [$value, $adjust($node, $value)];
-                $known[$node] = $byValue;
             }
             return $byValue[$key][1];
         };

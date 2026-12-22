@@ -12,7 +12,7 @@ final class ViewShared
     /** @var mixed The entry the datafile held. */
     public $entry;
     public string $version;
-    /** @var \WeakMap<\stdClass, array<string, mixed>> */
+    /** @var \WeakMap<\stdClass, \ArrayObject<string, array{0: mixed, 1: mixed}>> */
     public \WeakMap $adjusted;
     /** @var array{values: mixed}|null The values as the rules read them, once a handle has asked. */
     public ?array $read = null;

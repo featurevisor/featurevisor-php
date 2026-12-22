@@ -327,15 +327,15 @@ final class FormData
     private static function placesOf($value): ?array
     {
         if ($value instanceof Rows) {
-            $order = [];
+            $place = [];
             $at = [];
             ksort($value->byIndex);
             foreach ($value->byIndex as $index => $row) {
-                $order[] = $index;
+                $place[$index] = count($place);
                 $inner = self::placesOf($row);
                 if ($inner !== null) $at[$index] = $inner;
             }
-            return ['rows' => ['order' => $order, 'at' => $at]];
+            return ['rows' => ['place' => $place, 'at' => $at]];
         }
         if (!$value instanceof \stdClass) return null;
         $keys = [];
@@ -370,9 +370,9 @@ final class FormData
                 continue;
             }
             $rows = $at['rows'] ?? null;
-            $position = $rows !== null ? array_search($step->index, $rows['order'], true) : false;
+            $position = $rows['place'][$step->index] ?? null;
             $at = $rows !== null ? ($rows['at'][$step->index] ?? null) : null;
-            if ($position === false) $placed[] = new PathStep(PathStep::ITEMS);
+            if ($position === null) $placed[] = new PathStep(PathStep::ITEMS);
             else $placed[] = $position === $step->index ? $step : new PathStep(PathStep::INDEX, null, $position);
         }
         return $placed;
