@@ -57,6 +57,7 @@ What is new:
 - `renderAs()` gives `"date"` for a `date` format.
 - A schema that comes back to itself, or is a variant of itself, never runs a walk without end, and a reference that comes back to a schema at the same value fails closed at once, and `uniqueItems` finds a repeat in one pass whatever the length of the list.
 - A schema assertion in the test runner takes `stickyFeatures`, `stickyVariables` and `expectedConstraints`.
+- `fromFormData` reads choices written as constants, such as `oneOf: [{const: 1}, {const: 2}]`, as the numbers or booleans they are, nullable or not, and a list that can be `null` by its name given several times. Both were read as text before, which the field's rules refused.
 
 ## 4.3.0
 

@@ -110,25 +110,50 @@ final class FormData
     }
 
     /**
-     * The rules a field's text is read by: a nullable field's are its other branch's.
+     * The kind several branches' texts are read as: the one they all have, or null where they differ.
+     *
+     * @param array<int, ?string> $kinds
+     */
+    private static function agreedKind(array $kinds): ?string
+    {
+        $first = $kinds[0];
+        $same = true;
+        $numbers = true;
+        foreach ($kinds as $kind) {
+            $same = $same && $kind === $first;
+            $numbers = $numbers && ($kind === 'integer' || $kind === 'number');
+        }
+        if ($same) return $first === 'object' || $first === 'array' ? null : $first;
+        return $numbers ? 'number' : null;
+    }
+
+    /**
+     * The kind of value a field's text fills. A nullable field's is its other branch's, and that of a
+     * `oneOf` of several, such as choices written as constants, is the kind they all have.
      *
      * @param mixed $node
+     * @param array<int, \stdClass> $seen The nodes on the way, so a schema that comes back to itself stops.
      */
-    private static function fieldType($node, Store $resolver): ?string
+    private static function fieldType($node, Store $resolver, array $seen = []): ?string
     {
         $resolved = Engine::resolveNode($node, $resolver);
-        if ($resolved === null) return null;
+        if ($resolved === null || in_array($resolved, $seen, true)) return null;
         $type = Values::get($resolved, 'type');
         if (is_string($type)) return $type;
         $enum = Values::get($resolved, 'enum');
         if (Values::isList($enum)) return self::listedType($enum);
         if (Values::has($resolved, 'const')) return self::listedType([$resolved->const]);
-        if (Values::isList(Values::get($resolved, 'oneOf'))) {
-            $branch = Derived::nonNullBranch($resolved, $resolver);
-            $branchType = Values::get($branch, 'type');
-            if (is_string($branchType)) return $branchType;
+        $branches = Values::get($resolved, 'oneOf');
+        if (!Values::isList($branches)) return null;
+        $inside = array_merge($seen, [$resolved]);
+        $kinds = [];
+        foreach ($branches as $branch) {
+            $held = Engine::resolveNode($branch, $resolver);
+            if ($held === null || (Values::has($held, 'const') && $held->const === null)) continue;
+            $kinds[] = self::fieldType($held, $resolver, $inside);
         }
-        return null;
+        if ($kinds === []) return null;
+        return count($kinds) === 1 ? $kinds[0] : self::agreedKind($kinds);
     }
 
     /**
@@ -422,14 +447,15 @@ final class FormData
                 continue;
             }
 
-            $resolved = Engine::resolveNode($field->node, $resolver);
+            $kind = self::fieldType($field->node, $resolver);
             // A name given several times, or written tags[], fills an array field.
-            if ($resolved !== null && Values::get($resolved, 'type') === 'array' && $steps[count($steps) - 1]->kind !== PathStep::ITEMS) {
+            if ($kind === 'array' && $steps[count($steps) - 1]->kind !== PathStep::ITEMS) {
                 $steps[] = new PathStep(PathStep::ITEMS);
                 $field = $find($steps);
                 if ($field === null) continue;
+                $kind = self::fieldType($field->node, $resolver);
             }
-            self::setAt($result, $steps, self::readText($raw, self::fieldType($field->node, $resolver)));
+            self::setAt($result, $steps, self::readText($raw, $kind));
         }
         $places = self::placesOf($result);
         return ['value' => self::settle($node, self::finish($result), $resolver, $adjust), 'rows' => $places];

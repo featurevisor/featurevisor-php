@@ -256,6 +256,24 @@ final class SchemasFormsTest extends TestCase
         self::assertLessThan(1000000, memory_get_usage() - $memory);
     }
 
+    public function testChoicesWrittenAsConstantsAndNullableListsReadByTheirKind(): void
+    {
+        $datafile = ['schemaVersion' => '4', 'revision' => '1', 'segments' => new \stdClass(), 'features' => new \stdClass(), 'variables' => new \stdClass(), 'schemas' => [
+            'form' => ['hash' => 'f1', 'type' => 'object', 'properties' => [
+                'level' => ['oneOf' => [['const' => 1], ['const' => 2]]],
+                'size' => ['oneOf' => [['enum' => [1, 2]], ['const' => null]]],
+                'extras' => ['oneOf' => [['type' => 'array', 'items' => ['type' => 'string', 'enum' => ['a', 'b']]], ['const' => null]]],
+                'loop' => ['schema' => 'loop'],
+            ]],
+            'loop' => ['hash' => 'l1', 'oneOf' => [['schema' => 'loop'], ['const' => null]]],
+        ]];
+        $schemas = Schemas::create(Featurevisor::createFeaturevisor(['datafile' => json_encode($datafile), 'logLevel' => 'fatal']));
+        self::assertEquals(
+            ['level' => 2, 'size' => 1, 'extras' => ['a', 'b'], 'loop' => '1'],
+            $schemas->get('form')->fromFormData('level=2&size=1&extras=a&extras=b&loop=1')
+        );
+    }
+
     public function testWordBoundariesReadASCIIAsJavaScriptDoes(): void
     {
         foreach ([['^\\bé', 'éa', false], ['a\\b', 'aé', true], ['a\\Bé', 'aé', false], ['\\bfoo\\b', 'a foo b', true]] as [$pattern, $text, $matches]) {
