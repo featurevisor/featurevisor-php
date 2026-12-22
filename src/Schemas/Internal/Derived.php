@@ -3,6 +3,7 @@
 namespace Featurevisor\Schemas\Internal;
 
 use Featurevisor\Schemas\Constraints;
+use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\SchemaOption;
 
 /**
@@ -330,7 +331,7 @@ final class Derived
         if ($resolved === null || in_array($resolved, $seen, true)) return null;
         $seen[] = $resolved;
         if (Values::isList(Values::get($resolved, 'enum')) || Values::has($resolved, 'const') || Engine::isConstList($resolved, $resolver)) {
-            return self::isBooleanChoice(self::valuesOf($resolved, $resolver)) ? 'boolean' : 'select';
+            return self::isBooleanChoice(self::valuesOf($resolved, $resolver)) ? RenderAs::BOOLEAN : RenderAs::SELECT;
         }
         if (Values::isList(Values::get($resolved, 'oneOf'))) {
             // A nullable field is what its other branch is.
@@ -340,16 +341,16 @@ final class Derived
         switch (Values::get($resolved, 'type')) {
             case 'string':
                 $format = Values::get($resolved, 'format');
-                return $format === 'date' || $format === 'date-time' ? $format : ($format === 'semver' ? 'version' : 'text');
+                return $format === 'date' || $format === 'date-time' ? $format : ($format === 'semver' ? RenderAs::VERSION : RenderAs::TEXT);
             case 'array':
-                return self::renderAs(Values::get($resolved, 'items'), $resolver, $seen) === 'select' ? 'multiselect' : 'list';
+                return self::renderAs(Values::get($resolved, 'items'), $resolver, $seen) === RenderAs::SELECT ? RenderAs::MULTISELECT : RenderAs::LIST;
             case 'integer':
             case 'number':
-                return 'number';
+                return RenderAs::NUMBER;
             case 'boolean':
-                return 'boolean';
+                return RenderAs::BOOLEAN;
             default:
-                return self::isObjectNode($resolved) ? 'object' : null;
+                return self::isObjectNode($resolved) ? RenderAs::OBJECT : null;
         }
     }
 }

@@ -764,7 +764,18 @@ Validation reports every issue it finds, so a form can mark every field at once.
 
 The three formats are `date`, such as `2026-12-24`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`. A `required` issue's path is the missing key's, and its params name the key that [brings it](https://featurevisor.com/docs/schemas/#require-keys-together) in `dependentOn`, when another does.
 
+The codes are constants too, such as `IssueCode::MIN_LENGTH` and `IssueCode::REQUIRED`, which are the strings above, so a `match` on `$issue->code` has no typo to make. An issue, `FlattenedIssues`, `Constraints`, `SchemaOption` and `Progress` all serialize with `json_encode` as JavaScript's do: an issue as `message`, `path`, `code`, `params`, `schema` and `mutation` when a mutation set the rule, and constraints as `required`, `minLength`, `maxLength`, `min`, `max`, `step` and `multiple`, leaving out what is unset.
+
 `$result->flatten()` groups the messages by field, in the shape of Zod's `flattenError`, and serializes to JSON as `formErrors` and `fieldErrors`. `flatten()` on a `ValidationException` does the same, for an error response.
+
+`FlattenedIssues::of($issues)` does it for any list of issues, so a server that adds its own, such as "That email is registered" from a unique index, orders and flattens them together. `new Issue($message, $path, $code)` makes one, with empty `params` and `schema` unless given:
+
+```php
+$taken = new Issue("That email is registered", ["email"], "taken");
+$all = Schemas::orderIssues([...$result->issues, $taken], $signUp);
+
+return response()->json(FlattenedIssues::of($all), 422);
+```
 
 Validation promises no order. `Schemas::orderIssues` sorts issues as people read the form, by a handle's fields in their [order](#read-annotations), for a summary at the top or for focusing the first field with one:
 
@@ -827,7 +838,7 @@ $constraints->attributes();
 - `required`, when the key is required, so an input left empty fails
 - `minLength` and `maxLength`, from the same rules on a string
 - `min` and `max`, from a number's limits, so an `integer` with `exclusiveMinimum` of 0 has a `min` of 1
-- `step`, for an `integer`: its `multipleOf`, or 1. A `number` has none, so write `step="any"` before the attributes
+- `step`, for an `integer`: its `multipleOf`, or 1, as the same kind of number as `min` and `max`, so a `multipleOf` of 0.5 stays 0.5. A `number` has none, so write `step="any"` before the attributes
 - `multiple`, for a list, such as a multiple select
 
 An input left empty fails only some fields. A nullable field reads it as `null`, an unchecked box as `false` and a list with nothing chosen as `[]`, so those leave `required` out. `pattern` is left out too, since browsers compile patterns their own way, and validation still checks it.
@@ -842,7 +853,7 @@ $country->option("nl")->title;   // "Netherlands"
 $country->option("fr");          // null
 ```
 
-A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `renderAs()` answers the switch every generic form writes, from the field's rules alone: `"text"`, `"date"`, `"date-time"`, `"version"`, `"number"`, `"boolean"`, `"select"`, `"multiselect"`, `"object"` or `"list"`. Your own annotation, such as `input: select`, still wins over it.
+A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `renderAs()` answers the switch every generic form writes, from the field's rules alone: `"text"`, `"date"`, `"date-time"`, `"version"`, `"number"`, `"boolean"`, `"select"`, `"multiselect"`, `"object"` or `"list"`, which are the constants of `RenderAs`, such as `RenderAs::SELECT`. Your own annotation, such as `input: select`, still wins over it.
 
 ### Read annotations
 
@@ -1026,7 +1037,7 @@ $city->search("am");
 // Amsterdam and Amersfoort
 ```
 
-- `search` returns choices shaped like `options()`, or values alone. A handle's `search` passes it the values given to `withInput`, so the cities follow the country. `isSearchable()` says whether a field has one.
+- `search` returns choices shaped like `options()`, or values alone. A handle's `search` passes it the values given to `withInput`, so the cities follow the country. `canSearch()` says whether a field has one.
 - `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup($value)` returns the schema's own choice first, then the source's.
 - Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by `message`.
 

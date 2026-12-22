@@ -31,10 +31,13 @@ final class Issue implements \JsonSerializable
     public ?string $mutation;
 
     /**
+     * An issue of your own, such as one from a unique index: the message, where it is, and a code. The params and
+     * the schema are empty unless given.
+     *
      * @param array<int, string|int> $path
      * @param array<string, mixed> $params
      */
-    public function __construct(string $message, array $path, string $code, array $params, string $schema, ?string $mutation = null)
+    public function __construct(string $message, array $path, string $code, array $params = [], string $schema = '', ?string $mutation = null)
     {
         $this->message = $message;
         $this->path = $path;

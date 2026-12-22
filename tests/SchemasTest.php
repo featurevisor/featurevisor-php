@@ -209,8 +209,8 @@ final class SchemasTest extends TestCase
         );
         $signUp = Schemas::create($this->instance())->get('signUp', optionSources: [$source]);
         $city = $signUp->field('city');
-        self::assertTrue($city->isSearchable());
-        self::assertFalse($signUp->field('username')->isSearchable());
+        self::assertTrue($city->canSearch());
+        self::assertFalse($signUp->field('username')->canSearch());
         $suggestions = $city->search('ut');
         self::assertSame(['utrecht'], array_map(fn($option) => $option->value, $suggestions));
         self::assertSame('Utrecht', $suggestions[0]->title);

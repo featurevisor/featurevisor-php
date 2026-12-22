@@ -13,6 +13,12 @@ Upgrading from 4.3.0:
 
 What is new:
 
+- Every result serializes with `json_encode` as JavaScript's does. `Constraints` is now `JsonSerializable` too, with `required`, `minLength`, `maxLength`, `min`, `max`, `step` and `multiple`, leaving out what is unset, which `Issue`, `FlattenedIssues`, `SchemaOption` and `Progress` already did.
+- `FlattenedIssues::of($issues)` is public and takes any list of issues, objects or arrays with a `path` and a `message`, so a server can merge its own issues with the schema's. `new Issue($message, $path, $code)` builds one, with `params` and `schema` empty unless given.
+- `IssueCode` and `RenderAs` hold the codes and render names as constants. The strings are unchanged on the wire.
+- `isSearchable()` is `canSearch()`, as in every port. Rename it, with no alias.
+- `Constraints::$step` is a number like `min` and `max`, not an integer, so a `multipleOf` of 0.5 is never cut to 0.
+
 - A handle can start a form: `startingValues($saved, $context)` gives each field's `default`, with a saved record over them, and leaves out keys the schema does not have.
 - A handle reads form data: `fromFormData($data)` takes the raw body of a request, such as `file_get_contents("php://input")`, or a list of `[name, value]` pairs, and reads the names as they were posted by the schema's types. `$_POST` has already turned `a.b` into `a_b`.
 - A handle says what a form shows: `excluded()`, `payload()`, `progress()` with `required` and `missing`, `dependents($path)`, `version()` and `hash()`.

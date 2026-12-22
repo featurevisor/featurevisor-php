@@ -501,7 +501,7 @@ final class SchemaHandle
     }
 
     /** Whether an option source suggests choices for this field. */
-    public function isSearchable(): bool
+    public function canSearch(): bool
     {
         return $this->source('search') !== null;
     }
