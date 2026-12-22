@@ -105,7 +105,7 @@ final class Reading
             return false;
         };
         return Views::someNode($node, $resolver, static function (\stdClass $each) use ($holds, $resolver): bool {
-            if (self::readsDifferently($each) || Variants::of($each, $resolver) !== null) return true;
+            if (self::readsDifferently($each) || self::hasObjectField($each, $resolver) || Variants::of($each, $resolver) !== null) return true;
             foreach (Views::writesOf($each, $resolver) as $write) {
                 if ($holds($write['written']['part'])) return true;
             }
@@ -170,6 +170,31 @@ final class Reading
         return $found;
     }
 
+    /** Whether a field holds an object: its own, a schema's it references, or a nullable one's. @param mixed $field */
+    private function holdsObject($field): bool
+    {
+        return self::holds($field, $this->resolver);
+    }
+
+    /** @param mixed $field */
+    private static function holds($field, Store $resolver): bool
+    {
+        $node = Engine::resolveNode($field, $resolver);
+        if ($node === null) return false;
+        return Derived::isObjectNode($node) || Variants::of($node, $resolver) !== null || Derived::isObjectNode(Derived::nonNullBranch($node, $resolver));
+    }
+
+    /** Whether a node has a field that holds an object, which is absent when it is left with no values. */
+    private static function hasObjectField(\stdClass $node, Store $resolver): bool
+    {
+        $properties = $node->properties ?? null;
+        if (!$properties instanceof \stdClass) return false;
+        foreach (get_object_vars($properties) as $field) {
+            if (self::holds($field, $resolver)) return true;
+        }
+        return false;
+    }
+
     private function fieldsOf(\stdClass $node, \stdClass $value, int $depth)
     {
         $properties = $node->properties ?? null;
@@ -192,6 +217,10 @@ final class Reading
                 $found = Values::trim($given);
             } else {
                 $found = $absent ? null : $this->readAt($field, $given, $depth, 0);
+            }
+            // An optional object left with no values, as a form's untouched group is, is not there.
+            if (!$absent && $properties instanceof \stdClass && property_exists($properties, $key) && $found instanceof \stdClass && get_object_vars($found) === [] && $this->holdsObject($field)) {
+                $absent = !array_key_exists($key, Engine::requiredKeys($node, $value));
             }
             if (!$absent && ($found === $given || self::identical($found, $given))) continue;
             $copy ??= clone $value;

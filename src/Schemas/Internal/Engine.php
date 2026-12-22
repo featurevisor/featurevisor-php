@@ -118,7 +118,8 @@ final class Engine
         if ($run->trial) return;
 
         // The field's title, so a message can say {title} is required.
-        if ($at->lookup->title !== null) $params['title'] = $at->lookup->title;
+        $title = $at->lookup->title ?? $at->listTitle;
+        if ($title !== null) $params['title'] = $title;
         $message = Messages::choose($code, $params, $at, $run->sources, $own);
         $run->issues[] = new SchemaIssue($message, $at->path, $code, Values::native($params), $run->schema);
     }
@@ -610,7 +611,8 @@ final class Engine
             if ($repeated !== -1) self::report($run, $at, 'uniqueItems', ['index' => $repeated]);
             $position = null;
             foreach ($value as $index => $item) {
-                if ($position === null) $position = Position::under($at, $index, '[]', $at->around);
+                // An item without a title of its own is about the list, so it takes the list's.
+                if ($position === null) $position = Position::under($at, $index, '[]', $at->around, $at->lookup->title ?? $at->listTitle);
                 else $position->move($index, '[]');
                 if ($items !== null) {
                     $items($item, $run, $position);
@@ -1046,6 +1048,9 @@ final class Engine
             else array_push($at, ...$list);
         } elseif ($code === 'additionalProperties') {
             array_push($at, 'properties', $path[count($path) - 1]);
+        } elseif ($code === 'enum' && $current instanceof \stdClass && self::isConstList($current, $resolver)) {
+            // A list of consts reports enum for itself, so its rule is its oneOf, branches and all.
+            $at[] = 'oneOf';
         } else {
             $at[] = $code;
         }
@@ -1179,19 +1184,14 @@ final class Engine
     {
         $operations = Values::get($mutation, 'operations');
         $operations = Values::isList($operations) ? $operations : [];
-        $past = false;
-        foreach ($operations as $operation) {
-            $path = Values::get($operation, 'path');
-            if (is_array($path) && self::pastReference($rules, $path) !== null) {
-                $past = true;
-                break;
-            }
-        }
-        if (!$past) return self::applied($rules, $operations);
         foreach ($operations as $operation) {
             $applied = $operation;
             $path = Values::get($operation, 'path');
             $owner = is_array($path) ? self::pastReference($rules, $path) : null;
+            // An operation the SDK refuses, or one with no list for a path, says why when the SDK applies it.
+            if ($owner === null && $operation instanceof \stdClass && in_array($operation->op ?? null, self::OPERATIONS, true) && is_array($path) && !self::operationReaches($rules, $operation->op, $path)) {
+                throw new \UnexpectedValueException('Mutation "'.Values::stringify(Values::get($mutation, 'key')).'" cannot apply '.$operation->op.' at '.Values::stringify($path).', which reaches nothing');
+            }
             if ($owner !== null) {
                 $reference = self::valueAt($rules, $owner);
                 $change = clone $operation;
@@ -1210,6 +1210,61 @@ final class Engine
             $rules = self::applied($rules, [$applied]);
         }
         return $rules;
+    }
+
+    /** The operations the SDK knows, whose paths must reach what they change. The SDK refuses any other. */
+    private const OPERATIONS = ['set', 'append', 'appendUnique', 'removeValue', 'prepend', 'before', 'after', 'remove'];
+
+    /**
+     * What one part of an operation's path reaches in a node's rules, or the absent marker when it reaches nothing.
+     *
+     * @param mixed $current
+     * @param mixed $part
+     * @return mixed
+     */
+    private static function reachedBy($current, $part)
+    {
+        $absent = Values::absent();
+        if (is_array($current)) {
+            if (is_int($part)) return array_key_exists($part, $current) ? $current[$part] : $absent;
+            $select = $part instanceof \stdClass ? Values::get($part, 'select') : null;
+            if (!$select instanceof \stdClass) return $absent;
+            $property = Values::get($select, 'property');
+            $values = Values::get($select, 'values');
+            if (!is_string($property) || !Values::isList($values)) return $absent;
+            // An item a selector picks, as the SDK picks it.
+            foreach ($current as $item) {
+                if (!$item instanceof \stdClass || !property_exists($item, $property)) continue;
+                foreach ($values as $wanted) {
+                    if (Values::same($item->{$property}, $wanted)) return $item;
+                }
+            }
+            return $absent;
+        }
+        return $current instanceof \stdClass && is_string($part) && property_exists($current, $part) ? $current->{$part} : $absent;
+    }
+
+    /**
+     * Whether an operation's path reaches what it changes, as lint requires: every part must be there, but for a `set`
+     * that adds a key to an object, or an item at a list's end. The SDK applies variables' operations that reach
+     * nothing as if they did, and a schema's mutation that does is from a datafile lint never checked, which fails closed.
+     *
+     * @param array<int, mixed> $path
+     */
+    private static function operationReaches(\stdClass $rules, string $op, array $path): bool
+    {
+        $absent = Values::absent();
+        $current = $rules;
+        $last = count($path) - 1;
+        foreach ($path as $index => $part) {
+            $next = self::reachedBy($current, $part);
+            if ($next === $absent) {
+                if ($index !== $last || $op !== 'set') return false;
+                return is_array($current) ? $part === count($current) : ($current instanceof \stdClass && is_string($part));
+            }
+            $current = $next;
+        }
+        return true;
     }
 
     /**
@@ -1410,6 +1465,7 @@ final class Engine
             // An empty PHP array is an empty object where a schema wants one.
             if ($value === []) $value = new \stdClass();
             if (!$value instanceof \stdClass) return;
+            if ($run->entriesAbove !== null && count($at->path) >= $run->entriesAbove) return;
 
             $found = array_map(static fn (array $path): array => array_slice($path, count($at->path)), array_slice($run->shapes, $before));
             $reader = self::inputReader($value);
@@ -1511,6 +1567,55 @@ final class Engine
      * @param mixed $node
      */
     public static function compileNode($node, Store $resolver): Closure
+    {
+        $validate = self::compileKnownNode($node, $resolver);
+        if (!$node instanceof \stdClass || !(self::isFilled($node->mutations ?? null) || self::isFilled($node->issues ?? null))) return $validate;
+        $self = self::weak($node);
+        return static function ($value, Run $run, Position $at) use ($validate, $self, $resolver): void {
+            $construct = self::unsupportedConditions($self(), $resolver);
+            if ($construct === null) {
+                $validate($value, $run, $at);
+                return;
+            }
+            $resolver->fail(['code' => 'schema_keyword_unsupported', 'schema' => $run->schema, 'keyword' => 'conditions', 'construct' => $construct]);
+            self::report($run, $at, 'refineError', []);
+        };
+    }
+
+    /** @param mixed $list */
+    private static function isFilled($list): bool
+    {
+        return is_array($list) && $list !== [] && Values::isList($list);
+    }
+
+    /** What each node's mutations and issue entries hold that the SDK does not know, once asked, null for nothing. @var \WeakMap<\stdClass, string|null>|null */
+    private static ?\WeakMap $unknownConditions = null;
+
+    /**
+     * The first construct in a node's mutations' and issue entries' conditions that the SDK does not know, or null. Such
+     * conditions would not match, so a rule that tightens what the node accepts would let through what it refuses: the
+     * node fails closed instead.
+     */
+    private static function unsupportedConditions(\stdClass $node, Store $resolver): ?string
+    {
+        self::$unknownConditions ??= new \WeakMap();
+        if (isset(self::$unknownConditions[$node])) return self::$unknownConditions[$node] === false ? null : self::$unknownConditions[$node];
+        $found = null;
+        foreach ([$node->mutations ?? null, $node->issues ?? null] as $list) {
+            if (!is_array($list)) continue;
+            foreach ($list as $entry) {
+                $construct = $entry instanceof \stdClass ? $resolver->unsupported($entry->conditions ?? null) : null;
+                if ($construct !== null) {
+                    $found = $construct;
+                    break 2;
+                }
+            }
+        }
+        self::$unknownConditions[$node] = $found ?? false;
+        return $found;
+    }
+
+    private static function compileKnownNode($node, Store $resolver): Closure
     {
         if (!$node instanceof \stdClass) return self::nothing();
         // A keyword from a newer release fails the node closed, rather than letting through what its rule would refuse.

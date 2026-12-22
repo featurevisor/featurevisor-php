@@ -187,11 +187,17 @@ final class SchemasConformanceTest extends TestCase
             'membership' => $membership, 'membershipCompany' => $membership->field('companyName'),
             'membershipBusiness' => $memberBusiness, 'membershipBusinessCompany' => $memberBusiness->field('companyName'),
             'membershipGuest' => $memberBusiness->field('guests.0'),
+            'membershipBusinessBilling' => $memberBusiness->field('billing')->withInput(['country' => 'nl', 'city' => 5]),
+            'membershipBilling' => $schemas->get('membership')->field('billing')->withInput(['city' => 5]),
             'booking' => $booking, 'bookingCheckIn' => $booking->field('checkIn'), 'bookingStreet' => $bookingStreet,
             'bookingStreetCity' => $bookingStreet->field('city'), 'bookingStreetGuest' => $bookingStreet->field('guests.0'),
             'subscription' => $schemas->get('subscription'), 'subscriptionReader' => $schemas->get('subscription')->field('readers[]'),
             'subscriptionNotify' => $schemas->get('subscription')->field('notify'),
             'order' => $order, 'dutchOrder' => $dutchOrder, 'dutchOrderKind' => $dutchOrder->field('documentKind'),
+            'orderInNl' => Schemas::create(Featurevisor::createFeaturevisor([
+                'datafile' => (string) json_encode(self::builtDatafile()->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+                'context' => ['country' => 'nl'], 'logLevel' => 'fatal',
+            ]))->get('order'),
         ];
     }
 
@@ -202,6 +208,7 @@ final class SchemasConformanceTest extends TestCase
         $constraints = static fn(FieldConstraints $value): array => array_filter([
             'required' => $value->required ?: null, 'minLength' => $value->minLength, 'maxLength' => $value->maxLength,
             'min' => $value->min, 'max' => $value->max, 'step' => $value->step, 'multiple' => $value->multiple ?: null,
+            'minItems' => $value->minItems, 'maxItems' => $value->maxItems,
         ], static fn($item): bool => $item !== null);
         $fields = static fn(array $options): array => array_map(static fn(SchemaOption $option): array => $option->fields, $options);
         $handles = self::memberHandles($schemas);
@@ -407,5 +414,52 @@ final class SchemasConformanceTest extends TestCase
         sort($wantedKinds);
         self::assertSame($wantedCodes, $codes);
         self::assertSame($wantedKinds, $kinds);
+    }
+
+    /** @param array<int, mixed> $issues */
+    private static function sortedIssues(array $issues): array
+    {
+        $found = array_map(static fn($issue): string => $issue instanceof SchemaIssue ? self::portable($issue, true) : self::canonical(self::loose($issue)), $issues);
+        sort($found);
+        return $found;
+    }
+
+    public function testAViewsFieldRunsTheEntriesAroundIt(): void
+    {
+        $expected = self::builtDatafile();
+        $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($expected->viewFields as $case) {
+            $input = json_decode((string) json_encode($case->input), true);
+            $value = json_decode((string) json_encode($case->value));
+            $result = $schemas->get($case->schema)->withInput($input)->field($case->field)->validate($value);
+            self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($result->issues), $case->schema.' '.$case->field.' '.json_encode($case->value));
+        }
+    }
+
+    public function testFormsUnderMutationsReadTheVariantTheContextSays(): void
+    {
+        $section = self::builtDatafile()->formsUnderMutations;
+        $datafile = (string) json_encode($section->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($section->cases as $case) {
+            $context = (array) json_decode((string) json_encode($case->context), true);
+            $handle = self::schemasFor($datafile, $context)->get($case->schema);
+            self::assertSame(self::canonical($case->value), self::canonical($handle->fromFormData($case->body, $context)), $case->schema.' '.$case->body);
+        }
+    }
+
+    public function testAnOpenObjectsKeysAreWordedByTheirOwnKey(): void
+    {
+        $section = self::builtDatafile()->openKeys;
+        $schemas = self::schemasFor((string) json_encode($section->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($section->cases as $case) {
+            // PHP has no absent value for a field handle, so a case that gives none is not run.
+            if (!property_exists($case, 'value') && property_exists($case, 'field')) continue;
+            $handle = $schemas->get($case->schema);
+            if (property_exists($case, 'input')) $handle = $handle->withInput(json_decode((string) json_encode($case->input), true));
+            if (property_exists($case, 'field')) $handle = $handle->field($case->field);
+            $value = property_exists($case, 'value') ? json_decode((string) json_encode($case->value)) : null;
+            $result = property_exists($case, 'value') || !property_exists($case, 'field') ? $handle->validate($value) : $handle->validate(null);
+            self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($result->issues), json_encode($case));
+        }
     }
 }

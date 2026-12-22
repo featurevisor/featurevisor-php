@@ -433,6 +433,7 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
     $started = microtime(true);
     $errors = [];
     $constraintsFound = [];
+    $excludedFound = null;
     $fail = static function (string $message, $expected, $actual) use (&$errors, $pathBase): void {
         $errors[] = testFailure('schema', $pathBase, $expected, $actual, [], $message);
     };
@@ -473,6 +474,11 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
                 $view = $schemas->get($schema)->withInput($assertion['value'] ?? null);
                 $constraintsFound = array_map(static fn($expected): array => schemaConstraintsAt($view, is_array($expected) ? ($expected['path'] ?? null) : null), $assertion['expectedConstraints']);
             }
+            // The fields the view leaves out for this value, compared as a set of paths.
+            if (is_array($assertion['expectedExcluded'] ?? null)) {
+                $excludedFound = [];
+                schemaExcludedWalk($schemas->get($schema)->withInput($assertion['value'] ?? null), $assertion['value'] ?? null, [], $excludedFound);
+            }
         } finally {
             $schemas->close();
             $f->close();
@@ -510,12 +516,21 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
             }
         }
     }
+    if ($datafile !== null && $excludedFound !== null && is_array($assertion['expectedExcluded'] ?? null)) {
+        $wanted = array_values(array_unique(array_map('schemaIssueJson', $assertion['expectedExcluded'])));
+        $found = array_values(array_unique(array_map('schemaIssueJson', $excludedFound)));
+        $lines = array_merge(
+            array_map(static fn(string $path): string => '       missing: '.$path, array_values(array_diff($wanted, $found))),
+            array_map(static fn(string $path): string => '       unexpected: '.$path, array_values(array_diff($found, $wanted)))
+        );
+        if (count($lines) > 0) $fail("The excluded fields differ from expectedExcluded:\n".implode("\n", $lines), $assertion['expectedExcluded'], $excludedFound);
+    }
     if ($datafile !== null && is_array($assertion['expectedConstraints'] ?? null)) {
         $lines = [];
         foreach ($assertion['expectedConstraints'] as $index => $expected) {
             $actual = $constraintsFound[$index] ?? [];
             // In one order, whatever order the spec wrote them in, so every runner says the same.
-            foreach (['required', 'minLength', 'maxLength', 'min', 'max', 'step', 'multiple'] as $member) {
+            foreach (['required', 'minLength', 'maxLength', 'min', 'max', 'step', 'multiple', 'minItems', 'maxItems'] as $member) {
                 if (!array_key_exists($member, $expected)) continue;
                 $want = $expected[$member];
                 $got = $actual[$member] ?? null;
@@ -546,6 +561,7 @@ function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): a
     $named = static fn(\Featurevisor\Schemas\FieldConstraints $constraints): array => array_filter([
         'required' => $constraints->required ?: null, 'minLength' => $constraints->minLength, 'maxLength' => $constraints->maxLength,
         'min' => $constraints->min, 'max' => $constraints->max, 'step' => $constraints->step, 'multiple' => $constraints->multiple ?: null,
+        'minItems' => $constraints->minItems, 'maxItems' => $constraints->maxItems,
     ], static fn($value): bool => $value !== null);
     if ($path === []) return $view->renderAs() === 'object' ? [] : $named($view->constraints());
     $last = $path[count($path) - 1];
@@ -553,6 +569,40 @@ function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): a
     $parent = count($path) > 1 ? $view->field(implode('.', array_slice($path, 0, -1))) : $view;
     $byKey = $parent->renderAs() === 'object' ? $parent->fieldConstraints() : [];
     return isset($byKey[$last]) ? $named($byKey[$last]) : [];
+}
+
+/**
+ * Walks a view for the fields it leaves out: for an object, or the root, the handle's fields in order, then the
+ * value's own keys among them not, in its order. An excluded field is recorded and not entered, any other is entered
+ * where its value is an object or a list, and a list that renders as one walks each row by its index.
+ *
+ * @param mixed $value
+ * @param array<int, string|int> $path
+ * @param array<int, array<int, string|int>> $found
+ */
+function schemaExcludedWalk(\Featurevisor\Schemas\SchemaHandle $handle, $value, array $path, array &$found): void {
+    if (!is_array($value)) return;
+    if (arrayIsList($value) && $value !== []) {
+        if ($handle->renderAs() !== 'list') return;
+        foreach ($value as $index => $row) {
+            if ($row === null) continue;
+            schemaExcludedWalk($handle->field((string) $index), $row, [...$path, $index], $found);
+        }
+        return;
+    }
+    $names = array_map(static fn(\Featurevisor\Schemas\SchemaHandle $field): string => $field->name(), $handle->fields());
+    foreach (array_keys($value) as $key) {
+        if (!in_array((string) $key, $names, true)) $names[] = (string) $key;
+    }
+    foreach ($names as $name) {
+        $child = $handle->field($name);
+        if ($child->excluded()) {
+            $found[] = [...$path, $name];
+            continue;
+        }
+        $held = $value[$name] ?? null;
+        if (is_array($held)) schemaExcludedWalk($child, $held, [...$path, $name], $found);
+    }
 }
 
 /** An issue as a test result shows it, without the schema key every issue repeats. */

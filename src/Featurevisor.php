@@ -527,6 +527,23 @@ class Featurevisor
             'matchConditions' => function($conditions, array $context = [], array $options = []) use ($module): bool {
                 return $this->matchPackageConditions($conditions, $context, $options, $module);
             },
+            // The first construct in conditions this SDK does not know, such as an operator from a newer
+            // release, described in words, or null when it knows them all, the leaves the readers name
+            // included. Conditions given as text are parsed. It reports nothing, and matchConditions is as it was.
+            'findUnsupportedCondition' => function($conditions, array $options = []): ?string {
+                if (is_string($conditions)) {
+                    $text = ltrim($conditions);
+                    // Text that is no JSON, such as a segment key, is a construct every SDK knows.
+                    if ($text === '' || strpos('{["', $text[0]) === false) return null;
+                    try {
+                        $conditions = Internal\JsonValues::normalizeConditionsValue(json_decode($text, false, 512, JSON_THROW_ON_ERROR), true);
+                    } catch (\JsonException $error) {
+                        return null;
+                    }
+                }
+                $readers = is_array($options['readers'] ?? null) ? $options['readers'] : null;
+                return Internal\Supported::find($conditions, $readers === [] ? null : $readers);
+            },
             // Answers for a package's own entry through every phase, as a getter evaluates
             // a feature: every module's beforeEvaluation, the callback, which answers
             // ['reason' => ..., 'details' => ...] with the context the modules leave and its

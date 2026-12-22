@@ -111,8 +111,8 @@ final class SchemasFormsTest extends TestCase
     public function testStartingValuesTakeNoRecordAndANullRecordAsTheDefaults(): void
     {
         $handle = self::schemas()->get('form');
-        // The address is not saved, and its city has a default, so it starts.
-        $defaults = ['kind' => 'personal', 'address' => ['city' => 'Delft']];
+        // The address is not saved and the form does not require it, so its city's default never starts it.
+        $defaults = ['kind' => 'personal'];
         self::assertSame($defaults, $handle->startingValues());
         self::assertSame($defaults, $handle->startingValues(null));
         // An empty array is an empty record, as an empty form is, and the defaults fill what it lacks.

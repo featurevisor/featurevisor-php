@@ -44,6 +44,8 @@ final class Run
     public bool $always = false;
     /** How the value is read, for a schema that does not read every value as given. */
     public ?Reading $reading = null;
+    /** Reports only the issue entries of the objects above this depth, for a field of a view, which judges the entries around it on the whole input and its own below it. */
+    public ?int $entriesAbove = null;
     /**
      * Which mutations matched each node and value this validation asked about, as node, value and id in turn,
      * at most 32 of them, so reading a value and judging it ask the SDK once.

@@ -15,6 +15,7 @@ final class FormData
 {
     /** How many steps a name can have. */
     private const MAX_STEPS = 256;
+    private const INTEGER = '/\A[+-]?\d+\z/';
     private const NUMBER = '/\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z/';
 
     /**
@@ -138,7 +139,8 @@ final class FormData
     {
         if ($type === 'integer' || $type === 'number') {
             $trimmed = Values::trim($raw);
-            if (preg_match(self::NUMBER, $trimmed) !== 1) return $raw;
+            // An integer reads a sign and digits alone, so 55.000 or 1e3 stay text its type refuses.
+            if (preg_match($type === 'integer' ? self::INTEGER : self::NUMBER, $trimmed) !== 1) return $raw;
             $number = (float) $trimmed;
             $whole = is_finite($number) && floor($number) === $number;
             $held = $type === 'integer' && $whole ? abs($number) <= 9007199254740991.0 : is_finite($number);
@@ -152,110 +154,90 @@ final class FormData
         return $raw;
     }
 
-    /** What a step names in the object or list it is in. @return string|int */
-    private static function keyOf(PathStep $step)
-    {
-        return $step->kind === PathStep::INDEX ? (int) $step->index : ($step->kind === PathStep::KEY ? (string) $step->key : '*');
-    }
-
-    /** A container for what a step leads to: a list for an index, an object for a key. */
-    private static function make(?PathStep $next)
-    {
-        return $next !== null && ($next->kind === PathStep::INDEX || $next->kind === PathStep::ITEMS) ? [] : new \stdClass();
-    }
-
-    /** Whether a value can hold what a path goes on to. @param mixed $value */
-    private static function holds($value): bool
-    {
-        return is_array($value) || ($value instanceof \stdClass);
-    }
-
     /**
-     * Sets a value at a path, making the objects and lists on the way. With `$keep`, an existing value
-     * stays. A path that would leave more gaps in the lists on its way than `$room` has left sets
-     * nothing, so a few names never fill millions of rows. A gap holds the absent marker until the
-     * form is settled.
+     * Sets a value at a path, making the objects and lists on the way. With `$keep`, an existing value stays. A path
+     * whose steps do not fit what is there, such as an index into an object, sets nothing.
      *
      * @param array<int, PathStep> $steps
      * @param mixed $value
-     * @param array{gaps: int} $room
      */
-    private static function setAt(\stdClass $root, array $steps, $value, array &$room, bool $keep = false): void
+    private static function setAt(\stdClass $root, array $steps, $value, bool $keep = false): void
     {
         $absent = Values::absent();
-        // The gaps the path leaves in the lists it passes and those it makes, before anything is set.
-        $gaps = 0;
-        $at = $root;
-        foreach ($steps as $step) {
-            $length = is_array($at) ? count($at) : 0;
-            if ($step->kind === PathStep::INDEX && $step->index > $length) $gaps += $step->index - $length;
-            if ($step->kind === PathStep::ITEMS) $at = $absent;
-            elseif ($at instanceof \stdClass) $at = Values::child($at, (string) self::keyOf($step));
-            elseif (is_array($at)) $at = $at[self::keyOf($step)] ?? $absent;
-            else $at = $absent;
-        }
-        if ($gaps > $room['gaps']) return;
-        $room['gaps'] -= $gaps;
-        $at = null;
-
-        $slot = &$root;
+        $holder = $root;
         $count = count($steps);
         foreach ($steps as $index => $step) {
             $last = $index === $count - 1;
             $next = $steps[$index + 1] ?? null;
-            if ($step->kind === PathStep::ITEMS) {
-                if (!is_array($slot)) return;
+            $make = static fn($existing) => $existing instanceof \stdClass || $existing instanceof Rows
+                ? $existing
+                : ($next !== null && ($next->kind === PathStep::INDEX || $next->kind === PathStep::ITEMS) ? new Rows() : new \stdClass());
+            if ($holder instanceof Rows) {
+                if ($step->kind === PathStep::ITEMS) {
+                    $made = $last ? $value : $make(null);
+                    $holder->added[] = $made;
+                    if ($last) return;
+                    $holder = $made;
+                    continue;
+                }
+                if ($step->kind !== PathStep::INDEX) return;
+                $at = (int) $step->index;
+                $existing = array_key_exists($at, $holder->byIndex) ? $holder->byIndex[$at] : $absent;
                 if ($last) {
-                    $slot[] = $value;
+                    if (!$keep || $existing === $absent) $holder->byIndex[$at] = $value;
                     return;
                 }
-                $slot[] = self::make($next);
-                $slot = &$slot[array_key_last($slot)];
+                $holder = $holder->byIndex[$at] = $make($existing === $absent ? null : $existing);
                 continue;
             }
-            $key = self::keyOf($step);
-            if ($slot instanceof \stdClass) {
-                $name = (string) $key;
-                $existing = Values::child($slot, $name);
-                if ($last) {
-                    if (!$keep || $existing === $absent) $slot->{$name} = $value;
-                    return;
-                }
-                if (!self::holds($existing)) $slot->{$name} = self::make($next);
-                // A second hold on a list would make each item added copy the whole list.
-                $existing = null;
-                $slot = &$slot->{$name};
-            } elseif (is_array($slot) && is_int($key)) {
-                for ($fill = count($slot); $fill < $key; $fill++) $slot[] = $absent;
-                $existing = $slot[$key] ?? $absent;
-                if ($last) {
-                    if (!$keep || $existing === $absent) $slot[$key] = $value;
-                    return;
-                }
-                if (!self::holds($existing)) $slot[$key] = self::make($next);
-                $existing = null;
-                $slot = &$slot[$key];
-            } else {
+            if ($step->kind !== PathStep::KEY) return;
+            $name = (string) $step->key;
+            $existing = Values::child($holder, $name);
+            if ($last) {
+                if (!$keep || $existing === $absent) $holder->{$name} = $value;
                 return;
             }
+            $made = $make($existing === $absent ? null : $existing);
+            $holder->{$name} = $made;
+            $holder = $made;
         }
     }
 
     /**
-     * Keeps the row an empty input sits in, so the rows after it keep their indices.
+     * A value as it was read, with each list's rows numbered from 0 in index order, then those added.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    private static function finish($value)
+    {
+        if ($value instanceof Rows) {
+            $rows = [];
+            ksort($value->byIndex);
+            foreach ($value->byIndex as $row) $rows[] = self::finish($row);
+            foreach ($value->added as $row) $rows[] = self::finish($row);
+            return $rows;
+        }
+        if ($value instanceof \stdClass) {
+            foreach (get_object_vars($value) as $key => $item) $value->{(string) $key} = self::finish($item);
+        }
+        return $value;
+    }
+
+    /**
+     * Keeps the row of objects an empty input sits in, so a row whose inputs were all empty is still posted.
      *
      * @param array<int, PathStep> $steps
      * @param mixed $node
-     * @param array{gaps: int} $room
      */
-    private static function keepRow(\stdClass $root, array $steps, $node, Store $resolver, array &$room): void
+    private static function keepRow(\stdClass $root, array $steps, $node, Store $resolver): void
     {
         for ($end = count($steps) - 1; $end >= 0; $end--) {
             if ($steps[$end]->kind !== PathStep::INDEX) continue;
             $row = array_slice($steps, 0, $end + 1);
             $located = Store::locate($resolver, $node, $row);
             if ($located !== null && Derived::isObjectNode(Engine::resolveNode($located->node, $resolver))) {
-                self::setAt($root, $row, new \stdClass(), $room, true);
+                self::setAt($root, $row, new \stdClass(), true);
                 return;
             }
         }
@@ -281,12 +263,7 @@ final class FormData
         $rules = $resolved === null ? null : Derived::nonNullBranch($resolved, $resolver, $value);
         if (is_array($value)) {
             $items = $rules !== null && Values::get($rules, 'type') === 'array' ? Values::get($rules, 'items') : null;
-            $rows = Derived::isObjectNode(Engine::resolveNode($items, $resolver));
-            $list = [];
-            foreach ($value as $item) {
-                if ($item !== Values::absent() || $rows) $list[] = self::settle($items, $item === Values::absent() ? new \stdClass() : $item, $resolver, $above);
-            }
-            return $list;
+            return array_map(fn($row) => self::settle($items, $row, $resolver, $above), $value);
         }
         $self = $rules === null ? null : (Values::get($rules, 'hash') ?? $rules);
         if (!$value instanceof \stdClass || $rules === null || ($filling && in_array($self, $above, true))) return $value;
@@ -336,23 +313,23 @@ final class FormData
     public static function read($node, array $entries, Store $resolver)
     {
         $result = new \stdClass();
-        $count = count($entries);
-        $room = ['gaps' => $count];
         foreach ($entries as [$name, $raw]) {
             $steps = Paths::parse($name);
-            // A name takes at most 256 steps, and a key that starts with NUL is one nothing can hold.
+            // A name takes at most 256 steps, a key that starts with NUL is one nothing can hold, and none reaches a prototype.
             if ($steps === [] || count($steps) > self::MAX_STEPS) continue;
             foreach ($steps as $step) {
-                if ($step->kind === PathStep::INDEX && $step->index >= $count) continue 2;
-                if ($step->kind === PathStep::KEY && $step->key !== '' && $step->key[0] === "\0") continue 2;
+                if ($step->kind === PathStep::KEY && ($step->key === '__proto__' || $step->key === 'prototype' || $step->key === 'constructor' || ($step->key !== '' && $step->key[0] === "\0"))) continue 2;
             }
             $field = Store::locate($resolver, $node, $steps);
             if ($field === null) continue;
 
             if ($raw === '') {
+                $last = $steps[count($steps) - 1];
                 // Clearing a nullable field is how a form sets it to null.
-                if (Derived::takesNull($field->node, $resolver) && self::fieldType($field->node, $resolver) !== 'array') self::setAt($result, $steps, null, $room);
-                else self::keepRow($result, $steps, $node, $resolver, $room);
+                if (Derived::takesNull($field->node, $resolver) && self::fieldType($field->node, $resolver) !== 'array') self::setAt($result, $steps, null);
+                // A list's item is a value, so an empty one keeps its place.
+                elseif ($last->kind === PathStep::INDEX && !Derived::isObjectNode(Engine::resolveNode($field->node, $resolver))) self::setAt($result, $steps, '');
+                else self::keepRow($result, $steps, $node, $resolver);
                 continue;
             }
 
@@ -363,8 +340,8 @@ final class FormData
                 $field = Store::locate($resolver, $node, $steps);
                 if ($field === null) continue;
             }
-            self::setAt($result, $steps, self::readText($raw, self::fieldType($field->node, $resolver)), $room);
+            self::setAt($result, $steps, self::readText($raw, self::fieldType($field->node, $resolver)));
         }
-        return self::settle($node, $result, $resolver);
+        return self::settle($node, self::finish($result), $resolver);
     }
 }

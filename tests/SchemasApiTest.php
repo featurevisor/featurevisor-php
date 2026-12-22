@@ -150,7 +150,7 @@ final class SchemasApiTest extends TestCase
             'features' => new \stdClass(), 'variables' => new \stdClass(),
             'schemas' => ['form' => [
                 'hash' => 'form', 'type' => 'object',
-                'properties' => ['vat' => ['type' => 'string', 'minLength' => 2], 'n' => ['type' => 'string']],
+                'properties' => ['vat' => ['type' => 'string', 'minLength' => 2], 'n' => ['type' => 'string']], 'required' => [],
                 'mutations' => [['key' => 'm', 'conditions' => 'isNl', 'operations' => [['op' => 'appendUnique', 'path' => ['required'], 'value' => 'vat']]]],
             ]],
         ]);

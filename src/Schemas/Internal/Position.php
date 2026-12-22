@@ -19,6 +19,8 @@ final class Position
     private ?Position $parent = null;
     /** Whether a place under another has made its lookup. */
     private bool $made = false;
+    /** For a list's item without a title of its own, the list's, which its issues carry instead. */
+    public ?string $listTitle = null;
     /** @var string|int */
     private $key = '';
     private string $mkey = '';
@@ -46,7 +48,7 @@ final class Position
      * @param string|int $key
      * @param mixed $around
      */
-    public static function under(Position $parent, $key, string $mkey, $around): self
+    public static function under(Position $parent, $key, string $mkey, $around, ?string $listTitle = null): self
     {
         if (self::$unbuilt === null) {
             $unbuilt = new self([], new Lookup());
@@ -60,6 +62,7 @@ final class Position
         $place->parent = $parent;
         $place->key = $key;
         $place->mkey = $mkey;
+        $place->listTitle = $listTitle;
         return $place;
     }
 

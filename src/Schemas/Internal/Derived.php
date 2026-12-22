@@ -159,7 +159,10 @@ final class Derived
                 $range = self::rangeOf($rules);
                 return new FieldConstraints($isRequired, null, null, $range['min'], $range['max'], $range['step']);
             default:
-                return new FieldConstraints($isRequired, null, null, null, null, null, Values::get($rules, 'type') === 'array');
+                $list = Values::get($rules, 'type') === 'array';
+                $minItems = $list ? $number('minItems') : null;
+                $maxItems = $list ? $number('maxItems') : null;
+                return new FieldConstraints($isRequired, null, null, null, null, null, $list, $minItems === null ? null : (int) $minItems, $maxItems === null ? null : (int) $maxItems);
         }
     }
 

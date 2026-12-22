@@ -70,7 +70,7 @@ final class SchemasTest extends TestCase
                 'segments' => ['dutch' => ['conditions' => $dutch]],
                 'schemas' => ['signUp' => [
                     'hash' => 's1', 'type' => 'object',
-                    'properties' => ['taxId' => ['type' => 'string'], 'name' => ['type' => 'string']],
+                    'properties' => ['taxId' => ['type' => 'string'], 'name' => ['type' => 'string']], 'required' => [],
                     'mutations' => [['key' => 'dutch', 'conditions' => $dutch,
                         'operations' => [['op' => 'appendUnique', 'path' => ['required'], 'value' => 'taxId']]]],
                     'issues' => [['key' => 'noAda', 'conditions' => ['dutch', ['input' => 'name', 'operator' => 'equals', 'value' => 'Ada']],
@@ -457,7 +457,7 @@ final class SchemasTest extends TestCase
     public function testTranslatesLastSoItSeesTheMutation(): void
     {
         $seen = [];
-        $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},'
+        $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},"required":[],'
             .'"mutations":[{"key":"strict","conditions":[{"attribute":"mode","operator":"equals","value":"x"}],"operations":[{"op":"append","path":["required"],"value":"a"}]}]}}');
         $schemas = Schemas::create($this->instance($datafile), [], function (SchemaIssue $issue) use (&$seen): ?string {
             $seen[] = $issue->mutation;
@@ -502,7 +502,7 @@ final class SchemasTest extends TestCase
 
     public function testAViewFollowsContextChanges(): void
     {
-        $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},'
+        $datafile = self::datafile('1', '{"s":{"hash":"s1","type":"object","properties":{"a":{"type":"string"}},"required":[],'
             .'"mutations":[{"key":"strict","conditions":[{"attribute":"mode","operator":"equals","value":"x"}],"operations":[{"op":"append","path":["required"],"value":"a"}]}]}}');
         $f = $this->instance($datafile);
         $view = Schemas::create($f)->get('s')->withInput([]);

@@ -79,6 +79,169 @@ final class Views
         return $always ??= self::adjuster(static fn($conditions): bool => $conditions === '*');
     }
 
+    /** Whether conditions read the value at their node, through `input` or a `valueFrom` that reads it. @param mixed $conditions */
+    public static function readsInputCondition($conditions): bool
+    {
+        $found = false;
+        Engine::inputsOf($conditions, static function (string $path) use (&$found): void {
+            $found = true;
+        });
+        return $found;
+    }
+
+    /**
+     * A matcher for what describes a schema without an input: conditions that read the input do not match, and those
+     * that read only the context, or nothing, as `*`, are answered.
+     */
+    public static function contextOnly(Closure $match): Closure
+    {
+        return static fn($conditions, $readers): bool => !self::readsInputCondition($conditions) && $match($conditions, $readers);
+    }
+
+    /** Whether a schema has mutations, at any depth and through references, whose conditions read the context alone. @param mixed $node */
+    public static function contextMutates($node, Store $resolver): bool
+    {
+        return self::someNode($node, $resolver, static function (\stdClass $each): bool {
+            $mutations = $each->mutations ?? null;
+            if (!is_array($mutations)) return false;
+            foreach ($mutations as $mutation) {
+                if ($mutation instanceof \stdClass && ($mutation->conditions ?? null) !== '*' && !self::readsInputCondition($mutation->conditions ?? null)) return true;
+            }
+            return false;
+        });
+    }
+
+    /** Whether a schema has mutations at any depth, through references too, which a form read once may bring fields for. */
+    public static function holdsMutations($node, Store $resolver): bool
+    {
+        return self::someNode($node, $resolver, static fn(\stdClass $each): bool => Engine::hasMutations($each));
+    }
+
+    /**
+     * The parts of a source that read outside the value: an attribute or a variable, and a lookup's table and key.
+     *
+     * @param mixed $source
+     * @param array<int, \stdClass> $into
+     */
+    private static function outsideSources($source, array &$into): void
+    {
+        if (!$source instanceof \stdClass || is_string($source->input ?? null)) return;
+        $lookup = $source->lookup ?? null;
+        if ($lookup instanceof \stdClass) {
+            if (!(($lookup->table ?? null) instanceof \stdClass)) self::outsideSources($lookup, $into);
+            self::outsideSources($source->key ?? null, $into);
+            return;
+        }
+        $into[] = $source;
+    }
+
+    /**
+     * The leaves of conditions that read outside the value, each alone, and the sources compared with it.
+     *
+     * @param mixed $conditions
+     * @param array{conditions: array<int, mixed>, sources: array<int, \stdClass>} $reads
+     */
+    private static function outsideLeaves($conditions, array &$reads, int $depth = 0): void
+    {
+        if ($depth > Engine::MAX_REFERENCE_DEPTH) return;
+        $tree = $conditions;
+        if (is_string($tree) && preg_match('/\A\s*[{\[]/', $tree) === 1) {
+            $tree = json_decode($tree);
+            if ($tree === null) return;
+        }
+        if (is_array($tree)) {
+            foreach ($tree as $each) self::outsideLeaves($each, $reads, $depth + 1);
+            return;
+        }
+        if (is_string($tree)) {
+            if ($tree !== '*') $reads['conditions'][] = $tree;
+            return;
+        }
+        if (!$tree instanceof \stdClass) return;
+        $grouped = false;
+        foreach (['and', 'or', 'not'] as $group) {
+            if (property_exists($tree, $group)) {
+                $grouped = true;
+                self::outsideLeaves($tree->{$group}, $reads, $depth + 1);
+            }
+        }
+        if ($grouped) return;
+        $from = $tree->valueFrom ?? null;
+        if (is_string($tree->input ?? null)) {
+            // The value's own side is the input, so only the other side reads outside.
+            self::outsideSources($from, $reads['sources']);
+            return;
+        }
+        if ($from instanceof \stdClass && is_string($from->input ?? null)) {
+            // Compared with a field, so what the leaf's own side reads is what can change.
+            if (is_string($tree->attribute ?? null)) {
+                $reads['sources'][] = (object) ['attribute' => $tree->attribute];
+            } elseif (is_string($tree->variable ?? null)) {
+                $reads['sources'][] = isset($tree->feature) ? (object) ['feature' => $tree->feature, 'variable' => $tree->variable, 'path' => $tree->path ?? null] : (object) ['variable' => $tree->variable, 'path' => $tree->path ?? null];
+            }
+            return;
+        }
+        $reads['conditions'][] = $tree;
+    }
+
+    /**
+     * What a schema reads from outside its value, at any depth, through references and what its mutations write: the
+     * leaves of its mutations' and issue entries' conditions, each alone, and every attribute, variable or table its
+     * keywords, defaults and entries' params read. Answering them tells whether the same value could validate
+     * otherwise, without the context itself.
+     *
+     * @param mixed $node
+     * @return array{conditions: array<int, mixed>, sources: array<int, \stdClass>}
+     */
+    public static function outsideReadsOf($node, Store $resolver): array
+    {
+        $reads = ['conditions' => [], 'sources' => []];
+        $seen = [];
+        $collect = static function (\stdClass $each) use (&$reads, &$seen, $resolver, &$collect): bool {
+            if (in_array($each, $seen, true)) return false;
+            $seen[] = $each;
+            foreach (Keywords::readKeywords($each) as $keyword) self::outsideSources($each->{$keyword}, $reads['sources']);
+            if (Keywords::isDefaultRead($each)) self::outsideSources(Values::get(Values::get($each, 'annotations'), 'default'), $reads['sources']);
+            foreach ([$each->mutations ?? null, $each->issues ?? null] as $list) {
+                if (!is_array($list)) continue;
+                foreach ($list as $entry) {
+                    if (!$entry instanceof \stdClass) continue;
+                    self::outsideLeaves($entry->conditions ?? null, $reads);
+                    if (($entry->params ?? null) instanceof \stdClass) {
+                        foreach (get_object_vars($entry->params) as $param) self::outsideSources($param, $reads['sources']);
+                    }
+                }
+            }
+            foreach (self::writesOf($each, $resolver) as $write) {
+                $part = $write['written']['part'];
+                if ($part instanceof \stdClass) self::someNode($part, $resolver, $collect);
+            }
+            return false;
+        };
+        self::someNode($node, $resolver, $collect);
+        return $reads;
+    }
+
+    /** Whether a schema has `issues` entries at any depth, or a mutation that writes them, through references too. */
+    public static function holdsEntries($node, Store $resolver): bool
+    {
+        return self::someNode($node, $resolver, static function (\stdClass $each): bool {
+            $issues = $each->issues ?? null;
+            if (is_array($issues) && $issues !== []) return true;
+            $mutations = $each->mutations ?? null;
+            if (!is_array($mutations)) return false;
+            foreach ($mutations as $mutation) {
+                $operations = $mutation instanceof \stdClass ? ($mutation->operations ?? null) : null;
+                if (!is_array($operations)) continue;
+                foreach ($operations as $operation) {
+                    $path = $operation instanceof \stdClass ? ($operation->path ?? null) : null;
+                    if (is_array($path) && in_array('issues', $path, true)) return true;
+                }
+            }
+            return false;
+        });
+    }
+
     /** Whether a schema has mutations that always apply, at any depth, which the build could not apply itself. */
     public static function alwaysChanges($node, Store $resolver): bool
     {
@@ -722,6 +885,63 @@ final class Views
             }
         };
         $visit($node, '', [], null);
+        // An optional object left with no values once read is not there, so each field inside one decides whether its
+        // own fields are asked for, at every depth.
+        $holdsObject = static function ($field) use ($resolver): bool {
+            $target = $field instanceof \stdClass && is_string(Values::get($field, 'schema')) ? Engine::referenceOf($field, $resolver) : $field;
+            return $target instanceof \stdClass && (Values::get($target, 'type') === 'object' || Values::get($target, 'properties') instanceof \stdClass || Values::isList(Values::get($target, 'oneOf')));
+        };
+        $ownFields = static function ($current, array $seen, array $found = []) use (&$ownFields, $resolver): array {
+            if (!$current instanceof \stdClass) return $found;
+            $key = Values::get($current, 'schema');
+            if (is_string($key)) return in_array($key, $seen, true) ? $found : $ownFields(Engine::referenceOf($current, $resolver), [...$seen, $key], $found);
+            $properties = Values::get($current, 'properties');
+            if ($properties instanceof \stdClass) {
+                foreach (Values::keys($properties) as $name) {
+                    if (!in_array($name, $found, true)) $found[] = $name;
+                }
+            }
+            $branches = Values::get($current, 'oneOf');
+            if (Values::isList($branches)) {
+                foreach ($branches as $branch) $found = $ownFields($branch, $seen, $found);
+            }
+            return $found;
+        };
+        $pathOf = static fn(string $at, ?string $name, ?string $many): string => $name !== null ? self::joinRead($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? self::joinRead($at, $many) : $at));
+        $inside = static function ($current, string $at, array $seen, array &$found) use (&$inside, $pathOf, $resolver): void {
+            if (!$current instanceof \stdClass) return;
+            $key = Values::get($current, 'schema');
+            if (is_string($key)) {
+                if (!in_array($key, $seen, true)) $inside(Engine::referenceOf($current, $resolver), $at, [...$seen, $key], $found);
+                return;
+            }
+            foreach (self::childrenOf($current) as [$child, $name, $many]) {
+                $path = $pathOf($at, $name, $many);
+                if (($name !== null || $many !== null) && !in_array($path, $found, true)) $found[] = $path;
+                $inside($child, $path, $seen, $found);
+            }
+        };
+        $optionals = static function ($current, string $at, array $seen) use (&$optionals, $holdsObject, $ownFields, $inside, $pathOf, $add, $resolver): void {
+            if (!$current instanceof \stdClass) return;
+            $key = Values::get($current, 'schema');
+            if (is_string($key)) {
+                if (!in_array($key, $seen, true)) $optionals(Engine::referenceOf($current, $resolver), $at, [...$seen, $key]);
+                return;
+            }
+            foreach (self::childrenOf($current) as [$child, $name, $many]) {
+                $path = $pathOf($at, $name, $many);
+                if ($name !== null && $holdsObject($child)) {
+                    $fields = array_map(static fn(string $field): string => self::joinRead($path, $field), $ownFields($child, $seen));
+                    $found = [];
+                    $inside($child, $path, $seen, $found);
+                    foreach ($found as $read) {
+                        foreach ($fields as $field) $add($read, $field);
+                    }
+                }
+                $optionals($child, $path, $seen);
+            }
+        };
+        $optionals($node, '', []);
         // Entries judge no shape themselves, so one pass over what the rest can change is enough.
         $shaped = array_map('strval', array_keys($index));
         foreach ($entries as $entry) {
@@ -811,6 +1031,40 @@ final class Views
      * @param mixed $value
      * @return array{required: array<int, string>, missing: array<int, string>}
      */
+    /** Whether a field holds an object: its own, a schema's it references, a nullable one or one with variants. @param mixed $field */
+    private static function holdsObject($field, Store $resolver): bool
+    {
+        $node = Engine::resolveNode($field, $resolver);
+        if ($node === null) return false;
+        return Derived::isObjectNode($node) || Variants::of($node, $resolver) !== null || Derived::isObjectNode(Derived::nonNullBranch($node, $resolver));
+    }
+
+    /**
+     * Whether a value is one of a field's choices now, or the field has none. A list of choices is, while one of its
+     * items still is.
+     *
+     * @param mixed $field
+     * @param mixed $value
+     */
+    private static function isChoice($field, $value, Store $resolver): bool
+    {
+        $options = Derived::options($field, $resolver);
+        if ($options === []) return true;
+        $offered = static function ($item) use ($options): bool {
+            foreach ($options as $option) {
+                if (Values::same(Values::plain($option->value), $item)) return true;
+            }
+            return false;
+        };
+        if (is_array($value) && Values::isList($value)) {
+            foreach ($value as $item) {
+                if ($offered($item)) return true;
+            }
+            return false;
+        }
+        return $offered($value);
+    }
+
     public static function progressOf($node, $value, Closure $adjust, Store $resolver): array
     {
         $required = [];
@@ -843,19 +1097,29 @@ final class Views
             if (!$value instanceof \stdClass) return;
             $properties = Values::get($resolved, 'properties');
             $properties = $properties instanceof \stdClass ? $properties : null;
-            foreach (Engine::requiredKeys($resolved, $value) as $name => $trigger) {
+            $keys = Engine::requiredKeys($resolved, $value);
+            foreach ($keys as $name => $trigger) {
                 $name = (string) $name;
-                if (Values::get(Values::get($properties, $name), 'excluded') === true) continue;
+                $field = Values::get($properties, $name);
+                // An object is no field to fill: its own required fields are, below.
+                if (Values::get($field, 'excluded') === true || self::holdsObject($field, $resolver)) continue;
                 $path = self::joinRead($at, $name);
                 $required[] = $path;
-                if (!property_exists($value, $name)) $missing[] = $path;
+                // A field with nothing, an empty list, or a value that is no longer one of its choices is missing.
+                if (!property_exists($value, $name) || $value->{$name} === [] || !self::isChoice($field, $value->{$name}, $resolver)) $missing[] = $path;
             }
             if ($properties !== null) {
-                // In name order, which every SDK can follow whatever its maps keep.
+                // In name order, which every SDK can follow whatever its maps keep. A required object nothing was
+                // entered for counts what it asks for.
                 $names = Values::keys($properties);
                 sort($names, SORT_STRING);
                 foreach ($names as $name) {
-                    if (property_exists($value, $name)) $visit($properties->{$name}, self::joinRead($at, $name), $value->{$name}, $followed);
+                    $field = $properties->{$name};
+                    if (property_exists($value, $name)) {
+                        $visit($field, self::joinRead($at, $name), $value->{$name}, $followed);
+                    } elseif (array_key_exists($name, $keys) && Values::get($field, 'excluded') !== true && self::holdsObject($field, $resolver)) {
+                        $visit($field, self::joinRead($at, $name), new \stdClass(), $followed);
+                    }
                 }
             }
         };

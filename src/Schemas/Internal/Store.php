@@ -55,6 +55,10 @@ final class Store
     /** @var array<string, array{0: \stdClass, 1: Closure, 2: array{reason: string, details: array<string, mixed>}}> What resolve answered for each key the datafile has, dropped with a datafile. */
     private array $resolved = [];
     private int $generation = 0;
+    /** @var array<string, array{0: mixed, 1: array{conditions: array<int, mixed>, sources: array<int, \stdClass>}}> What each schema reads from outside its value, by its entry. */
+    private array $outside = [];
+    /** @var array<string, array{0: string, 1: string, 2: string}> The version each schema last made, with what it was made from. */
+    private array $fingerprints = [];
     /** How many times the instance's context or sticky values changed, counted from the first view's use. */
     private int $contextChanges = 0;
     private bool $watchesContext = false;
@@ -310,7 +314,7 @@ final class Store
         $found = $name === 'static' ? Views::isStatic($node, $this)
             : ($name === 'values' ? Views::readsValues($node, $this)
             : ($name === 'input' ? Reading::readsInput($node, $this)
-            : ($name === 'always' ? Views::alwaysChanges($node, $this) : Views::followsContext($node, $this))));
+            : ($name === 'always' ? Views::alwaysChanges($node, $this) : ($name === 'entries' ? Views::holdsEntries($node, $this) : ($name === 'mutations' ? Views::holdsMutations($node, $this) : ($name === 'contextMutates' ? Views::contextMutates($node, $this) : Views::followsContext($node, $this)))))));
         return $this->facts[$name][$key] = $found;
     }
 
@@ -324,7 +328,7 @@ final class Store
     {
         $this->sync();
         if (isset($this->shapes[$key])) return $this->shapes[$key];
-        $shape = [$this->readsInput($key), $this->alwaysChanges($key)];
+        $shape = [$this->readsInput($key), $this->alwaysChanges($key) || $this->contextMutates($key)];
         if ($this->node($key) === null) return $shape;
         if (count($this->shapes) >= self::REMEMBERED_LIMIT) $this->shapes = [];
         return $this->shapes[$key] = $shape;
@@ -362,6 +366,27 @@ final class Store
         return $this->facts['input'][$key] ?? $this->know('input', $key);
     }
 
+    /** Whether a schema has mutations at any depth, which a form read once may bring fields for. */
+    public function holdsMutations(string $key): bool
+    {
+        $this->sync();
+        return $this->facts['mutations'][$key] ?? $this->know('mutations', $key);
+    }
+
+    /** Whether a schema has `issues` entries, which a view's field judges on the whole input. */
+    public function holdsEntries(string $key): bool
+    {
+        $this->sync();
+        return $this->facts['entries'][$key] ?? $this->know('entries', $key);
+    }
+
+    /** Whether a schema has mutations whose conditions read the context alone, which a handle outside a view follows. */
+    public function contextMutates(string $key): bool
+    {
+        $this->sync();
+        return $this->facts['contextMutates'][$key] ?? $this->know('contextMutates', $key);
+    }
+
     /** Whether a schema has mutations that always apply, which a handle outside a view describes it with. */
     public function alwaysChanges(string $key): bool
     {
@@ -379,10 +404,40 @@ final class Store
     /**
      * The same as version, and with the context for a schema whose rules read it, for what renders with the schema.
      */
-    public function contextualVersion(string $key): ?string
+    public function contextualVersion(string $key, array $context = []): ?string
     {
         $version = $this->version($key);
-        return $version !== null && $this->followsContext($key) ? $version.' '.$this->contextVersion() : $version;
+        if ($version === null || !$this->followsContext($key)) return $version;
+        // Worked out again only once the context, a sticky value or the datafile has changed.
+        $stamp = $this->contextVersion().' '.$this->f->datafileGeneration().' '.json_encode(Values::native($context), JSON_PARTIAL_OUTPUT_ON_ERROR);
+        $kept = $this->fingerprints[$key] ?? null;
+        if ($kept !== null && $kept[0] === $version && $kept[1] === $stamp) return $kept[2];
+        $node = $this->entry($key);
+        $fact = $this->outside[$key] ?? null;
+        if ($fact === null || $fact[0] !== $node) {
+            if (count($this->outside) >= self::REMEMBERED_LIMIT) $this->outside = [];
+            $fact = $this->outside[$key] = [$node, Views::outsideReadsOf($this->node($key), $this)];
+        }
+        $reads = $fact[1];
+        $none = static fn(string $path) => Values::absent();
+        $answers = $this->read($key, $context, static function (array $found, Closure $match, callable $read) use ($reads, $none): array {
+            $answer = static function (callable $work) {
+                try {
+                    $value = $work();
+                    return $value === Values::absent() ? '~' : $value;
+                } catch (\Throwable $error) {
+                    return 'error';
+                }
+            };
+            $made = [];
+            foreach ($reads['conditions'] as $conditions) $made[] = $answer(static fn() => $match($conditions, $none));
+            foreach ($reads['sources'] as $source) $made[] = $answer(static fn() => $read($source));
+            return $made;
+        });
+        $made = $version.' '.hash('fnv1a32', (string) json_encode(Values::native($answers), JSON_PARTIAL_OUTPUT_ON_ERROR));
+        if (count($this->fingerprints) >= self::REMEMBERED_LIMIT) $this->fingerprints = [];
+        $this->fingerprints[$key] = [$version, $stamp, $made];
+        return $made;
     }
 
     /**
@@ -398,6 +453,7 @@ final class Store
         $keyword = $failure['keyword'] ?? null;
         $read = $failure['read'] ?? null;
         $format = $failure['format'] ?? null;
+        $construct = $failure['construct'] ?? null;
         $name = Values::quote($schema);
         if ($code === 'schema_read_skipped') {
             ($this->api['reportDiagnostic'])([
@@ -411,7 +467,7 @@ final class Store
         $pattern = $failure['pattern'] ?? null;
         $check = $failure['check'] ?? null;
         // A pattern fails alike in every schema, so it is reported once whichever carries it.
-        if (!$this->once((string) json_encode([$code, $schema, $pattern, $check, $keyword, $format, $read]))) return;
+        if (!$this->once((string) json_encode([$code, $schema, $pattern, $check, $keyword, $format, $read, $construct]))) return;
         switch ($code) {
             case 'schema_pattern_unsupported':
                 $message = 'Pattern '.Values::quote((string) $pattern).' does not compile in PHP, so it fails every value.';
@@ -423,6 +479,10 @@ final class Store
                 $message = 'Check '.Values::quote((string) $check).' of schema '.$name.' threw or rejected, so the value it checks fails closed.';
                 break;
             case 'schema_keyword_unsupported':
+                if ($construct !== null) {
+                    $message = 'Schema '.$name.' has conditions with '.$construct.', which this release of the SDK does not read, so the values they apply to fail closed rather than pass a rule that would refuse them. Upgrade the SDK, or keep the conditions out of what this application\'s target delivers.';
+                    break;
+                }
                 $message = 'Schema '.$name.' uses '.($format !== null ? 'format '.Values::quote((string) $format) : 'keyword '.Values::quote((string) $keyword))
                     .', which this release of Featurevisor\\Schemas does not read, so the values it applies to fail closed. Upgrade the package, or keep the keyword out of what this application\'s target delivers.';
                 break;
@@ -440,13 +500,25 @@ final class Store
         } elseif ($check !== null) {
             $details = ['schemaKey' => $schema, 'check' => $check, 'path' => $failure['path'] ?? ''];
         } elseif ($keyword !== null) {
-            $details = ['schemaKey' => $schema, 'keyword' => $keyword] + ($format !== null ? ['format' => $format] : []) + ($read !== null ? ['read' => $read] : []);
+            $details = ['schemaKey' => $schema, 'keyword' => $keyword] + ($format !== null ? ['format' => $format] : []) + ($read !== null ? ['read' => $read] : []) + ($construct !== null ? ['construct' => $construct] : []);
         } else {
             $details = ['schemaKey' => $schema];
         }
         $diagnostic = ['level' => 'error', 'code' => $code, 'message' => $message, 'details' => $details];
         if (($failure['error'] ?? null) !== null) $diagnostic['originalError'] = $failure['error'];
         ($this->api['reportDiagnostic'])($diagnostic);
+    }
+
+    /**
+     * The first construct in conditions the SDK does not know, where the SDK can say, which fails a node closed. An SDK
+     * from before it leaves such conditions to not match.
+     *
+     * @param mixed $conditions
+     */
+    public function unsupported($conditions): ?string
+    {
+        if (!isset($this->api['findUnsupportedCondition']) || $conditions === null) return null;
+        return ($this->api['findUnsupportedCondition'])($conditions, ['readers' => ['input' => static fn() => null]]);
     }
 
     /** Reports schema_not_found once per key. */
@@ -535,7 +607,9 @@ final class Store
                 }
                 if (Values::has($properties, $name)) {
                     $node = $properties->{$name};
-                    $excluded = $excluded || Values::get($node, 'excluded') === true;
+                    // A view that starts at a field has no input for what is around it, so only what is inside it can say
+                    // the field does not apply, and it is judged rather than let through.
+                    $excluded = $excluded || (Values::get($node, 'excluded') === true && ($walk === null || $index >= $walk->start));
                     $mpath[] = $name;
                 } elseif (Values::get($resolved, 'additionalProperties') instanceof \stdClass) {
                     $node = $resolved->additionalProperties;

@@ -28,6 +28,15 @@ final class Located
     public $around = null;
     /** Whether the field, or one it sits in, is excluded, so nothing about it is judged. */
     public bool $excluded = false;
+    /**
+     * For a field of a view, the view's whole input: its validator, the input with the field's value in its place, where
+     * it sits and the field's path from the view's root, whose objects' entries about the field it runs.
+     *
+     * @var array{0: Closure, 1: mixed, 2: Position, 3: array<int, string|int>}|null
+     */
+    public ?array $whole = null;
+    /** For a list's item without a title of its own, the list's. */
+    public ?string $listTitle = null;
 
     /**
      * The schema itself, which has no path to follow, or a field's own once its fields are set.
