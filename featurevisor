@@ -448,7 +448,15 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
         }
         $fail($message, 'datafile', null);
     } elseif (!array_key_exists($schema, (array) ((is_string($datafile) ? json_decode($datafile, true) : $datafile)['schemas'] ?? []))) {
-        $fail('Target "'.(is_string($target) ? $target : 'undefined')."\" does not deliver schema \"$schema\". Tag the schema for it, or list it in its includeSchemas.", $schema, null);
+        $content = is_string($datafile) ? json_decode($datafile, true) : $datafile;
+        if (is_string($target) && $target !== '' && ($content['schemaVersion'] ?? null) === '2') {
+            $message = "Target \"$target\" builds datafiles with schema \"2\", which carry no schemas. Test schema \"$schema\" without a target, or with one that builds schema \"4\".";
+        } elseif (is_string($target) && $target !== '') {
+            $message = "Target \"$target\" does not deliver schema \"$schema\". Tag the schema for it, or list it in its includeSchemas.";
+        } else {
+            $message = 'The datafile'.(is_string($environment) && $environment !== '' ? " for environment \"$environment\"" : '')." lacks schema \"$schema\", since its file could not be read. Run lint to see why.";
+        }
+        $fail($message, $schema, null);
     } else {
         $f = Featurevisor::createFeaturevisor([
             'datafile' => $datafile,
@@ -506,8 +514,10 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
         $lines = [];
         foreach ($assertion['expectedConstraints'] as $index => $expected) {
             $actual = $constraintsFound[$index] ?? [];
-            foreach ($expected as $member => $want) {
-                if ($member === 'path') continue;
+            // In one order, whatever order the spec wrote them in, so every runner says the same.
+            foreach (['required', 'minLength', 'maxLength', 'min', 'max', 'step', 'multiple'] as $member) {
+                if (!array_key_exists($member, $expected)) continue;
+                $want = $expected[$member];
                 $got = $actual[$member] ?? null;
                 if ($member === 'required' && $got === null) $got = false;
                 $same = is_numeric($got) && is_numeric($want) && !is_string($got) && !is_string($want) ? (float) $got === (float) $want : $got === $want;
