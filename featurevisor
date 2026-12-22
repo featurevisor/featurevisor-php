@@ -432,6 +432,10 @@ function selectTestExecutions(string $projectPath, array $cliOptions, array $set
 function testSchema(array $assertion, string $schema, $datafile, array $pathBase): array {
     $started = microtime(true);
     $errors = [];
+    $constraintsFound = [];
+    // The expected entries whose path names no field, by their place in the list.
+    $unnamed = [];
+    $excludedFound = null;
     $fail = static function (string $message, $expected, $actual) use (&$errors, $pathBase): void {
         $errors[] = testFailure('schema', $pathBase, $expected, $actual, [], $message);
     };
@@ -447,12 +451,44 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
         }
         $fail($message, 'datafile', null);
     } elseif (!array_key_exists($schema, (array) ((is_string($datafile) ? json_decode($datafile, true) : $datafile)['schemas'] ?? []))) {
-        $fail('Target "'.(is_string($target) ? $target : 'undefined')."\" does not deliver schema \"$schema\". Tag the schema for it, or list it in its includeSchemas.", $schema, null);
+        $content = is_string($datafile) ? json_decode($datafile, true) : $datafile;
+        if (is_string($target) && $target !== '' && ($content['schemaVersion'] ?? null) === '2') {
+            $message = "Target \"$target\" builds datafiles with schema \"2\", which carry no schemas. Test schema \"$schema\" without a target, or with one that builds schema \"4\".";
+        } elseif (is_string($target) && $target !== '') {
+            $message = "Target \"$target\" does not deliver schema \"$schema\". Tag the schema for it, or list it in its includeSchemas.";
+        } else {
+            $message = 'The datafile'.(is_string($environment) && $environment !== '' ? " for environment \"$environment\"" : '')." lacks schema \"$schema\", since its file could not be read. Run lint to see why.";
+        }
+        $fail($message, $schema, null);
     } else {
-        $f = Featurevisor::createFeaturevisor(['datafile' => $datafile, 'context' => $assertion['context'] ?? [], 'logLevel' => 'fatal']);
+        $f = Featurevisor::createFeaturevisor([
+            'datafile' => $datafile,
+            'context' => $assertion['context'] ?? [],
+            'stickyFeatures' => $assertion['stickyFeatures'] ?? [],
+            'stickyVariables' => $assertion['stickyVariables'] ?? [],
+            'logLevel' => 'fatal',
+        ]);
         $schemas = \Featurevisor\Schemas\Schemas::create($f);
         try {
             $issues = array_map('describeSchemaIssue', $schemas->validate($schema, $assertion['value'] ?? null)->issues);
+            // What a form reads at each expected field, through withInput, compared once validated.
+            if (is_array($assertion['expectedConstraints'] ?? null)) {
+                $view = $schemas->get($schema)->withInput($assertion['value'] ?? null);
+                foreach ($assertion['expectedConstraints'] as $index => $expected) {
+                    $path = is_array($expected) ? ($expected['path'] ?? null) : null;
+                    // Lint says so too, for a spec run before it.
+                    if (!is_array($path) || !arrayIsList($path)) {
+                        throw new InvalidArgumentException('A `path` in expectedConstraints is a list, such as [address, city], not '.schemaIssueJson($path).'.');
+                    }
+                    $unnamed[$index] = !schemaNamesField($view, $assertion['value'] ?? null, $path);
+                    $constraintsFound[$index] = $unnamed[$index] ? [] : schemaConstraintsAt($view, $path);
+                }
+            }
+            // The fields the view leaves out for this value, compared as a set of paths.
+            if (is_array($assertion['expectedExcluded'] ?? null)) {
+                $excludedFound = [];
+                schemaExcludedWalk($schemas->get($schema)->withInput($assertion['value'] ?? null), $assertion['value'] ?? null, [], $excludedFound);
+            }
         } finally {
             $schemas->close();
             $f->close();
@@ -490,11 +526,126 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
             }
         }
     }
+    if ($datafile !== null && $excludedFound !== null && is_array($assertion['expectedExcluded'] ?? null)) {
+        $wanted = array_values(array_unique(array_map('schemaIssueJson', $assertion['expectedExcluded'])));
+        $found = array_values(array_unique(array_map('schemaIssueJson', $excludedFound)));
+        $lines = array_merge(
+            array_map(static fn(string $path): string => '       missing: '.$path, array_values(array_diff($wanted, $found))),
+            array_map(static fn(string $path): string => '       unexpected: '.$path, array_values(array_diff($found, $wanted)))
+        );
+        if (count($lines) > 0) $fail("The excluded fields differ from expectedExcluded:\n".implode("\n", $lines), $assertion['expectedExcluded'], $excludedFound);
+    }
+    if ($datafile !== null && is_array($assertion['expectedConstraints'] ?? null)) {
+        $lines = [];
+        foreach ($assertion['expectedConstraints'] as $index => $expected) {
+            if ($unnamed[$index] ?? false) {
+                $lines[] = '       '.schemaIssueJson($expected['path'] ?? null).' names no field';
+                continue;
+            }
+            $actual = $constraintsFound[$index] ?? [];
+            // In one order, whatever order the spec wrote them in, so every runner says the same.
+            foreach (['required', 'minLength', 'maxLength', 'min', 'max', 'step', 'multiple', 'minItems', 'maxItems'] as $member) {
+                if (!array_key_exists($member, $expected)) continue;
+                $want = $expected[$member];
+                $got = $actual[$member] ?? null;
+                if ($member === 'required' && $got === null) $got = false;
+                $same = is_numeric($got) && is_numeric($want) && !is_string($got) && !is_string($want) ? (float) $got === (float) $want : $got === $want;
+                if (!$same) {
+                    $lines[] = '       '.schemaIssueJson($expected['path'] ?? null).' '.$member.': expected '.schemaIssueJson($want).', found '.($got === null ? 'undefined' : schemaIssueJson($got));
+                }
+            }
+        }
+        if (count($lines) > 0) $fail("The constraints differ from expectedConstraints:\n".implode("\n", $lines), $assertion['expectedConstraints'], $constraintsFound);
+    }
     return ['hasError' => count($errors) > 0, 'errors' => $errors, 'duration' => (microtime(true) - $started) * 1000];
 }
 
+/**
+ * Whether each step of a path leads somewhere, so a misspelt one does not read as a field with no constraints.
+ * Text is a key the value holds, a field the object lists, or a key whose values the schema describes. A number is
+ * a row the value holds, or any row of a list, since a form can add it.
+ *
+ * @param mixed $value
+ * @param array<int, string|int> $path
+ */
+function schemaNamesField(\Featurevisor\Schemas\SchemaHandle $view, $value, array $path): bool {
+    $at = $view;
+    $held = $value;
+    foreach ($path as $step) {
+        $isRow = is_int($step);
+        // The value is as the listing holds it, objects apart from lists.
+        $holds = $isRow ? is_array($held) && array_key_exists($step, $held) : $held instanceof stdClass && property_exists($held, $step);
+        if ($isRow && !$holds && (!in_array($at->renderAs(), ['list', 'multiselect'], true) || $step < 0)) return false;
+        $names = $isRow ? [] : array_map(static fn(\Featurevisor\Schemas\SchemaHandle $field): string => $field->name(), $at->fields());
+        $next = $at->field($isRow ? $step : \Featurevisor\Schemas\Internal\Paths::joinKey('', (string) $step));
+        if (!$isRow && !$holds && !in_array((string) $step, $names, true) && $next->renderAs() === null) return false;
+        $held = !$holds ? null : ($isRow ? $held[$step] : $held->{$step});
+        $at = $next;
+    }
+    return true;
+}
+
+/**
+ * A field's constraints as a form reads them from a view, by the names the specs use: the object holding it
+ * lists them by key, so a row's field reads its row's, and the value itself has its own.
+ *
+ * @param array<int, string|int> $path
+ * @return array<string, mixed>
+ */
+function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, array $path): array {
+    $named = static fn(\Featurevisor\Schemas\FieldConstraints $constraints): array => array_filter([
+        'required' => $constraints->required ?: null, 'minLength' => $constraints->minLength, 'maxLength' => $constraints->maxLength,
+        'min' => $constraints->min, 'max' => $constraints->max, 'step' => $constraints->step, 'multiple' => $constraints->multiple ?: null,
+        'minItems' => $constraints->minItems, 'maxItems' => $constraints->maxItems,
+    ], static fn($value): bool => $value !== null);
+    if ($path === []) return $view->renderAs() === 'object' ? [] : $named($view->constraints());
+    $last = $path[count($path) - 1];
+    if (is_int($last)) return [];
+    // Each step is reached by its key or its index, never by joining the path with dots.
+    $parent = $view;
+    foreach (array_slice($path, 0, -1) as $part) $parent = $parent->field(is_int($part) ? $part : \Featurevisor\Schemas\Internal\Paths::joinKey('', (string) $part));
+    $byKey = $parent->renderAs() === 'object' ? $parent->fieldConstraints() : [];
+    $key = \Featurevisor\Schemas\Internal\Paths::joinKey('', (string) $last);
+    return isset($byKey[$key]) ? $named($byKey[$key]) : [];
+}
+
+/**
+ * Walks a view for the fields it leaves out: for an object, or the root, the handle's fields in order, then the
+ * value's own keys among them not, in its order. An excluded field is recorded and not entered, any other is entered
+ * where its value is an object or a list, and a list that renders as one walks each row by its index.
+ *
+ * @param mixed $value
+ * @param array<int, string|int> $path
+ * @param array<int, array<int, string|int>> $found
+ */
+function schemaExcludedWalk(\Featurevisor\Schemas\SchemaHandle $handle, $value, array $path, array &$found): void {
+    if (is_array($value) && $handle->renderAs() === 'list') {
+        foreach ($value as $index => $row) {
+            if (is_array($row) || $row instanceof stdClass) schemaExcludedWalk($handle->field((int) $index), $row, [...$path, $index], $found);
+        }
+        return;
+    }
+    // The value itself is walked by its handle's fields, whatever it is.
+    $isObject = $value instanceof stdClass;
+    if (!$isObject && $path !== []) return;
+    $names = array_map(static fn(\Featurevisor\Schemas\SchemaHandle $field): string => $field->name(), $handle->fields());
+    foreach ($isObject ? array_keys(get_object_vars($value)) : [] as $key) {
+        if (!in_array((string) $key, $names, true)) $names[] = (string) $key;
+    }
+    foreach ($names as $name) {
+        // A key is reached as a path writes it, quoted where it would read otherwise, never by joining with dots.
+        $child = $handle->field(\Featurevisor\Schemas\Internal\Paths::joinKey('', $name));
+        if ($child->excluded()) {
+            $found[] = [...$path, $name];
+            continue;
+        }
+        $held = $isObject ? ($value->{$name} ?? null) : null;
+        if (is_array($held) || $held instanceof stdClass) schemaExcludedWalk($child, $held, [...$path, $name], $found);
+    }
+}
+
 /** An issue as a test result shows it, without the schema key every issue repeats. */
-function describeSchemaIssue(\Featurevisor\Schemas\Issue $issue): array {
+function describeSchemaIssue(\Featurevisor\Schemas\SchemaIssue $issue): array {
     $described = ['path' => $issue->path, 'code' => $issue->code];
     if ($issue->mutation !== null) $described['mutation'] = $issue->mutation;
     $described['message'] = $issue->message;
@@ -967,6 +1118,19 @@ function executeTestAssertion(array $test, array $assertion, array $datafiles, a
     $type = count($discriminators) === 1 ? $discriminators[0] : 'test';
     $assertionIndex = (int) ($assertion['_case']['assertionIndex'] ?? 0);
     $pathBase = $type === 'scenario' ? [] : ['assertions', $assertionIndex];
+    // A spec lint refuses fails every case with one error for each refusal, before anything is built, read or evaluated.
+    // The refusals of the case itself, or the spec's when the case has none, as in a listing from before the field.
+    $refusal = $assertion['_case']['refusal'] ?? null;
+    if (!is_array($refusal) || count($refusal) === 0) $refusal = $test['_test']['refusal'] ?? null;
+    if (is_array($refusal) && count($refusal) > 0) {
+        $source = (string) ($test['_test']['source'] ?? '');
+        $errors = array_map(static function ($entry) use ($source): array {
+            $path = is_array($entry['path'] ?? null) ? $entry['path'] : [];
+            $where = count($path) > 0 ? ', '.implode('.', array_map('strval', $path)) : '';
+            return testFailure('spec', $path, 'a spec lint accepts', null, ['code' => 'invalid_test_spec'], $source.$where.': '.($entry['message'] ?? ''));
+        }, $refusal);
+        return ['hasError' => true, 'errors' => $errors, 'duration' => 0];
+    }
     if (!empty($assertion['__invalidDiscriminator'])) {
         $actual = [];
         foreach (['feature', 'variable', 'segment', 'scenario', 'schema'] as $key) $actual[$key] = array_key_exists($key, $test);
@@ -1113,9 +1277,13 @@ function runTestSet(string $projectPath, array $config, array $cliOptions, ?stri
         $type = $discriminators[0] ?? 'test';
         $invalid = count($discriminators) !== 1;
         $assertions = $test['assertions'] ?? [];
-        if ($invalid) $assertions = [['description' => 'malformed test spec', '__invalidDiscriminator' => true]];
+        $refused = is_array($test['_test']['refusal'] ?? null) && count($test['_test']['refusal']) > 0;
+        if ($refused) {
+            // A refused spec fails as one case when it has no expanded assertion, and is never filtered by target.
+            if (count($assertions) === 0) $assertions = [['description' => 'refused spec']];
+        } elseif ($invalid) $assertions = [['description' => 'malformed test spec', '__invalidDiscriminator' => true]];
         elseif ($type === 'scenario' && count($assertions) === 0) $assertions = [['description' => 'malformed scenario spec', '__missingAssertions' => true]];
-        if (!$invalid && in_array($type, ['feature', 'variable', 'scenario', 'schema'], true) && count($cliOptions['targets']) > 0) {
+        if (!$refused && !$invalid && in_array($type, ['feature', 'variable', 'scenario', 'schema'], true) && count($cliOptions['targets']) > 0) {
             $assertions = array_values(array_filter($assertions, static function (array $assertion) use ($cliOptions): bool {
                 return !isset($assertion['target']) || in_array($assertion['target'], $cliOptions['targets'], true);
             }));

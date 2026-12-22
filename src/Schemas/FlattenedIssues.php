@@ -30,27 +30,9 @@ final class FlattenedIssues implements \JsonSerializable
         $this->fieldErrors = $fieldErrors;
     }
 
-    /**
-     * @internal
-     * @param array<int, Issue> $issues
-     */
-    public static function of(array $issues): self
-    {
-        $form = [];
-        $fields = [];
-        foreach ($issues as $issue) {
-            if ($issue->path === []) {
-                $form[] = $issue->message;
-            } else {
-                $fields[$issue->field()][] = $issue->message;
-            }
-        }
-        return new self($form, $fields);
-    }
-
     /** @return array<string, mixed> */
     public function jsonSerialize(): array
     {
-        return ['formErrors' => $this->formErrors, 'fieldErrors' => (object) $this->fieldErrors];
+        return ['formErrors' => SchemaIssue::utf8($this->formErrors), 'fieldErrors' => (object) SchemaIssue::utf8($this->fieldErrors)];
     }
 }

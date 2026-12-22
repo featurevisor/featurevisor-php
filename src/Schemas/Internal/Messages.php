@@ -20,19 +20,35 @@ final class Messages
     ];
 
     /**
-     * A form's messages by field path, keyed by message path.
+     * A form's messages by field path, keyed by message path. A key holding a message, text or a callable, is an
+     * issue code, and a key holding a map is a field path, so "address.city" written out and address with city
+     * inside word the same field, and an item is [] at any index.
      *
-     * @param array<string, array<string, mixed>> $messages
+     * @param array<string, mixed> $messages
      * @return array<string, array<string, mixed>>
      */
     public static function formMessages(array $messages): array
     {
         $byPath = [];
-        foreach ($messages as $field => $codes) {
-            $key = implode(self::SEPARATOR, Paths::messagePath((string) $field));
-            foreach ((array) $codes as $code => $message) $byPath[$key][(string) $code] = $message;
-        }
+        self::collect($messages, '', $byPath);
         return $byPath;
+    }
+
+    /**
+     * @param array<int|string, mixed> $level
+     * @param array<string, array<string, mixed>> $byPath
+     */
+    private static function collect(array $level, string $prefix, array &$byPath, int $depth = 0): void
+    {
+        if ($depth > 64) return;
+        foreach ($level as $key => $value) {
+            $key = (string) $key;
+            if ($value instanceof \stdClass || (is_array($value) && !is_callable($value))) {
+                self::collect((array) $value, $prefix === '' ? $key : $prefix.'.'.$key, $byPath, $depth + 1);
+            } else {
+                $byPath[implode(self::SEPARATOR, Paths::messagePath($prefix))][$key] = $value;
+            }
+        }
     }
 
     /** @param array<int, string> $steps */
@@ -64,6 +80,8 @@ final class Messages
      */
     public static function fill(string $template, array $params): string
     {
+        // Text without braces has nothing to fill.
+        if (strpbrk($template, '{}') === false) return $template;
         return (string) preg_replace_callback(self::PLACEHOLDER, static function (array $match) use ($params): string {
             if ($match[0] === '{{') return '{';
             if ($match[0] === '}}') return '}';
@@ -73,15 +91,106 @@ final class Messages
     }
 
     /**
-     * A message is text with placeholders, or a callable of the params and the MessageInfo.
+     * A message is text with placeholders, or a callable of the params and the MessageInfo. Null for a
+     * callable that answers no text.
      *
      * @param mixed $message
      * @param array<string, mixed> $params
      */
-    private static function apply($message, array $params, MessageInfo $info): string
+    private static function apply($message, array $params, MessageInfo $info): ?string
     {
         if (is_string($message)) return self::fill($message, $params);
-        return (string) $message($params, $info);
+        // A function that answers no text passes to the next message.
+        $said = $message($params, $info);
+        return is_string($said) ? $said : null;
+    }
+
+    private const FORMATS = [
+        'date' => 'a date such as 2026-01-31',
+        'date-time' => 'a timestamp such as 2026-01-31T09:00:00Z',
+        'semver' => 'a version such as 1.2.3',
+    ];
+    /** What a value of each type is to someone filling in a form. */
+    private const KINDS = ['string' => 'text', 'integer' => 'a whole number', 'number' => 'a number', 'boolean' => 'yes or no'];
+
+    /** @param mixed $count */
+    private static function characters($count): string
+    {
+        return $count === 1 || $count === 1.0 ? 'character' : 'characters';
+    }
+
+    /** @param mixed $count */
+    private static function items($count): string
+    {
+        return $count === 1 || $count === 1.0 ? 'item' : 'items';
+    }
+
+    /**
+     * The choices an enum names, or null for none, as for an option source or a list read from a table
+     * with no entry: their titles when every one has one, since those are what a person picks from.
+     *
+     * @param array<string, mixed> $params
+     */
+    private static function choices(array $params): ?string
+    {
+        $listed = array_key_exists('titles', $params) ? $params['titles'] : ($params['options'] ?? null);
+        if (!is_array($listed) || $listed === []) return null;
+        return implode(', ', array_map(static fn($option): string => is_string($option) ? $option : Values::stringify($option), $listed));
+    }
+
+    /**
+     * The default wording for a field that has a title: what is wrong, in the words of the form it is
+     * in. What was found stays in the issue's params, since whoever typed it can see it.
+     *
+     * @param array<string, mixed> $params
+     */
+    private static function titledMessage(string $title, string $code, array $params): ?string
+    {
+        switch ($code) {
+            case 'type':
+                $type = $params['type'] ?? null;
+                return is_string($type) && isset(self::KINDS[$type]) ? $title.' must be '.self::KINDS[$type].'.' : $title.' is not valid.';
+            case 'const':
+                // A box that has to be ticked.
+                return ($params['const'] ?? null) === true ? $title.' is required.' : $title.' must be '.self::formatParam($params['const'] ?? null).'.';
+            case 'enum':
+                $choices = self::choices($params);
+                return $choices !== null ? $title.' must be one of '.$choices.'.' : $title.' is not one of its choices.';
+            case 'minimum':
+                return $title.' must be at least '.self::param($params, 'minimum').'.';
+            case 'maximum':
+                return $title.' must be at most '.self::param($params, 'maximum').'.';
+            case 'exclusiveMinimum':
+                return $title.' must be more than '.self::param($params, 'exclusiveMinimum').'.';
+            case 'exclusiveMaximum':
+                return $title.' must be less than '.self::param($params, 'exclusiveMaximum').'.';
+            case 'multipleOf':
+                return $title.' must be a multiple of '.self::param($params, 'multipleOf').'.';
+            case 'minLength':
+                return $title.' must be at least '.self::param($params, 'minLength').' '.self::characters($params['minLength'] ?? null).' long.';
+            case 'maxLength':
+                return $title.' must be at most '.self::param($params, 'maxLength').' '.self::characters($params['maxLength'] ?? null).' long.';
+            case 'pattern':
+                return $title.' is not in the expected format.';
+            case 'format':
+                $format = $params['format'] ?? null;
+                return $title.' must be '.(is_string($format) && isset(self::FORMATS[$format]) ? self::FORMATS[$format] : 'undefined').'.';
+            case 'minItems':
+                return $title.' must have at least '.self::param($params, 'minItems').' '.self::items($params['minItems'] ?? null).'.';
+            case 'maxItems':
+                return $title.' must have at most '.self::param($params, 'maxItems').' '.self::items($params['maxItems'] ?? null).'.';
+            case 'uniqueItems':
+                return $title.' must not have the same item twice.';
+            case 'required':
+                return $title.' is required.';
+            case 'oneOf':
+            case 'refine':
+                return $title.' is not valid.';
+            case 'refineError':
+                return $title.' could not be checked.';
+            default:
+                return null;
+        }
     }
 
     /** @param array<string, mixed> $params */
@@ -97,14 +206,20 @@ final class Messages
     }
 
     /**
-     * The default wording of each issue, in lint's English.
+     * The default wording of each issue: a titled field's own, or else lint's English, which names the
+     * path and what was found for whoever wrote the code.
      *
      * @param array<string, mixed> $params
-     * @param array<int, string|int> $path
      */
-    public static function defaultMessage(string $code, array $params, array $path): string
+    public static function defaultMessage(string $code, array $params, Position $position): string
     {
-        $at = self::subject($path);
+        // A schema's own title names the whole form, not a field in it.
+        $title = $params['title'] ?? null;
+        if ($title !== null && is_string($title) && $position->lookup->mpath !== []) {
+            $titled = self::titledMessage($title, $code, $params);
+            if ($titled !== null) return $titled;
+        }
+        $at = self::subject($position->path);
         switch ($code) {
             case 'type':
                 $type = $params['type'] ?? null;
@@ -113,29 +228,33 @@ final class Messages
             case 'const':
                 return $at.' must equal '.Values::stringify($params['const'] ?? null).'.';
             case 'enum':
-                $listed = array_key_exists('titles', $params) ? $params['titles'] : ($params['options'] ?? null);
+                $choices = self::choices($params);
                 // An option source's lookup knows no list to name.
-                if (!is_array($listed)) return $at.' is not one of its choices.';
-                return $at.' must be one of '.implode(', ', array_map(static fn($option): string => is_string($option) ? $option : Values::stringify($option), $listed)).'.';
+                return $choices !== null ? $at.' must be one of '.$choices.'.' : $at.' is not one of its choices.';
             case 'minimum':
                 return $at.' must be at least '.self::param($params, 'minimum').' (got '.self::param($params, 'value').').';
             case 'maximum':
                 return $at.' must be at most '.self::param($params, 'maximum').' (got '.self::param($params, 'value').').';
+            case 'exclusiveMinimum':
+                return $at.' must be more than '.self::param($params, 'exclusiveMinimum').' (got '.self::param($params, 'value').').';
+            case 'exclusiveMaximum':
+                return $at.' must be less than '.self::param($params, 'exclusiveMaximum').' (got '.self::param($params, 'value').').';
+            case 'multipleOf':
+                return $at.' must be a multiple of '.self::param($params, 'multipleOf').' (got '.self::param($params, 'value').').';
             case 'minLength':
-                return $at.' must be at least '.self::param($params, 'minLength').' characters long (got '.self::param($params, 'length').').';
+                return $at.' must be at least '.self::param($params, 'minLength').' '.self::characters($params['minLength'] ?? null).' long (got '.self::param($params, 'length').').';
             case 'maxLength':
-                return $at.' must be at most '.self::param($params, 'maxLength').' characters long (got '.self::param($params, 'length').').';
+                return $at.' must be at most '.self::param($params, 'maxLength').' '.self::characters($params['maxLength'] ?? null).' long (got '.self::param($params, 'length').').';
             case 'pattern':
                 return $at.' does not match the expected pattern.';
             case 'format':
-                return ($params['format'] ?? null) === 'date-time'
-                    ? $at.' must be a timestamp such as 2026-01-31T09:00:00Z.'
-                    : $at.' must be a version such as 1.2.3.';
+                $format = $params['format'] ?? null;
+                return $at.' must be '.(is_string($format) && isset(self::FORMATS[$format]) ? self::FORMATS[$format] : 'undefined').'.';
             case 'minItems':
-                return $at.' must have at least '.self::param($params, 'minItems').' '.(($params['minItems'] ?? null) == 1 ? 'item' : 'items')
+                return $at.' must have at least '.self::param($params, 'minItems').' '.self::items($params['minItems'] ?? null)
                     .' (got '.self::param($params, 'count').').';
             case 'maxItems':
-                return $at.' must have at most '.self::param($params, 'maxItems').' '.(($params['maxItems'] ?? null) == 1 ? 'item' : 'items')
+                return $at.' must have at most '.self::param($params, 'maxItems').' '.self::items($params['maxItems'] ?? null)
                     .' (got '.self::param($params, 'count').').';
             case 'uniqueItems':
                 return $at.' must not repeat items (item '.self::param($params, 'index').' repeats an earlier one).';
@@ -189,7 +308,10 @@ final class Messages
         // An option source's enum names no list, so a wording that fills one in is passed over.
         $listless = $code === 'enum' && !array_key_exists('options', $params) && !array_key_exists('titles', $params);
         $form = $sources->form[implode(self::SEPARATOR, $lookup->mpath)][$code] ?? null;
-        if (self::isMessage($form) && self::fits($form, $listless)) return self::apply($form, $params, $sources->info);
+        if (self::isMessage($form) && self::fits($form, $listless)) {
+            $said = self::apply($form, $params, $sources->info);
+            if ($said !== null) return $said;
+        }
 
         foreach ($lookup->scopes as $scope) {
             if ($scope->base > count($lookup->mpath)) continue;
@@ -199,8 +321,11 @@ final class Messages
         if ($lookup->own !== null && self::fits($lookup->own, $listless)) return self::fill($lookup->own, $params);
 
         $app = $sources->app[$code] ?? null;
-        if (self::isMessage($app) && self::fits($app, $listless)) return self::apply($app, $params, $sources->info);
+        if (self::isMessage($app) && self::fits($app, $listless)) {
+            $said = self::apply($app, $params, $sources->info);
+            if ($said !== null) return $said;
+        }
 
-        return self::defaultMessage($code, $params, $at->path);
+        return self::defaultMessage($code, $params, $at);
     }
 }

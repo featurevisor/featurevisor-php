@@ -61,6 +61,10 @@ class Featurevisor
     private array $moduleDiagnosticSubscriptions;
     /** @var array<string, mixed> */
     private array $evaluationDependencies;
+    /** @var array<string, array<string|int, mixed>|null> The entries of each package section, read once for the datafile held. */
+    private array $sectionCache = [];
+    /** How many datafiles have been set, so what a package worked out of one can tell it is out of date without listening. */
+    private int $datafileGeneration = 0;
     private Closure $regexResolver;
     private Closure $diagnosticReporter;
     private Closure $segmentResolver;
@@ -109,6 +113,7 @@ class Featurevisor
         $this->closed = false;
         $this->missing = Conditions::missingValue();
         $this->datafile = self::EMPTY_DATAFILE;
+        $this->sectionCache = [];
         $this->regexCache = [];
         $this->expressionCache = [];
         $this->modulesManager = ModulesManager::createFromOptions([
@@ -235,6 +240,8 @@ class Featurevisor
                 }
             }
             $this->datafile = $storedDatafile;
+            $this->datafileGeneration++;
+            $this->sectionCache = [];
             $this->evaluationGeneration++;
             // An observer that threw is reported again for this datafile. Forgotten before anything
             // below can evaluate, so a failure recorded for this datafile is never forgotten.
@@ -267,6 +274,16 @@ class Featurevisor
             ]);
             return false;
         }
+    }
+
+    /**
+     * A number that changes whenever a datafile is set, for a package that keeps what it worked out of one.
+     *
+     * @internal
+     */
+    public function datafileGeneration(): int
+    {
+        return $this->datafileGeneration;
     }
 
     /** @return array<string, mixed> */
@@ -476,6 +493,12 @@ class Featurevisor
             'getRevision' => function(): string {
                 return $this->getRevision();
             },
+            // A number that grows whenever what evaluations read can have changed: the datafile, the
+            // context, sticky values or the modules. It grows before any listener hears of the change,
+            // so what a package keeps under it is never older than what a listener sees.
+            'getGeneration' => function(): int {
+                return $this->evaluationGeneration;
+            },
             'onDiagnostic' => function(callable $handler, array $options = []) use ($module): callable {
                 $subscription = [
                     'id' => uniqid('diagnostic_', true),
@@ -509,6 +532,23 @@ class Featurevisor
             // Conditions::missingValue() for no value.
             'matchConditions' => function($conditions, array $context = [], array $options = []) use ($module): bool {
                 return $this->matchPackageConditions($conditions, $context, $options, $module);
+            },
+            // The first construct in conditions this SDK does not know, such as an operator from a newer
+            // release, described in words, or null when it knows them all, the leaves the readers name
+            // included. Conditions given as text are parsed. It reports nothing, and matchConditions is as it was.
+            'findUnsupportedCondition' => function($conditions, array $options = []): ?string {
+                if (is_string($conditions)) {
+                    $text = ltrim($conditions);
+                    // Text that is no JSON, such as a segment key, is a construct every SDK knows.
+                    if ($text === '' || strpos('{["', $text[0]) === false) return null;
+                    try {
+                        $conditions = Internal\JsonValues::normalizeConditionsValue(json_decode($text, false, 512, JSON_THROW_ON_ERROR), true);
+                    } catch (\JsonException $error) {
+                        return null;
+                    }
+                }
+                $readers = is_array($options['readers'] ?? null) ? $options['readers'] : null;
+                return Internal\Supported::find($conditions, $readers === [] ? null : $readers);
             },
             // Answers for a package's own entry through every phase, as a getter evaluates
             // a feature: every module's beforeEvaluation, the callback, which answers
@@ -677,9 +717,13 @@ class Featurevisor
     /** @return array<string|int, mixed>|null */
     private function getSection(string $name): ?array
     {
-        return in_array($name, self::DATAFILE_KEYS, true) || !array_key_exists($name, $this->datafile)
+        if (array_key_exists($name, $this->sectionCache)) return $this->sectionCache[$name];
+        $entries = in_array($name, self::DATAFILE_KEYS, true) || !array_key_exists($name, $this->datafile)
             ? null
             : self::sectionEntries($this->datafile[$name]);
+        // Names a request can choose are not kept past a few, whatever the datafile holds.
+        if (count($this->sectionCache) < 64) $this->sectionCache[$name] = $entries;
+        return $entries;
     }
 
     /**
@@ -734,53 +778,76 @@ class Featurevisor
     {
         $type = (string) ($request['type'] ?? 'package');
         $key = isset($request['key']) ? (string) $request['key'] : null;
-        $dependencies = $this->getEvaluationDependencies(is_array($request['context'] ?? null) ? $request['context'] : []);
-        $session = $dependencies['__featurevisorSession'] ?? new EvaluationSession();
-        $dependencies['__featurevisorSession'] = $session;
+        $requested = is_array($request['context'] ?? null) ? $request['context'] : [];
+        $session = new EvaluationSession();
         $root = ['type' => $type];
         if ($key !== null) $root['__featurevisorEntryKey'] = $key;
+        // What the evaluation's conditions and modules read, made when the first of them asks.
+        $made = null;
+        $dependencies = function () use (&$made, $requested, $session): array {
+            if ($made === null) {
+                $made = $this->getEvaluationDependencies($requested);
+                $made['__featurevisorSession'] = $session;
+            }
+            return $made;
+        };
         $context = null;
         // One session for every condition the package answers in this evaluation.
-        $result = $session->run($root, false, function () use ($dependencies, $root, $type, $key, $session, $callback, $strict, &$context): array {
-            $options = array_merge($dependencies, $root, ['key' => $key]);
+        $result = $session->run($root, false, function () use ($dependencies, $requested, $root, $type, $key, $session, $callback, $strict, &$context): array {
             $failure = null;
-            try {
-                $evaluated = $this->modulesManager->runBeforeEvaluationModules($options);
-            } catch (\Throwable $error) {
-                // None of the phase's changes apply, the session's name for the entry included.
-                $evaluated = $options;
-                $session->updateCurrent($options);
-                if ($strict) $failure = $error;
-                else $this->reportPackageFailure('beforeEvaluation failed', $error, $type, $key);
-            }
-            $evaluated['__featurevisorSession'] = $session;
-            foreach (['stickyFeatures', 'stickyVariables'] as $field) {
-                $sourceKey = '__featurevisor'.ucfirst($field).'Source';
-                if (($evaluated[$field] ?? null) !== ($options[$field] ?? null)) {
-                    $value = $evaluated[$field] ?? [];
-                    $evaluated[$sourceKey] = static fn(): array => $value;
+            $evaluated = null;
+            if ($this->modulesManager->hasBeforeEvaluation()) {
+                $options = array_merge($dependencies(), $root, ['key' => $key]);
+                try {
+                    $evaluated = $this->modulesManager->runBeforeEvaluationModules($options);
+                } catch (\Throwable $error) {
+                    // None of the phase's changes apply, the session's name for the entry included.
+                    $evaluated = $options;
+                    $session->updateCurrent($options);
+                    if ($strict) $failure = $error;
+                    else $this->reportPackageFailure('beforeEvaluation failed', $error, $type, $key);
                 }
+                $evaluated['__featurevisorSession'] = $session;
+                foreach (['stickyFeatures', 'stickyVariables'] as $field) {
+                    $sourceKey = '__featurevisor'.ucfirst($field).'Source';
+                    if (($evaluated[$field] ?? null) !== ($options[$field] ?? null)) {
+                        $value = $evaluated[$field] ?? [];
+                        $evaluated[$sourceKey] = static fn(): array => $value;
+                    }
+                }
+                $context = is_array($evaluated['context'] ?? null) ? $evaluated['context'] : [];
+            } else {
+                // Without a beforeEvaluation hook the options are the dependencies' with the entry's name,
+                // made when a condition first reads them.
+                $context = $requested !== [] ? array_merge($this->context, $requested) : $this->context;
             }
-            $context = is_array($evaluated['context'] ?? null) ? $evaluated['context'] : [];
             // Each call reads through its own readers, never kept in the options the evaluation shares.
+            // One closure answers both, so an evaluation makes one, and a read is a call that names a source.
             $scope = new PackageEvaluationScope($context, $strict
-                ? function ($conditions, array $readers) use ($evaluated, $type, $key, &$failure): bool {
+                ? function ($conditions, array $readers, $source = null) use (&$evaluated, $dependencies, $root, $key, $type, &$failure) {
                     if ($failure !== null) throw $failure;
                     try {
-                        return $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
+                        $evaluated ??= array_merge($dependencies(), $root, ['key' => $key]);
+                        // A feature's own conditions and a variable's never see a package's readers.
+                        return $source !== null
+                            ? $this->read($source, $evaluated, null)
+                            : $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
                     } catch (\Throwable $error) {
                         $failure = $error;
                         throw $error;
                     }
                 }
-                : function ($conditions, array $readers) use ($evaluated, $type, $key): bool {
+                : function ($conditions, array $readers, $source = null) use (&$evaluated, $dependencies, $root, $key, $type) {
                     try {
-                        return $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
+                        $evaluated ??= array_merge($dependencies(), $root, ['key' => $key]);
+                        return $source !== null
+                            ? $this->read($source, $evaluated, null)
+                            : $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
                     } catch (\Throwable $error) {
-                        $this->reportPackageFailure('matchConditions failed', $error, $type, $key);
-                        return false;
+                        $this->reportPackageFailure($source !== null ? 'read failed' : 'matchConditions failed', $error, $type, $key);
+                        return $source !== null ? $this->missing : false;
                     }
-                });
+                }, $failure);
             if (!$strict) return ['result' => $callback($scope)];
 
             try {
@@ -798,7 +865,9 @@ class Featurevisor
                 $evaluation = array_key_exists('details', $answer)
                     ? ['type' => $type, 'key' => $key, 'reason' => $answer['reason'], 'details' => $answer['details']]
                     : ['type' => $type, 'key' => $key, 'reason' => $answer['reason']];
-                return $this->modulesManager->runAfterEvaluationModules($evaluation, $evaluated);
+                return $evaluated === null && !$this->modulesManager->hasAfterEvaluation()
+                    ? $evaluation
+                    : $this->modulesManager->runAfterEvaluationModules($evaluation, $evaluated ?? array_merge($dependencies(), $root, ['key' => $key]));
             } catch (\Throwable $error) {
                 $error = $failure ?? $error;
                 $this->reportPackageFailure('Package evaluation failed', $error, $type, $key);

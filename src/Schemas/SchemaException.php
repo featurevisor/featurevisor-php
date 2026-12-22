@@ -5,13 +5,13 @@ namespace Featurevisor\Schemas;
 /**
  * Thrown by parse when a value fails, with the issues found.
  */
-final class ValidationException extends \RuntimeException
+final class SchemaException extends \RuntimeException
 {
     private string $schema;
-    /** @var array<int, Issue> */
+    /** @var array<int, SchemaIssue> */
     private array $issues;
 
-    /** @param array<int, Issue> $issues */
+    /** @param array<int, SchemaIssue> $issues */
     public function __construct(string $schema, array $issues)
     {
         $this->schema = $schema;
@@ -26,15 +26,15 @@ final class ValidationException extends \RuntimeException
         return $this->schema;
     }
 
-    /** @return array<int, Issue> */
+    /** @return array<int, SchemaIssue> */
     public function getIssues(): array
     {
         return $this->issues;
     }
 
     /** The issues by field, for showing them next to inputs or in an error response. */
-    public function flatten(): FlattenedIssues
+    public function getFlattened(): FlattenedIssues
     {
-        return FlattenedIssues::of($this->issues);
+        return Schemas::flattenIssues($this->issues);
     }
 }

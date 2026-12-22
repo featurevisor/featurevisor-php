@@ -15,12 +15,15 @@ final class Walk
     public $value;
     public int $start;
     public Closure $adjust;
+    /** Whether it has no values, and only applies the mutations that always do. */
+    public bool $open;
 
     /** @param mixed $value */
-    public function __construct($value, int $start, Closure $adjust)
+    public function __construct($value, int $start, Closure $adjust, bool $open = false)
     {
         $this->value = $value;
         $this->start = $start;
         $this->adjust = $adjust;
+        $this->open = $open;
     }
 }

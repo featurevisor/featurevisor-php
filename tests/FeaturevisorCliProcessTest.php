@@ -183,6 +183,55 @@ PHP;
         }
     }
 
+    public function testASpecLintRefusesFailsEveryCaseWithOneErrorPerRefusalAndTheOthersRun(): void
+    {
+        $directory = sys_get_temp_dir().'/featurevisor refused '.bin2hex(random_bytes(6));
+        mkdir($directory);
+        $oldPath = getenv('PATH');
+        $script = <<<'PHP'
+#!/usr/bin/env php
+<?php
+$args = array_slice($argv, 2);
+if ($args[0] === 'config') echo '{"environments":false,"sets":false}';
+elseif ($args[0] === 'list' && in_array('--tests', $args, true)) echo json_encode(['kind' => 'featurevisor.test-execution', 'schemaVersion' => 1, 'tests' => [
+    ['feature' => 'ready', 'assertions' => [['description' => 'The ${{ row.plan }} plan', 'at' => 50, 'expectedToBeEnabled' => true, '_case' => ['id' => 'a', 'assertionIndex' => 0, 'refusal' => [['path' => ['assertions', 0, 'description'], 'message' => 'Unknown matrix value "row.plan"']]]], ['at' => 60, 'expectedToBeEnabled' => true, '_case' => ['id' => 'b', 'assertionIndex' => 1, 'refusal' => [['path' => ['assertions', 1], 'message' => 'Not run, since lint refuses this spec at assertions.0.description']]]]],
+        '_test' => ['source' => 'tests/features/ready.spec.yml', 'set' => null, 'entityType' => 'feature', 'refusal' => [
+            ['path' => ['assertions', 0, 'description'], 'message' => 'Unknown matrix value "row.plan"'], ['path' => [], 'message' => 'Not a spec']]]],
+    ['feature' => 'other', 'assertions' => [['at' => 50, 'expectedToBeEnabled' => true, '_case' => ['id' => 'c', 'assertionIndex' => 0]]], '_test' => ['source' => 'tests/features/other.spec.yml', 'set' => null, 'entityType' => 'feature']],
+]]);
+elseif ($args[0] === 'list') echo '[]';
+else echo '{"schemaVersion":"2","revision":"test","segments":{},"features":{"other":{"bucketBy":"userId","traffic":[{"key":"everyone","segments":"*","percentage":100000}]}},"variables":{}}';
+PHP;
+        file_put_contents($directory.'/npx', $script);
+        chmod($directory.'/npx', 0755);
+        putenv('PATH='.$directory.PATH_SEPARATOR.$oldPath);
+        try {
+            $process = proc_open([PHP_BINARY, dirname(__DIR__).'/featurevisor', 'test', '--projectDirectoryPath='.$directory, '--json'], [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+            $output = stream_get_contents($pipes[1]);
+            fclose($pipes[1]);
+            fclose($pipes[2]);
+            $code = proc_close($process);
+            self::assertNotSame(0, $code, $output);
+            $report = json_decode($output, true, 512, JSON_THROW_ON_ERROR);
+            self::assertFalse($report['passed']);
+            [$refused, $other] = $report['results'];
+            self::assertFalse($refused['passed']);
+            self::assertCount(2, $refused['cases']);
+            [$first, $second] = $refused['cases'];
+            // Each case carries the refusals of its own, and one with none falls back to the spec's.
+            self::assertFalse($first['passed']);
+            self::assertSame(['tests/features/ready.spec.yml, assertions.0.description: Unknown matrix value "row.plan"'], array_map(static fn(array $error): string => $error['message'], $first['errors']));
+            self::assertSame('invalid_test_spec', $first['errors'][0]['details']['code']);
+            self::assertFalse($second['passed']);
+            self::assertSame(['tests/features/ready.spec.yml, assertions.1: Not run, since lint refuses this spec at assertions.0.description'], array_map(static fn(array $error): string => $error['message'], $second['errors']));
+            self::assertTrue($other['passed'], $output);
+        } finally {
+            putenv('PATH='.$oldPath);
+            foreach (glob($directory.'/*') as $file) unlink($file);
+            rmdir($directory);
+        }
+    }
+
     public static function setUpBeforeClass(): void
     {
         if (!defined('FEATUREVISOR_CLI_TEST')) define('FEATUREVISOR_CLI_TEST', true);

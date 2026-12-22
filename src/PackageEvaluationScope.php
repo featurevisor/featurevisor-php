@@ -16,11 +16,23 @@ final class PackageEvaluationScope
 
     private Closure $match;
 
-    /** @param array<string, mixed> $context */
-    public function __construct(array $context, Closure $match)
+    private ?\Throwable $failure = null;
+
+    /**
+     * @param array<string, mixed> $context
+     * @param \Throwable|null $failure What failed the evaluation, kept by the evaluation, so a package can tell a condition that failed from an error of its own.
+     */
+    public function __construct(array $context, Closure $match, ?\Throwable &$failure = null)
     {
         $this->context = $context;
         $this->match = $match;
+        $this->failure = &$failure;
+    }
+
+    /** What failed the evaluation, a module, a condition or a read, or null while nothing has. */
+    public function failure(): ?\Throwable
+    {
+        return $this->failure;
     }
 
     /** @return array<string, mixed> */
@@ -42,5 +54,22 @@ final class PackageEvaluationScope
     public function matchConditions($conditions, array $readers = []): bool
     {
         return ($this->match)($conditions, $readers);
+    }
+
+    /**
+     * Reads what a condition's valueFrom reads, in the evaluation's one dependency
+     * session, with the entry as what asked for it: an attribute of the scope's
+     * context, or a global variable or a feature's variable with its path, by the
+     * keys `attribute`, `variable`, `feature` and `path`. A source with no value
+     * gives Conditions::missingValue(), which differs from null. In evaluate, a read
+     * that fails, such as a variable that reads itself, fails the evaluation and
+     * reads nothing after it. In read it fails only itself.
+     *
+     * @param array<string, mixed>|\stdClass $source
+     * @return mixed
+     */
+    public function read($source)
+    {
+        return ($this->match)(null, [], $source);
     }
 }

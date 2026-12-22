@@ -7,15 +7,28 @@ namespace Featurevisor\Schemas;
  */
 final class MessageInfo
 {
-    /** @var callable(): array<string, mixed> */
+    /** @var callable(): array<string, mixed>|null */
     private $make;
     /** @var array<string, mixed>|null */
     private ?array $context = null;
 
-    /** @param callable(): array<string, mixed> $make */
-    public function __construct(callable $make)
+    /** @param (callable(): array<string, mixed>)|null $make */
+    public function __construct(?callable $make = null)
     {
         $this->make = $make;
+    }
+
+    /**
+     * Info for a context already made.
+     *
+     * @internal
+     * @param array<string, mixed> $context
+     */
+    public static function of(array $context): self
+    {
+        $info = new self();
+        $info->context = $context;
+        return $info;
     }
 
     /**
@@ -25,6 +38,6 @@ final class MessageInfo
      */
     public function context(): array
     {
-        return $this->context ??= ($this->make)();
+        return $this->context ??= $this->make !== null ? ($this->make)() : [];
     }
 }

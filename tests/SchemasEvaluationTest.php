@@ -3,7 +3,7 @@
 namespace Featurevisor\Tests;
 
 use Featurevisor\Featurevisor;
-use Featurevisor\Schemas\Issue;
+use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\Refinement;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
@@ -71,7 +71,7 @@ final class SchemasEvaluationTest extends TestCase
     /** @return array<int, array{0: array<int, string|int>, 1: string}> */
     private static function issues(array $issues): array
     {
-        return array_map(static fn(Issue $issue): array => [$issue->path, $issue->code], $issues);
+        return array_map(static fn(SchemaIssue $issue): array => [$issue->path, $issue->code], $issues);
     }
 
     public function testModulesObserveValidationsWithTheirReasonAndDetailsNeverValuesOrMessages(): void
@@ -162,7 +162,7 @@ final class SchemasEvaluationTest extends TestCase
 
     public function testWordsTheIssueOfAValueFailedClosedThroughTheApplicationsTranslator(): void
     {
-        $s = $this->create([], true, static fn(Issue $issue): string => 'translated '.$issue->code);
+        $s = $this->create([], true, static fn(SchemaIssue $issue): string => 'translated '.$issue->code);
 
         $issues = $s->get('signUp')->validate(['email' => 'ada@example.com'])->issues;
 
@@ -173,7 +173,7 @@ final class SchemasEvaluationTest extends TestCase
     public function testWordsNothingTheCallerNeverGetsOnceAConditionFailedInAViewToo(): void
     {
         $worded = [];
-        $s = $this->create([], true, static function (Issue $issue) use (&$worded): ?string {
+        $s = $this->create([], true, static function (SchemaIssue $issue) use (&$worded): ?string {
             $worded[] = $issue->code;
             if ($issue->code !== 'refineError') throw new \RuntimeException('translator broke');
             return null;

@@ -139,10 +139,11 @@ final class Patterns
                     case 's': $out .= $inClass ? self::SPACES : '['.self::SPACES.']'; break;
                     case 'S': $out .= $inClass ? self::NOT_SPACES : '[^'.self::SPACES.']'; break;
                     case 'v': $out .= '\x{0B}'; break;
-                    case 'b': $out .= $inClass ? '\x{08}' : '\b'; break;
+                    // PCRE's own \b reads letters beyond ASCII as word characters under u, where JavaScript's does not.
+                    case 'b': $out .= $inClass ? '\x{08}' : '(?:(?<=[A-Za-z0-9_])(?![A-Za-z0-9_])|(?<![A-Za-z0-9_])(?=[A-Za-z0-9_]))'; break;
                     case 'B':
                         if ($inClass) return null;
-                        $out .= '\B';
+                        $out .= '(?:(?<=[A-Za-z0-9_])(?=[A-Za-z0-9_])|(?<![A-Za-z0-9_])(?![A-Za-z0-9_]))';
                         break;
                     case 'n': case 'r': case 't': case 'f': $out .= '\\'.$code; break;
                     case 'u':

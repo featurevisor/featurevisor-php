@@ -43,6 +43,19 @@ final class Supported
     ];
 
     /**
+     * A record's keys in order of code points, so every SDK words a construct alike, whatever order a map keeps.
+     *
+     * @param array<int|string, mixed> $record
+     * @return array<int, string>
+     */
+    private static function sorted(array $record): array
+    {
+        $keys = array_map('strval', array_keys($record));
+        sort($keys, SORT_STRING);
+        return $keys;
+    }
+
+    /**
      * The first construct in conditions this SDK does not know, described for a
      * diagnostic, or null when it knows them all. Readers are the package reads a
      * caller answers, such as input. Objects met where conditions nest, as JSON
@@ -117,14 +130,14 @@ final class Supported
             : (array_key_exists('or', $conditions) ? 'or' : (array_key_exists('not', $conditions) ? 'not' : null));
         if ($group !== null) {
             if (count($conditions) > 1) {
-                foreach ($conditions as $key => $_) if ($key !== $group) return 'key '.$key;
+                foreach (self::sorted($conditions) as $key) if ($key !== $group) return 'key '.$key;
             }
             return self::find($conditions[$group], $readers);
         }
         if (array_key_exists('variable', $conditions)) return self::leaf($conditions, self::VARIABLE_KEYS, null, $readers);
         if (array_key_exists('feature', $conditions)) return self::leaf($conditions, self::FEATURE_KEYS, null, $readers);
         if (array_key_exists('attribute', $conditions)) return self::leaf($conditions, self::ATTRIBUTE_KEYS, null, $readers);
-        return 'comparison '.implode(',', array_keys($conditions));
+        return 'comparison '.implode(',', self::sorted($conditions));
     }
 
     /**
@@ -198,7 +211,7 @@ final class Supported
     private static function leaf(array $leaf, ?array $known, ?string $own, ?array $readers): ?string
     {
         if ($known !== null) {
-            foreach ($leaf as $key => $_) {
+            foreach (self::sorted($leaf) as $key) {
                 if (!isset($known[$key]) && $key !== $own) return 'key '.$key;
             }
         }
@@ -208,7 +221,7 @@ final class Supported
 
         $from = $leaf['valueFrom'];
         if ($from instanceof \stdClass) $from = get_object_vars($from);
-        return self::sourceIsKnown($from, $readers) ? null : 'valueFrom '.(is_array($from) ? implode(',', array_keys($from)) : '');
+        return self::sourceIsKnown($from, $readers) ? null : 'valueFrom '.(is_array($from) ? implode(',', self::sorted($from)) : '');
     }
 
     /**

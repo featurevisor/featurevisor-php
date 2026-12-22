@@ -14,6 +14,8 @@ final class View
     /** @var array<string, mixed> */
     public array $context;
     public int $start;
+    /** What every handle of the view shares, until the datafile or the context changes. */
+    public ?ViewShared $shared = null;
 
     /**
      * @param mixed $values

@@ -1080,12 +1080,154 @@ PHP;
         }
     }
 
+    public function testNativeExecutableRunsSchemaSpecsWithStickyValuesAndExpectedConstraints(): void
+    {
+        $directory = sys_get_temp_dir().'/featurevisor-php-cli-'.bin2hex(random_bytes(6));
+        mkdir($directory);
+        $npx = $directory.'/npx';
+        $datafile = [
+            'schemaVersion' => '4', 'revision' => 'schemas', 'segments' => new \stdClass(), 'features' => new \stdClass(),
+            'variables' => ['limit' => ['type' => 'integer', 'defaultValue' => 10]],
+            'schemas' => ['order' => [
+                'hash' => 'order-1', 'type' => 'object',
+                'properties' => ['quantity' => ['type' => 'integer', 'minimum' => ['variable' => 'limit']], 'note' => ['type' => 'string']],
+                'required' => ['quantity'],
+            ]],
+        ];
+        $assertion = static fn(array $more): array => array_merge(['description' => 'quantity', 'value' => ['quantity' => 7], 'stickyVariables' => ['limit' => 5]], $more);
+        $passing = [[
+            'key' => 'schemas/order.spec', 'schema' => 'order',
+            'assertions' => [
+                $assertion(['expectedToBeValid' => true, 'expectedConstraints' => [['path' => ['quantity'], 'required' => true, 'min' => 5, 'step' => 1], ['path' => ['note'], 'required' => false]]]),
+                $assertion(['value' => ['quantity' => 3], 'expectedIssues' => [['path' => ['quantity'], 'code' => 'minimum', 'params' => ['minimum' => 5, 'value' => 3]]]]),
+            ],
+        ]];
+        $failing = [[
+            'key' => 'schemas/order.spec', 'schema' => 'order',
+            'assertions' => [$assertion(['expectedConstraints' => [['path' => ['quantity'], 'min' => 10, 'minLength' => 2]]])],
+        ]];
+        $script = '#!'.PHP_BINARY."\n".<<<'PHP'
+<?php
+$args = array_slice($argv, 2);
+if ($args === ['config', '--json']) $value = ['environments' => false];
+elseif (array_slice($args, 0, 2) === ['list', '--targets'] || array_slice($args, 0, 2) === ['list', '--segments']) $value = [];
+elseif (array_slice($args, 0, 2) === ['list', '--tests']) {
+    $value = ['kind' => 'featurevisor.test-execution', 'schemaVersion' => 1, 'tests' => json_decode(getenv(getenv('FAKE_MODE') === 'pass' ? 'FAKE_PASSING' : 'FAKE_FAILING'), true)];
+}
+elseif (($args[0] ?? null) === 'build') $value = json_decode(getenv('FAKE_DATAFILE'), true);
+else { fwrite(STDERR, 'unexpected arguments: '.json_encode($args)); exit(2); }
+echo json_encode($value), "\n";
+PHP;
+        file_put_contents($npx, $script);
+        chmod($npx, 0755);
+        $environment = getenv();
+        $environment['PATH'] = $directory.PATH_SEPARATOR.$environment['PATH'];
+        $environment['FAKE_DATAFILE'] = json_encode($datafile, JSON_THROW_ON_ERROR);
+        $environment['FAKE_PASSING'] = json_encode($passing, JSON_THROW_ON_ERROR);
+        $environment['FAKE_FAILING'] = json_encode($failing, JSON_THROW_ON_ERROR);
+        try {
+            $environment['FAKE_MODE'] = 'pass';
+            [$status, $output] = $this->runCliProcess($environment, $directory, 'schema');
+            self::assertSame(0, $status, $output);
+            self::assertStringContainsString('Total cases: 2 passed, 0 failed', $output);
+
+            $environment['FAKE_MODE'] = 'fail';
+            [$status, $output] = $this->runCliProcess($environment, $directory, 'schema');
+            self::assertSame(1, $status, $output);
+            self::assertStringContainsString('The constraints differ from expectedConstraints:', $output);
+            self::assertStringContainsString('["quantity"] min: expected 10, found 5', $output);
+            self::assertStringContainsString('["quantity"] minLength: expected 2, found undefined', $output);
+        } finally {
+            unlink($npx);
+            rmdir($directory);
+        }
+    }
+
+    public function testSchemaSpecsFailAPathThatNamesNoFieldAndWalkTheRowsOfAList(): void
+    {
+        $text = ['type' => 'string'];
+        $datafile = [
+            'schemaVersion' => '4', 'revision' => 'schemas', 'segments' => new \stdClass(), 'features' => new \stdClass(), 'variables' => new \stdClass(),
+            'schemas' => [
+                'order' => ['hash' => 'order-1', 'type' => 'object', 'properties' => [
+                    'name' => $text,
+                    'items' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['note' => $text]]],
+                    'labels' => ['type' => 'object', 'additionalProperties' => $text],
+                    'extras' => ['type' => 'object', 'additionalProperties' => true],
+                    'payment' => ['type' => 'object', 'oneOf' => [
+                        ['type' => 'object', 'properties' => ['method' => ['const' => 'card'], 'cardToken' => $text]],
+                        ['type' => 'object', 'properties' => ['method' => ['const' => 'bank'], 'iban' => $text]],
+                    ]],
+                ]],
+                'booking' => ['hash' => 'booking-1', 'type' => 'object', 'properties' => [
+                    'code' => ['type' => 'string', 'excluded' => true],
+                    'guests' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['kind' => $text, 'age' => ['type' => 'integer', 'excluded' => true]]]],
+                ]],
+                'guests' => ['hash' => 'guests-1', 'type' => 'array', 'items' => [
+                    'type' => 'object',
+                    'properties' => ['kind' => $text, 'age' => ['type' => 'integer', 'excluded' => true]],
+                    'mutations' => [['key' => 'child', 'conditions' => [['input' => 'kind', 'operator' => 'equals', 'value' => 'child']], 'operations' => [['op' => 'set', 'path' => ['properties', 'age', 'excluded'], 'value' => false]]]],
+                ]],
+            ],
+        ];
+        $order = ['name' => 'Ada', 'extras' => ['colour' => 'red'], 'payment' => ['method' => 'card']];
+        $constraints = static fn(array $paths): array => [
+            'environment' => false, 'value' => $order,
+            'expectedConstraints' => array_map(static fn(array $path): array => ['path' => $path, 'required' => false], $paths),
+        ];
+        $named = [[], ['name'], ['items', 7, 'note'], ['labels', 'any'], ['extras', 'colour'], ['payment', 'cardToken'], ['payment', 'iban']];
+        $unnamed = [['nmae'], ['items', 7, 'nte'], ['name', 0], ['name', 'first'], ['items', 'note'], ['extras', 'size'], ['payment', 'nope']];
+        $guests = static fn($value, array $excluded): array => ['value' => $value, 'expectedExcluded' => $excluded];
+        $tests = [
+            ['key' => 'schemas/named.spec', 'schema' => 'order', 'assertions' => [$constraints($named)]],
+            ['key' => 'schemas/unnamed.spec', 'schema' => 'order', 'assertions' => [$constraints($unnamed)]],
+            ['key' => 'schemas/guests.spec', 'schema' => 'guests', 'assertions' => [
+                $guests([['kind' => 'child', 'age' => 7], ['kind' => 'adult']], [[1, 'age']]),
+                $guests([['kind' => 'adult']], []),
+            ]],
+            // An object holding a list, whose rows are walked too.
+            ['key' => 'schemas/booking.spec', 'schema' => 'booking', 'assertions' => [
+                $guests(['guests' => [['kind' => 'adult']]], [['code'], ['guests', 0, 'age']]),
+            ]],
+        ];
+        $directory = sys_get_temp_dir().'/featurevisor-php-cli-'.bin2hex(random_bytes(6));
+        mkdir($directory);
+        $npx = $directory.'/npx';
+        file_put_contents($npx, '#!'.PHP_BINARY."\n".<<<'PHP'
+<?php
+$args = array_slice($argv, 2);
+if ($args === ['config', '--json']) $value = ['environments' => false];
+elseif (array_slice($args, 0, 2) === ['list', '--targets'] || array_slice($args, 0, 2) === ['list', '--segments']) $value = [];
+elseif (array_slice($args, 0, 2) === ['list', '--tests']) $value = ['kind' => 'featurevisor.test-execution', 'schemaVersion' => 1, 'tests' => json_decode(getenv('FAKE_TESTS'), true)];
+elseif (($args[0] ?? null) === 'build') $value = json_decode(getenv('FAKE_DATAFILE'));
+else { fwrite(STDERR, 'unexpected arguments: '.json_encode($args)); exit(2); }
+echo json_encode($value), "\n";
+PHP);
+        chmod($npx, 0755);
+        $environment = getenv();
+        $environment['PATH'] = $directory.PATH_SEPARATOR.$environment['PATH'];
+        $environment['FAKE_DATAFILE'] = json_encode($datafile, JSON_THROW_ON_ERROR);
+        $environment['FAKE_TESTS'] = json_encode($tests, JSON_THROW_ON_ERROR);
+        try {
+            [$status, $output] = $this->runCliProcess($environment, $directory, 'schema');
+            self::assertSame(1, $status, $output);
+            self::assertStringContainsString('Total cases: 3 passed, 2 failed', $output);
+            foreach ($unnamed as $path) self::assertStringContainsString(json_encode($path).' names no field', $output);
+            self::assertSame(count($unnamed), substr_count($output, 'names no field'));
+            self::assertStringContainsString('unexpected: [0,"age"]', $output);
+            self::assertStringNotContainsString('unexpected: [1,"age"]', $output);
+        } finally {
+            unlink($npx);
+            rmdir($directory);
+        }
+    }
+
     /** @return array{int,string} */
-    private function runCliProcess(array $environment, string $project): array
+    private function runCliProcess(array $environment, string $project, string $entityType = 'scenario'): array
     {
         $pipes = [];
         $process = proc_open(
-            [PHP_BINARY, dirname(__DIR__).'/featurevisor', 'test', '--projectDirectoryPath='.$project, '--set=staging', '--entityType=scenario', '--onlyFailures'],
+            [PHP_BINARY, dirname(__DIR__).'/featurevisor', 'test', '--projectDirectoryPath='.$project, '--set=staging', '--entityType='.$entityType, '--onlyFailures'],
             [1 => ['pipe', 'w'], 2 => ['pipe', 'w']],
             $pipes,
             dirname(__DIR__),

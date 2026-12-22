@@ -15,6 +15,10 @@ final class Values
 {
     private const MAX_DEPTH = 256;
 
+    private static ?object $absent = null;
+    /** How deep two values are compared, and `textOf` reads one. */
+    public const MAX_TEXT_DEPTH = 1024;
+
     /** Keys whose values are schema nodes, so an empty PHP array there is an empty node. */
     private const NODE_KEYS = ['items' => true, 'additionalProperties' => true];
     /** Keys whose values are objects, so an empty PHP array there is an empty object. */
@@ -22,7 +26,69 @@ final class Values
 
     public static function absent(): object
     {
-        return Conditions::missingValue();
+        return self::$absent ??= Conditions::missingValue();
+    }
+
+    /**
+     * A key of an object, or the absent marker for a value that is no object or lacks it.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    public static function child($value, string $key)
+    {
+        return $value instanceof \stdClass && property_exists($value, $key) ? $value->{$key} : self::absent();
+    }
+
+    /**
+     * A new object with each source's entries in turn, a later one over an earlier. Anything but an object adds nothing.
+     *
+     * @param mixed ...$sources
+     */
+    public static function assign(...$sources): \stdClass
+    {
+        $object = new \stdClass();
+        foreach ($sources as $source) {
+            if (!$source instanceof \stdClass) continue;
+            foreach (get_object_vars($source) as $key => $item) $object->{(string) $key} = $item;
+        }
+        return $object;
+    }
+
+    /** White space as `\s` reads it in JavaScript: the set the contract names, which no language's own trim matches. */
+    private const SPACE = '[\x{9}-\x{D}\x{20}\x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}]';
+
+    /** Text without the white space around it. */
+    public static function trim(string $text): string
+    {
+        // Most text starts and ends with what is no white space, and nothing past ASCII needs the set.
+        if ($text === '' || (self::plainEdge($text[0]) && self::plainEdge($text[strlen($text) - 1]))) return $text;
+        return preg_replace('/\A'.self::SPACE.'+|'.self::SPACE.'+\z/u', '', $text) ?? $text;
+    }
+
+    /** Whether a byte is ASCII and no white space, so text that starts or ends with it has none there. */
+    private static function plainEdge(string $byte): bool
+    {
+        return $byte > ' ' && $byte < "\x7f";
+    }
+
+    /** Whether text is empty or all white space. */
+    public static function isBlankText(string $text): bool
+    {
+        if ($text === '') return true;
+        if (self::plainEdge($text[0])) return false;
+        return preg_match('/\A'.self::SPACE.'*\z/u', $text) === 1;
+    }
+
+    /**
+     * Whether a value says nothing was entered: null, NaN, or text that is empty or all white space.
+     *
+     * @param mixed $value
+     */
+    public static function isBlank($value): bool
+    {
+        if (is_string($value)) return $value === '' || (!self::plainEdge($value[0]) && self::isBlankText($value));
+        return $value === null || (is_float($value) && is_nan($value));
     }
 
     /** @param mixed $value */
@@ -56,13 +122,13 @@ final class Values
     /** @param mixed $value */
     public static function isList($value): bool
     {
-        return is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
-    }
-
-    /** @param mixed $value */
-    public static function isObject($value): bool
-    {
-        return $value instanceof \stdClass;
+        if (!is_array($value)) return false;
+        if (function_exists('array_is_list')) return array_is_list($value);
+        $next = 0;
+        foreach ($value as $key => $item) {
+            if ($key !== $next++) return false;
+        }
+        return true;
     }
 
     /**
@@ -104,7 +170,7 @@ final class Values
      */
     public static function get($node, string $key)
     {
-        return $node instanceof \stdClass && property_exists($node, $key) ? $node->{$key} : null;
+        return $node instanceof \stdClass ? ($node->{$key} ?? null) : null;
     }
 
     /**
@@ -113,7 +179,7 @@ final class Values
      * @param mixed $first
      * @param mixed $second
      */
-    public static function same($first, $second): bool
+    public static function same($first, $second, int $depth = 0): bool
     {
         if ($first === null || $second === null) return $first === null && $second === null;
         if (is_bool($first)) return is_bool($second) && $first === $second;
@@ -123,8 +189,10 @@ final class Values
             if (!is_array($second) || count($first) !== count($second)) return false;
             $first = array_values($first);
             $second = array_values($second);
+            // Deeper than any schema reads, two values are the same, so a hostile one cannot run the stack out.
+            if ($depth > self::MAX_TEXT_DEPTH) return true;
             foreach ($first as $index => $item) {
-                if (!self::same($item, $second[$index])) return false;
+                if (!self::same($item, $second[$index], $depth + 1)) return false;
             }
             return true;
         }
@@ -133,8 +201,9 @@ final class Values
             $mine = self::entries($first);
             $other = self::entries($second);
             if (count($mine) !== count($other)) return false;
+            if ($depth > self::MAX_TEXT_DEPTH) return true;
             foreach ($mine as $key => $item) {
-                if (!array_key_exists($key, $other) || !self::same($item, $other[$key])) return false;
+                if (!array_key_exists($key, $other) || !self::same($item, $other[$key], $depth + 1)) return false;
             }
             return true;
         }
@@ -157,32 +226,63 @@ final class Values
             if (is_finite($value)) return 'number';
             return is_nan($value) ? 'NaN' : ($value > 0 ? 'Infinity' : '-Infinity');
         }
-        return is_object($value) ? 'object' : strtolower(gettype($value));
+        if ($value instanceof \stdClass) return 'object';
+        if (!is_object($value)) return strtolower(gettype($value));
+        // An object that is not one as JSON has them is named by its class.
+        $class = new \ReflectionClass($value);
+        return $class->isAnonymous() ? 'object' : strtolower($class->getShortName());
+    }
+
+    /**
+     * A key as a property name. PHP refuses one that starts with NUL, so such a key, which no schema has,
+     * is kept under a name that starts with SOH and then the key, and so is still one the schema lacks.
+     *
+     * @param int|string $key
+     */
+    public static function name($key): string
+    {
+        $name = (string) $key;
+        return $name !== '' && $name[0] === "\0" ? "\x01".$name : $name;
     }
 
     /**
      * A value in the package's JSON model, read as json_encode writes it: a list
      * is an array, any other PHP array an object, a JsonSerializable what it
-     * serializes to, a backed enum its value, and any other object its public
-     * properties. An empty PHP array is an array.
+     * serializes to, a backed enum its value, a Traversable the array of what it
+     * yields, and any other object its public properties. One with none stays as
+     * it is, so `type` refuses it rather than reading an empty object. An empty
+     * PHP array is an array.
      *
      * @param mixed $value
      * @return mixed
      */
     public static function plain($value, int $depth = 0)
     {
-        if ($depth > self::MAX_DEPTH || $value === null || is_scalar($value)) return $value;
+        if ($value === null || is_scalar($value) || $depth > self::MAX_DEPTH) return $value;
         if (is_array($value)) {
             if (self::isList($value)) {
-                return array_map(static fn($item) => self::plain($item, $depth + 1), $value);
+                // A list of scalars is shared as it is, and only an item that holds more is made again.
+                foreach ($value as $index => $item) {
+                    if ($item !== null && !is_scalar($item)) $value[$index] = self::plain($item, $depth + 1);
+                }
+                return $value;
             }
             $object = new \stdClass();
-            foreach ($value as $key => $item) $object->{(string) $key} = self::plain($item, $depth + 1);
+            foreach ($value as $key => $item) {
+                // As name() does, inlined, since every key of every value passes here.
+                $name = (string) $key;
+                if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
+                $object->{$name} = $item === null || is_scalar($item) ? $item : self::plain($item, $depth + 1);
+            }
             return $object;
         }
         if ($value instanceof \stdClass) {
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) $object->{(string) $key} = self::plain($item, $depth + 1);
+            foreach (get_object_vars($value) as $key => $item) {
+                $name = (string) $key;
+                if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
+                $object->{$name} = self::plain($item, $depth + 1);
+            }
             return $object;
         }
         if ($value instanceof \JsonSerializable) return self::plain($value->jsonSerialize(), $depth + 1);
@@ -191,12 +291,55 @@ final class Values
             $encoded = json_encode($value);
             return $encoded === false ? null : json_decode($encoded);
         }
+        if ($value instanceof \Traversable) {
+            // One that cannot be read, such as a generator already run, is refused as it is.
+            try {
+                $items = iterator_to_array($value);
+            } catch (\Throwable $error) {
+                return $value;
+            }
+            return self::plain($items, $depth + 1);
+        }
         if (is_object($value)) {
+            $properties = get_object_vars($value);
+            if ($properties === []) return $value;
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) $object->{(string) $key} = self::plain($item, $depth + 1);
+            foreach ($properties as $key => $item) {
+                $name = (string) $key;
+                if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
+                $object->{$name} = self::plain($item, $depth + 1);
+            }
             return $object;
         }
         return $value;
+    }
+
+    /**
+     * What names a value among others under one node: an object by itself, any other value by what it is.
+     *
+     * @param mixed $value
+     */
+    public static function nameOf($value): string
+    {
+        if (is_object($value)) return 'o'.spl_object_id($value);
+        if (is_array($value)) return self::arrayKey($value);
+        return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
+    }
+
+    /**
+     * What names an array among others, by what it holds. One that holds what PHP cannot write, such
+     * as a closure the rules refuse, is named by nothing else.
+     *
+     * @param array<array-key, mixed> $value
+     */
+    public static function arrayKey(array $value): string
+    {
+        static $unnamed = 0;
+        try {
+            return 'a'.md5(serialize($value));
+        } catch (\Throwable $error) {
+            return 'u'.(++$unnamed);
+        }
     }
 
     /**
@@ -260,14 +403,47 @@ final class Values
      * @param mixed $value
      * @return mixed
      */
-    public static function native($value)
+    public static function native($value, int $depth = 0)
     {
+        // Deeper than any schema reads, a value stays as it is, so a hostile one cannot run the stack out.
+        if ($depth > self::MAX_TEXT_DEPTH) return $value;
         if ($value instanceof \stdClass) {
             $result = [];
-            foreach (get_object_vars($value) as $key => $item) $result[$key] = self::native($item);
+            foreach (get_object_vars($value) as $key => $item) $result[$key] = self::native($item, $depth + 1);
             return $result;
         }
-        if (is_array($value)) return array_map([self::class, 'native'], $value);
+        if (is_array($value)) {
+            // Only what holds more is converted, so a list of plain values is handed on as it is.
+            foreach ($value as $key => $item) {
+                if (is_array($item) || is_object($item)) $value[$key] = self::native($item, $depth + 1);
+            }
+            return $value;
+        }
+        return $value;
+    }
+
+    /**
+     * What validating, a view and a form give back: arrays and lists. An object an array would turn into
+     * a list, an empty one or one whose keys count from 0, is kept as an object, so what encodes as
+     * JSON says what the schema says.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    public static function result($value, int $depth = 0)
+    {
+        if ($depth > self::MAX_TEXT_DEPTH) return $value;
+        if ($value instanceof \stdClass) {
+            $vars = get_object_vars($value);
+            $result = [];
+            foreach ($vars as $key => $item) $result[$key] = self::result($item, $depth + 1);
+            return self::isList($result) ? (object) $result : $result;
+        }
+        if (is_array($value)) {
+            $result = [];
+            foreach ($value as $key => $item) $result[$key] = self::result($item, $depth + 1);
+            return $result;
+        }
         return $value;
     }
 
@@ -333,5 +509,46 @@ final class Values
     public static function quote(string $text): string
     {
         return (string) json_encode($text, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_LINE_TERMINATORS | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+
+    /**
+     * A value as text that two values share when `same` calls them the same, so a repeat in a long list is
+     * found in one pass over it.
+     *
+     * @param mixed $value
+     */
+    public static function textOf($value, int $depth = 0): string
+    {
+        if ($depth > self::MAX_TEXT_DEPTH) return '…';
+        if (is_array($value)) {
+            $parts = [];
+            foreach ($value as $item) $parts[] = self::textOf($item, $depth + 1);
+            return '['.implode(',', $parts).']';
+        }
+        if ($value instanceof \stdClass) {
+            $entries = self::entries($value);
+            ksort($entries, SORT_STRING);
+            $parts = [];
+            foreach ($entries as $key => $item) $parts[] = self::quote((string) $key).':'.self::textOf($item, $depth + 1);
+            return '{'.implode(',', $parts).'}';
+        }
+        // Text that is no UTF-8 is told apart by its bytes, so two such texts never read as one.
+        if (is_string($value)) return preg_match('//u', $value) === 1 ? self::quote($value) : '!'.bin2hex($value);
+        if (is_int($value) || is_float($value)) return self::numberText((float) $value);
+        // An object the rules refuse is like no other.
+        if (is_object($value)) return 'o'.spl_object_id($value);
+        return $value === null ? 'null' : ($value ? 'true' : 'false');
+    }
+
+    /**
+     * Whether two scalars are the same value, numbers as doubles, so a keyword's constants can be told apart.
+     *
+     * @param mixed $first
+     * @param mixed $second
+     */
+    public static function sameScalar($first, $second): bool
+    {
+        if (self::isNumber($first) && self::isNumber($second)) return (float) $first === (float) $second;
+        return $first === $second;
     }
 }

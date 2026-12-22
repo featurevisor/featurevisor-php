@@ -77,10 +77,10 @@ final class UnsupportedConditionsTest extends TestCase
     {
         $cases = [
             [self::UNKNOWN_OPERATOR, 'operator equalsIgnoringCase'],
-            [['session' => 'pages', 'operator' => 'greaterThan', 'value' => 3], 'comparison session,operator,value'],
+            [['session' => 'pages', 'operator' => 'greaterThan', 'value' => 3], 'comparison operator,session,value'],
             [self::DUTCH + ['caseInsensitive' => true], 'key caseInsensitive'],
-            // Keys are named in the order they were written.
-            [self::DUTCH + ['z' => 1, 'b' => 2], 'key z'],
+            // The first key it does not know is named in order of code points, whatever order they were written in.
+            [self::DUTCH + ['z' => 1, 'b' => 2], 'key b'],
             // A comparison is found before a group, so the group's key is the one named.
             [['and' => [self::DUTCH], 'attribute' => 'x'], 'key and'],
             [['and' => [self::DUTCH], 'or' => [self::DUTCH]], 'key or'],
@@ -89,7 +89,7 @@ final class UnsupportedConditionsTest extends TestCase
             [['feature' => 'f', 'valueFrom' => ['attribute' => 'x']], 'key valueFrom'],
             [self::DUTCH + ['valueFrom' => ['session' => 'x']], 'valueFrom session'],
             [self::DUTCH + ['valueFrom' => ['attribute' => 'x', 'path' => ['a']]], 'valueFrom attribute,path'],
-            [self::DUTCH + ['valueFrom' => ['variable' => 'v', 'scale' => 2]], 'valueFrom variable,scale'],
+            [self::DUTCH + ['valueFrom' => ['variable' => 'v', 'scale' => 2]], 'valueFrom scale,variable'],
             // A feature's source always names its variable, as text.
             [self::DUTCH + ['valueFrom' => ['feature' => 'f']], 'valueFrom feature'],
             [self::DUTCH + ['valueFrom' => ['feature' => 'f', 'variable' => 1]], 'valueFrom feature,variable'],
