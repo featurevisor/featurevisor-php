@@ -17,6 +17,8 @@ final class Store
 {
     private const SECTION = 'schemas';
     private const NAME = '@featurevisor/schemas';
+    /** How many things reported are remembered, and how many schemas the facts are kept for, before they start again. */
+    private const REMEMBERED_LIMIT = 1024;
 
     /**
      * The Featurevisor instances whose schemas module holds the package's name,
@@ -268,6 +270,8 @@ final class Store
     {
         $this->fresh();
         if (isset($this->reported[$id])) return false;
+        // Keys a request names can be anything, so what is remembered is bounded, and told again past it.
+        if (count($this->reported) >= self::REMEMBERED_LIMIT) $this->reported = [];
         $this->reported[$id] = true;
         return true;
     }
@@ -279,6 +283,9 @@ final class Store
     private function know(string $name, string $key): bool
     {
         $node = $this->node($key);
+        // A key the datafile lacks is asked for by whoever names it, so nothing is kept for it.
+        if ($node === null) return false;
+        if (count($this->facts[$name] ?? []) >= self::REMEMBERED_LIMIT) $this->facts[$name] = [];
         $found = $name === 'values' ? Views::readsValues($node, $this)
             : ($name === 'input' ? Reading::readsInput($node, $this)
             : ($name === 'always' ? Views::alwaysChanges($node, $this) : Views::followsContext($node, $this)));
@@ -293,7 +300,11 @@ final class Store
      */
     public function shape(string $key): array
     {
-        return $this->shapes[$key] ??= [$this->readsInput($key), $this->alwaysChanges($key)];
+        if (isset($this->shapes[$key])) return $this->shapes[$key];
+        $shape = [$this->readsInput($key), $this->alwaysChanges($key)];
+        if ($this->node($key) === null) return $shape;
+        if (count($this->shapes) >= self::REMEMBERED_LIMIT) $this->shapes = [];
+        return $this->shapes[$key] = $shape;
     }
 
     /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
@@ -377,7 +388,7 @@ final class Store
                 $message = 'Keyword '.$keyword.' of schema '.$name.' reads '.$read.', whose value it cannot use, so the values it applies to fail closed.';
                 break;
             default:
-                $message = 'Schema '.$name.' fails the value closed, since the value is nested more than '.Engine::MAX_REFERENCE_DEPTH.' references deep.';
+                $message = 'Schema '.$name.' fails the value closed, since its references nest more than '.Engine::MAX_REFERENCE_DEPTH.' deep in the value, or come back to it at the same value.';
         }
         if ($pattern !== null) {
             $details = ['pattern' => $pattern];
@@ -437,7 +448,8 @@ final class Store
             $passed = [];
             $resolved = $adjust !== null ? $adjust($node, $value) : $node;
             while (true) {
-                if (!$resolved instanceof \stdClass || in_array($resolved, $passed, true)) return null;
+                // Variants of variants are new objects each time, so the count stops them too.
+                if (!$resolved instanceof \stdClass || in_array($resolved, $passed, true) || count($passed) > Engine::MAX_REFERENCE_DEPTH) return null;
                 $passed[] = $resolved;
                 $messages = Values::get($resolved, 'messages');
                 if ($messages instanceof \stdClass) $scopes[] = new Scope($messages, count($mpath));

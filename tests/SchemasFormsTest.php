@@ -113,7 +113,8 @@ final class SchemasFormsTest extends TestCase
         self::assertSame($defaults, $handle->startingValues([]));
         // A key the schema does not allow is left out, and a field saved as null starts empty.
         self::assertSame(['name' => 'Ada', 'address' => ['city' => 'Delft']], $handle->startingValues(['id' => 7, 'name' => 'Ada', 'kind' => null, 'address' => []]));
-        self::assertSame([], self::schemas()->get('missing')->startingValues(['a' => 1]));
+        self::assertEquals(new \stdClass(), self::schemas()->get('missing')->startingValues(['a' => 1]));
+        self::assertSame('{}', json_encode(self::schemas()->get('missing')->startingValues()));
     }
 
     public function testValidateGivesBackTheValueAsGivenAndWhatItReadsOtherwise(): void
@@ -208,5 +209,53 @@ final class SchemasFormsTest extends TestCase
         $list = Schemas::create(Featurevisor::createFeaturevisor(['datafile' => json_encode(['schemaVersion' => '4', 'revision' => '1', 'segments' => new \stdClass(),
             'features' => new \stdClass(), 'variables' => new \stdClass(), 'schemas' => ['list' => ['hash' => 'x', 'type' => 'array', 'uniqueItems' => true]]]), 'logLevel' => 'fatal']));
         self::assertSame('uniqueItems', $list->validate('list', [$deep, $deep])->issues[0]->code ?? null);
+    }
+
+    public function testManyValuesUnderOneNameStayLinear(): void
+    {
+        $handle = self::schemas()->get('form');
+        $started = microtime(true);
+        $value = $handle->fromFormData(str_repeat('tags[]=x&', 50000));
+        self::assertCount(50000, $value['tags']);
+        // It took 8 seconds when each item added copied the list, so a generous bound still tells them apart.
+        self::assertLessThan(3.0, microtime(true) - $started);
+        // A name takes at most 256 steps.
+        self::assertSame(['newsletter' => false], $handle->fromFormData(str_repeat('address.', 300).'city=x'));
+    }
+
+    public function testTextAKeyOrAValueCannotHoldNeverThrows(): void
+    {
+        $handle = self::schemas()->get('form');
+        // A key that starts with NUL is one the schema does not have.
+        $result = $handle->validate(["\0a" => 'x', 'name' => 'Ada']);
+        self::assertSame(['additionalProperties'], array_map(static fn($issue): string => $issue->code, $result->issues));
+        self::assertSame(['name' => 'Ada', 'newsletter' => false], $handle->fromFormData("%00a=x&name=Ada"));
+        self::assertSame(['name' => 'Ada', 'newsletter' => false], $handle->fromFormData([["\0a", 'x'], ['name', 'Ada']]));
+        // Text that is no UTF-8 counts each byte as one character, and is no repeat of another.
+        $codes = static fn($result): array => array_map(static fn($issue): string => $issue->code, $result->issues);
+        self::assertSame(['minLength'], $codes($handle->validate(['name' => "\xff"])));
+        self::assertSame([], $codes($handle->validate(['name' => "\xff\xfe", 'tags' => ["\xff", "\xfe"]])));
+    }
+
+    public function testWhatARequestNamesIsBounded(): void
+    {
+        $schemas = self::schemas();
+        for ($index = 0; $index < 3000; $index++) {
+            $schemas->get('missing'.$index)->validate(['a' => 1]);
+            $schemas->get('form')->field('rows.'.$index.'.label')->constraints();
+        }
+        self::assertTrue($schemas->isValid('form', ['name' => 'Ada']));
+        $memory = memory_get_usage();
+        for ($index = 3000; $index < 20000; $index++) $schemas->get('missing'.$index)->validate(['a' => 1]);
+        self::assertLessThan(1000000, memory_get_usage() - $memory);
+    }
+
+    public function testWordBoundariesReadASCIIAsJavaScriptDoes(): void
+    {
+        foreach ([['^\\bé', 'éa', false], ['a\\b', 'aé', true], ['a\\Bé', 'aé', false], ['\\bfoo\\b', 'a foo b', true]] as [$pattern, $text, $matches]) {
+            $regex = \Featurevisor\Schemas\Internal\Patterns::compile($pattern);
+            self::assertNotNull($regex);
+            self::assertSame($matches, \Featurevisor\Schemas\Internal\Patterns::matches($regex, $text), $pattern.' '.$text);
+        }
     }
 }

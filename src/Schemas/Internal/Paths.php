@@ -61,8 +61,9 @@ final class Paths
                     $steps[] = new PathStep(PathStep::ITEMS);
                 } else {
                     $name = $inside;
-                    foreach (['"', "'"] as $quote) if (strncmp($name, $quote, 1) === 0) $name = substr($name, 1);
-                    foreach (['"', "'"] as $quote) if (substr($name, -1) === $quote) $name = substr($name, 0, -1);
+                    // One quote of either kind goes at each end, as /^["']|["']$/g takes them.
+                    if ($name[0] === '"' || $name[0] === "'") $name = substr($name, 1);
+                    if ($name !== '' && (substr($name, -1) === '"' || substr($name, -1) === "'")) $name = substr($name, 0, -1);
                     $steps[] = self::step($inside, $name);
                 }
                 $index = $finish === false ? $length : $finish + 1;

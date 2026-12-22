@@ -409,7 +409,10 @@ final class Engine
         $branches = array_map(static fn($branch) => self::compileNode($branch, $resolver), $branchNodes);
         // The branch that takes each kind of value, when no two take the same kind, kept while the branches resolve to the same nodes.
         $cached = null;
-        return static function ($value, Run $run, Position $at) use ($self, $variants, $branchNodes, $branches, $resolver, &$cached): void {
+        // Branches written in place lead nowhere else, so what they take is worked out once.
+        $fixed = true;
+        foreach ($branchNodes as $branch) $fixed = $fixed && !is_string(Values::get($branch, 'schema'));
+        return static function ($value, Run $run, Position $at) use ($self, $variants, $branchNodes, $branches, $resolver, $fixed, &$cached): void {
             // Objects told apart by a field: the one the value names judges it, with the shared fields.
             if ($variants) {
                 $variant = Variants::variantFor($self(), $value, $resolver);
@@ -430,7 +433,7 @@ final class Engine
                 }
             }
             // Read each time, since a branch's reference can resolve to another schema.
-            $nodes = array_map(static fn($branch): ?\stdClass => self::resolveNode($branch, $resolver), $branchNodes);
+            $nodes = $cached !== null && $fixed ? $cached[0] : array_map(static fn($branch): ?\stdClass => self::resolveNode($branch, $resolver), $branchNodes);
             if ($cached === null || $cached[0] !== $nodes) {
                 // Disjoint when every branch can say what it takes and no kind repeats across them.
                 $select = [];
@@ -708,7 +711,13 @@ final class Engine
         if (is_string($reference)) {
             $self = self::weak($node);
             return static function ($value, Run $run, Position $at) use ($self, $reference, $resolver): void {
-                if ($run->depth >= self::MAX_REFERENCE_DEPTH) {
+                $level = count($at->path);
+                $loops = $run->depth >= self::MAX_REFERENCE_DEPTH;
+                // A walk only goes deeper into the value, so the same key at the same depth is the same value.
+                for ($index = count($run->following) - 2; !$loops && $index >= 0; $index -= 2) {
+                    $loops = $run->following[$index] === $reference && $run->following[$index + 1] === $level;
+                }
+                if ($loops) {
                     $resolver->fail(['code' => 'schema_reference_depth', 'schema' => $run->schema]);
                     self::report($run, $at, 'refineError', []);
                     return;
@@ -719,18 +728,21 @@ final class Engine
                     return;
                 }
                 $run->depth++;
+                array_push($run->following, $reference, $level);
                 try {
                     ($resolver->compile($target))($value, $run, $at);
                 } finally {
                     $run->depth--;
+                    array_pop($run->following);
+                    array_pop($run->following);
                 }
             };
         }
         if (Values::isList(Values::get($node, 'oneOf'))) return self::compileOneOf($node, $resolver);
 
         $own = $ofType = self::compileTyped($node, $resolver);
-        // A listed timestamp must still be one, so its typed rules run after the value matches.
-        $typed = Values::get($node, 'format') === 'date-time' ? $own : null;
+        // A listed date, timestamp or version must still be one, so its typed rules run after the value matches.
+        $typed = Values::has($node, 'format') ? $own : null;
 
         if (Values::has($node, 'const')) {
             $constant = $node->const;

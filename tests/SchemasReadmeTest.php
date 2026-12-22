@@ -67,8 +67,8 @@ final class SchemasReadmeTest extends TestCase
         self::assertSame(['country' => 'nl'], $signUp->startingValues(null));
         self::assertSame(['country' => 'nl'], $signUp->startingValues([]));
         self::assertSame(['displayName' => 'Ada', 'country' => 'nl'], $signUp->startingValues(['id' => 7, 'displayName' => 'Ada', 'accountType' => null]));
-        self::assertSame([], $signUp->field('invites[]')->startingValues());
-        self::assertSame([], Schemas::create(self::instance())->get('missing')->startingValues());
+        self::assertEquals(new \stdClass(), $signUp->field('invites[]')->startingValues());
+        self::assertEquals(new \stdClass(), Schemas::create(self::instance())->get('missing')->startingValues());
     }
 
     public function testLeaveOutWhatDoesNotApplyAndShowWhatIsLeft(): void

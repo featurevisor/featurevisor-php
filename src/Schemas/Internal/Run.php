@@ -28,6 +28,14 @@ final class Run
     public array $shapes = [];
     /** How many references the walk follows at this point, which only a value nested as deep can need. */
     public int $depth;
+    /**
+     * The references being followed, each key beside how deep in the value it was followed, so one that
+     * comes back to its schema at the same value fails at once, rather than after as many steps as its
+     * branches multiply to.
+     *
+     * @var array<int, string|int>
+     */
+    public array $following = [];
     /** Answers conditions in the schema's package evaluation, with the context its modules leave: (conditions, input reader) => bool. */
     public Closure $match;
     /** @var callable|null Reads what a keyword or an entry's param names, in the same evaluation: (source) => value or the absent marker. */
@@ -53,6 +61,8 @@ final class Run
         $trial = new self($this->schema, $this->sources, $this->translate, $this->match, true, $this->depth);
         $trial->read = $this->read;
         $trial->reading = $this->reading;
+        $trial->following = $this->following;
+        $trial->always = $this->always;
         return $trial;
     }
 }

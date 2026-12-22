@@ -102,7 +102,7 @@ final class SchemaHandle
         $issues = $checks === [] ? $run->issues : $this->runChecks($run, $located, $checks, $context);
         if ($issues !== []) return new ValidationResult($value, $issues);
         $absent = Values::absent();
-        return new ValidationResult($read === $input ? $value : ($read === $absent ? null : Values::native($read)), []);
+        return new ValidationResult($read === $input ? $value : ($read === $absent ? null : Values::result($read)), []);
     }
 
     /**
@@ -259,7 +259,7 @@ final class SchemaHandle
     public function payload()
     {
         $value = $this->derive('payload', static fn($node, bool $required, ?array $described) => $described['value'] ?? Values::absent());
-        return $value === null || $value === Values::absent() ? null : Values::native($value);
+        return $value === null || $value === Values::absent() ? null : Values::result($value);
     }
 
     /**
@@ -275,7 +275,7 @@ final class SchemaHandle
     public function startingValues($saved = null, ?array $context = null)
     {
         // Nothing says which of a record's keys are the schema's before a datafile has it.
-        if ($this->store()->entry($this->key) === null) return [];
+        if ($this->store()->entry($this->key) === null) return new \stdClass();
         $given = $saved === null ? Values::absent() : Values::plain($saved);
         $above = $this->path === '' ? [$this->key] : [];
         $start = fn($values) => $this->viewing($values, $context ?? [])->start($given, $above);
@@ -285,8 +285,8 @@ final class SchemaHandle
             if ($next === $values || Values::same($next, $values)) break;
             $values = $next;
         }
-        if ($values === Values::absent()) return $this->renderAs() === 'object' ? [] : null;
-        return Values::native($values);
+        if ($values === Values::absent()) return $this->renderAs() === 'object' ? new \stdClass() : null;
+        return Values::result($values);
     }
 
     /**
@@ -485,7 +485,7 @@ final class SchemaHandle
             $described = $this->describe($this->view, $this->store()->readsValues($this->key), true);
             return $described['node'] ?? null;
         }, false);
-        return Values::native(FormData::read($node, $entries, $this->store()));
+        return Values::result(FormData::read($node, $entries, $this->store()));
     }
 
     /** Whether an option source suggests choices for this field. */

@@ -236,6 +236,18 @@ final class Values
     }
 
     /**
+     * A key as a property name. PHP refuses one that starts with NUL, so such a key, which no schema has,
+     * is kept under a name that starts with SOH and then the key, and so is still one the schema lacks.
+     *
+     * @param int|string $key
+     */
+    public static function name($key): string
+    {
+        $name = (string) $key;
+        return $name !== '' && $name[0] === "\0" ? "\x01".$name : $name;
+    }
+
+    /**
      * A value in the package's JSON model, read as json_encode writes it: a list
      * is an array, any other PHP array an object, a JsonSerializable what it
      * serializes to, a backed enum its value, and any other object its public
@@ -252,12 +264,12 @@ final class Values
                 return array_map(static fn($item) => self::plain($item, $depth + 1), $value);
             }
             $object = new \stdClass();
-            foreach ($value as $key => $item) $object->{(string) $key} = self::plain($item, $depth + 1);
+            foreach ($value as $key => $item) $object->{self::name($key)} = self::plain($item, $depth + 1);
             return $object;
         }
         if ($value instanceof \stdClass) {
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) $object->{(string) $key} = self::plain($item, $depth + 1);
+            foreach (get_object_vars($value) as $key => $item) $object->{self::name($key)} = self::plain($item, $depth + 1);
             return $object;
         }
         if ($value instanceof \JsonSerializable) return self::plain($value->jsonSerialize(), $depth + 1);
@@ -268,7 +280,7 @@ final class Values
         }
         if (is_object($value)) {
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) $object->{(string) $key} = self::plain($item, $depth + 1);
+            foreach (get_object_vars($value) as $key => $item) $object->{self::name($key)} = self::plain($item, $depth + 1);
             return $object;
         }
         return $value;
@@ -345,8 +357,35 @@ final class Values
             return $result;
         }
         if (is_array($value)) {
+            // Only what holds more is converted, so a list of plain values is handed on as it is.
+            foreach ($value as $key => $item) {
+                if (is_array($item) || is_object($item)) $value[$key] = self::native($item, $depth + 1);
+            }
+            return $value;
+        }
+        return $value;
+    }
+
+    /**
+     * What validating, a view and a form give back: arrays and lists, with an empty object kept as an
+     * object, so what encodes as JSON says what the schema says.
+     *
+     * @param mixed $value
+     * @return mixed
+     */
+    public static function result($value, int $depth = 0)
+    {
+        if ($depth > self::MAX_TEXT_DEPTH) return $value;
+        if ($value instanceof \stdClass) {
+            $vars = get_object_vars($value);
+            if ($vars === []) return new \stdClass();
             $result = [];
-            foreach ($value as $key => $item) $result[$key] = self::native($item, $depth + 1);
+            foreach ($vars as $key => $item) $result[$key] = self::result($item, $depth + 1);
+            return $result;
+        }
+        if (is_array($value)) {
+            $result = [];
+            foreach ($value as $key => $item) $result[$key] = self::result($item, $depth + 1);
             return $result;
         }
         return $value;
@@ -437,7 +476,8 @@ final class Values
             foreach ($entries as $key => $item) $parts[] = self::quote((string) $key).':'.self::textOf($item, $depth + 1);
             return '{'.implode(',', $parts).'}';
         }
-        if (is_string($value)) return self::quote($value);
+        // Text that is no UTF-8 is told apart by its bytes, so two such texts never read as one.
+        if (is_string($value)) return preg_match('//u', $value) === 1 ? self::quote($value) : '!'.bin2hex($value);
         if (is_int($value) || is_float($value)) return self::numberText((float) $value);
         return $value === null ? 'null' : ($value ? 'true' : 'false');
     }

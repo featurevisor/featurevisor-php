@@ -13,6 +13,8 @@ namespace Featurevisor\Schemas\Internal;
  */
 final class FormData
 {
+    /** How many steps a name can have. */
+    private const MAX_STEPS = 256;
     private const NUMBER = '/\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z/';
 
     /**
@@ -147,6 +149,7 @@ final class FormData
         }
         if ($gaps > $room['gaps']) return;
         $room['gaps'] -= $gaps;
+        $at = null;
 
         $slot = &$root;
         $count = count($steps);
@@ -172,6 +175,8 @@ final class FormData
                     return;
                 }
                 if (!self::holds($existing)) $slot->{$name} = self::make($next);
+                // A second hold on a list would make each item added copy the whole list.
+                $existing = null;
                 $slot = &$slot->{$name};
             } elseif (is_array($slot) && is_int($key)) {
                 for ($fill = count($slot); $fill < $key; $fill++) $slot[] = $absent;
@@ -181,6 +186,7 @@ final class FormData
                     return;
                 }
                 if (!self::holds($existing)) $slot[$key] = self::make($next);
+                $existing = null;
                 $slot = &$slot[$key];
             } else {
                 return;
@@ -287,9 +293,11 @@ final class FormData
         $room = ['gaps' => $count];
         foreach ($entries as [$name, $raw]) {
             $steps = Paths::parse($name);
-            if ($steps === []) continue;
+            // A name takes at most 256 steps, and a key that starts with NUL is one nothing can hold.
+            if ($steps === [] || count($steps) > self::MAX_STEPS) continue;
             foreach ($steps as $step) {
                 if ($step->kind === PathStep::INDEX && $step->index >= $count) continue 2;
+                if ($step->kind === PathStep::KEY && $step->key !== '' && $step->key[0] === "\0") continue 2;
             }
             $field = Store::locate($resolver, $node, $steps);
             if ($field === null) continue;

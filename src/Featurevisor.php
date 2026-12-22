@@ -763,41 +763,28 @@ class Featurevisor
             }
             $context = is_array($evaluated['context'] ?? null) ? $evaluated['context'] : [];
             // Each call reads through its own readers, never kept in the options the evaluation shares.
+            // One closure answers both, so an evaluation makes one, and a read is a call that names a source.
             $scope = new PackageEvaluationScope($context, $strict
-                ? function ($conditions, array $readers) use ($evaluated, $type, $key, &$failure): bool {
-                    if ($failure !== null) throw $failure;
-                    try {
-                        return $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
-                    } catch (\Throwable $error) {
-                        $failure = $error;
-                        throw $error;
-                    }
-                }
-                : function ($conditions, array $readers) use ($evaluated, $type, $key): bool {
-                    try {
-                        return $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
-                    } catch (\Throwable $error) {
-                        $this->reportPackageFailure('matchConditions failed', $error, $type, $key);
-                        return false;
-                    }
-                },
-                $strict
-                ? function ($source) use ($evaluated, &$failure) {
+                ? function ($conditions, array $readers, $source = null) use ($evaluated, $type, $key, &$failure) {
                     if ($failure !== null) throw $failure;
                     try {
                         // A feature's own conditions and a variable's never see a package's readers.
-                        return $this->read($source, $evaluated, null);
+                        return $source !== null
+                            ? $this->read($source, $evaluated, null)
+                            : $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
                     } catch (\Throwable $error) {
                         $failure = $error;
                         throw $error;
                     }
                 }
-                : function ($source) use ($evaluated, $type, $key) {
+                : function ($conditions, array $readers, $source = null) use ($evaluated, $type, $key) {
                     try {
-                        return $this->read($source, $evaluated, null);
+                        return $source !== null
+                            ? $this->read($source, $evaluated, null)
+                            : $this->answerPackageConditions($conditions, $evaluated, $readers, $type, $key);
                     } catch (\Throwable $error) {
-                        $this->reportPackageFailure('read failed', $error, $type, $key);
-                        return $this->missing;
+                        $this->reportPackageFailure($source !== null ? 'read failed' : 'matchConditions failed', $error, $type, $key);
+                        return $source !== null ? $this->missing : false;
                     }
                 }, $failure);
             if (!$strict) return ['result' => $callback($scope)];

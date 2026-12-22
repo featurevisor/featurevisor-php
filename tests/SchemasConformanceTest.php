@@ -18,10 +18,22 @@ final class SchemasConformanceTest extends TestCase
      *
      * @param mixed $value
      */
-    private static function canonical($value): string
+    private static function loose($value)
     {
         if ($value instanceof \JsonSerializable) $value = $value->jsonSerialize();
         if ($value instanceof \stdClass) $value = get_object_vars($value);
+        return is_array($value) ? array_map([self::class, 'loose'], $value) : $value;
+    }
+
+    /** @param mixed $value */
+    private static function canonical($value): string
+    {
+        if ($value instanceof \JsonSerializable) $value = $value->jsonSerialize();
+        if ($value instanceof \stdClass) {
+            // An empty object is not an empty list, where PHP tells them apart.
+            if (get_object_vars($value) === []) return '{}';
+            $value = get_object_vars($value);
+        }
         if (is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1))) {
             return '['.implode(',', array_map([self::class, 'canonical'], $value)).']';
         }
@@ -42,7 +54,7 @@ final class SchemasConformanceTest extends TestCase
         $fields = ['code' => $issue->code, 'path' => $issue->path, 'params' => $issue->params];
         if ($issue->mutation !== null) $fields['mutation'] = $issue->mutation;
         if ($message) $fields += ['message' => $issue->message, 'schema' => $issue->schema];
-        return self::canonical($fields);
+        return self::canonical(self::loose($fields));
     }
 
     /** @return mixed */
@@ -80,7 +92,7 @@ final class SchemasConformanceTest extends TestCase
             $expected = array_map(static function (\stdClass $issue): string {
                 $fields = ['code' => $issue->code, 'path' => $issue->path, 'params' => $issue->params];
                 if (isset($issue->mutation)) $fields['mutation'] = $issue->mutation;
-                return self::canonical($fields);
+                return self::canonical(self::loose($fields));
             }, $case->issues);
             sort($expected);
             // PHP reads an empty array as an empty object where a schema wants one, since PHP decodes {} as [] with arrays.
@@ -94,7 +106,7 @@ final class SchemasConformanceTest extends TestCase
                 $actual = array_map(static fn(Issue $issue): string => self::portable($issue), $result->issues);
                 sort($actual);
                 self::assertSame($expected, $actual, $case->name);
-                if ($result->issues === [] && $case->name !== 'an array is not an object') {
+                if ($result->issues === []) {
                     self::assertSame(self::canonical(self::validatedOf($case)), self::canonical($result->value), $case->name.': what validating answers with');
                 }
             }
@@ -135,7 +147,7 @@ final class SchemasConformanceTest extends TestCase
             $context = (array) json_decode((string) json_encode($case->context), true);
             $result = self::schemasFor($datafile, $context)->validate($case->schema, $case->value);
             $actual = array_map(static fn(Issue $issue): string => self::portable($issue, true), $result->issues);
-            $wanted = array_map([self::class, 'canonical'], $case->issues);
+            $wanted = array_map(static fn($issue): string => self::canonical(self::loose($issue)), $case->issues);
             sort($actual);
             sort($wanted);
             self::assertSame($wanted, $actual, $case->schema.' '.json_encode($case->value));
@@ -156,7 +168,7 @@ final class SchemasConformanceTest extends TestCase
             'accountType' => 'business', 'companyName' => ' Acme ', 'nickname' => '  ', 'billing' => ['country' => 'nl'], 'guests' => [['email' => ' ']],
         ]);
         $booking = $schemas->get('booking');
-        $bookingStreet = $booking->withInput(['street' => 'Markt', 'guests' => [['idType' => 'passport'], []]]);
+        $bookingStreet = $booking->withInput(['street' => 'Markt', 'guests' => [['idType' => 'passport'], new \stdClass()]]);
         $order = $schemas->get('order');
         $dutchOrder = $order->withInput(['country' => 'nl', 'payment' => 'giftCard'], ['country' => 'nl', 'depositLimit' => 500]);
         return [
@@ -198,7 +210,7 @@ final class SchemasConformanceTest extends TestCase
             self::assertSame($wanted->fieldKeys, array_map(fn (SchemaHandle $field): string => $field->name(), $handle->fields()), $name);
             self::assertSame($wanted->renderAs, $handle->renderAs(), $name);
             self::assertSame($wanted->reads, $handle->reads(), $name);
-            self::assertSame(self::canonical($wanted->annotations), self::canonical($handle->annotations()), $name);
+            self::assertSame(self::canonical(self::loose($wanted->annotations)), self::canonical(self::loose($handle->annotations())), $name);
             if ($handle->renderAs() === 'object') {
                 $actualConstraints = array_map($constraints, $handle->fieldConstraints());
                 $actualOptions = array_map($fields, $handle->fieldOptions());
@@ -206,12 +218,12 @@ final class SchemasConformanceTest extends TestCase
                 $actualConstraints = $constraints($handle->constraints());
                 $actualOptions = $fields($handle->options());
             }
-            self::assertSame(self::canonical($wanted->constraints), self::canonical($actualConstraints), $name);
-            self::assertSame(self::canonical($wanted->options), self::canonical($actualOptions), $name);
+            self::assertSame(self::canonical(self::loose($wanted->constraints)), self::canonical(self::loose($actualConstraints)), $name);
+            self::assertSame(self::canonical(self::loose($wanted->options)), self::canonical(self::loose($actualOptions)), $name);
             self::assertSame($wanted->hash, $handle->hash(), $name.': hash');
             $dependents = [];
             foreach ($handle->reads() as $read) $dependents[$read] = $handle->dependents($read);
-            self::assertSame(self::canonical($wanted->dependents), self::canonical($dependents), $name.': dependents');
+            self::assertSame(self::canonical(self::loose($wanted->dependents)), self::canonical(self::loose($dependents)), $name.': dependents');
             self::assertSame(self::canonical($wanted->progress), self::canonical($handle->progress()), $name.': progress');
             self::assertSame($wanted->excluded, $handle->excluded(), $name.': excluded');
             self::assertSame(self::canonical($wanted->startingValues), self::canonical($handle->startingValues()), $name.': startingValues');
@@ -227,7 +239,12 @@ final class SchemasConformanceTest extends TestCase
             $handle = self::schemasFor($datafile)->get($case->schema);
             $saved = property_exists($case, 'saved') ? $case->saved : null;
             $context = (array) json_decode((string) json_encode($case->context), true);
-            self::assertSame(self::canonical($case->startingValues), self::canonical($handle->startingValues($saved, $context)), $case->schema.' '.json_encode($saved));
+            // A saved `[]` is an empty object where the schema wants one, since PHP cannot tell it from one, so a case that
+            // saves an empty list where an object belongs is read loosely. Every other empty object is compared as one.
+            $loose = str_contains((string) json_encode($saved), '[]');
+            $wanted = $loose ? self::loose($case->startingValues) : $case->startingValues;
+            $found = $handle->startingValues($saved, $context);
+            self::assertSame(self::canonical($wanted), self::canonical($loose ? self::loose($found) : $found), $case->schema.' '.json_encode($saved));
         }
     }
 

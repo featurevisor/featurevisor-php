@@ -78,13 +78,17 @@ final class Variants
     {
         $branches = Values::get($node, 'oneOf');
         if (!Values::isList($branches)) return null;
+        self::$known ??= new \WeakMap();
+        $entry = self::$known[$node] ?? null;
+        // Asked on every validation of the node, so branches written in place are followed once.
+        if ($entry !== null && $entry['fixed']) return $entry;
         $nodes = array_map(static fn($branch): ?\stdClass => Engine::followNode($branch, $resolver), $branches);
         // A branch that is the node itself would be a variant of itself without end, which lint refuses.
         if (in_array($node, $nodes, true)) return null;
-        self::$known ??= new \WeakMap();
-        $entry = self::$known[$node] ?? null;
         if ($entry === null || $entry['nodes'] !== $nodes) {
-            $entry = ['nodes' => $nodes, 'found' => self::find($nodes, $resolver), 'settled' => []];
+            $fixed = true;
+            foreach ($branches as $branch) $fixed = $fixed && !is_string(Values::get($branch, 'schema'));
+            $entry = ['nodes' => $nodes, 'found' => self::find($nodes, $resolver), 'settled' => [], 'fixed' => $fixed];
             self::$known[$node] = $entry;
         }
         return $entry;
