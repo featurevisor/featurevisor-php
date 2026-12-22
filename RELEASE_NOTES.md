@@ -4,7 +4,7 @@
 
 Upgrading from 4.3.0:
 
-- Validating answers with the value as the rules read it, which is a change. `$result->value` and what `parse` returns leave out a field the schema excludes, or leaves out when it is blank, and trim the text the schema trims. A value the rules read as it is comes back as you gave it, an object from your request included. One they change comes back as arrays and lists, so an empty object is `[]`. The value you gave is never changed. Before, the value you gave always came back.
+- Validating answers with the value as the rules read it, which is a change. `$result->value` and what `parse` returns leave out a field the schema excludes, or leaves out when it is blank, and trim the text the schema trims. A value the rules read as it is comes back as you gave it, an object from your request included. One they change comes back as arrays and lists, with an empty object kept as an empty `stdClass`, so `json_encode` still writes `{}`. The value you gave is never changed. Before, the value you gave always came back.
 - A field with a `title` is worded with it: `Display name is required.` where it was `Value at "displayName" is required.`. A field without one keeps the old words. Check the messages your tests compare.
 - `before` and `after` read a date alone, such as `2026-12-24`, on either side, as midnight UTC. A condition that compared one never matched before.
 - A `format` this release does not read, a keyword it does not know and a limit that reads nothing now fail the values they apply to closed with a `refineError` and one `schema_keyword_unsupported`, `schema_read_missing` or `schema_read_invalid` diagnostic. Before, they were left out and let values through. The three formats are `date`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`.
@@ -22,7 +22,7 @@ What is new:
 - Limits and choices can be read from an attribute, a variable or a table, and `exclusiveMinimum`, `exclusiveMaximum` and `multipleOf` are rules.
 - A mutation's path can go on past a reference and change that use of the schema alone, and an issue names the mutation that asked for it, not one that asked for another key.
 - `renderAs()` gives `"date"` for a `date` format.
-- A schema that comes back to itself, or is a variant of itself, never runs a walk without end, and `uniqueItems` finds a repeat in one pass whatever the length of the list.
+- A schema that comes back to itself, or is a variant of itself, never runs a walk without end, and a reference that comes back to a schema at the same value fails closed at once, and `uniqueItems` finds a repeat in one pass whatever the length of the list.
 - A schema assertion in the test runner takes `stickyFeatures`, `stickyVariables` and `expectedConstraints`.
 
 ## 4.3.0

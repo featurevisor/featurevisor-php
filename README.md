@@ -726,7 +726,16 @@ if (!$result->isValid()) {
 - A validation runs as the schema's own evaluation, through every [module](#modules) phase, with `type` `schema` and the schema's `key`, and context a module adds reaches every condition, as it does for flags. Its `reason` is `valid`, `invalid` or `schema_not_found`, and its `details` are `valid`, the schema's `hash` and each issue by `path`, `code` and `mutation`, never a value or a message. The result is built from what `afterEvaluation` returns: `valid` passes the value, and `error`, or another reason with no issue to show, fails it closed with one `refineError`. A condition that cannot be answered, such as one reading a dependency cycle, fails the value closed too. Checks in code run after the evaluation.
 - `$s->keys()` lists the schemas the datafile has, and `$s->has($key)` says whether it has one.
 
-A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays, and that holds for [starting values](#start-a-form) and [form data](#read-form-data) too. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list. What the package hands back, such as `$result->value`, `payload()` and `startingValues()`, is arrays, so an empty object comes back as `[]`.
+A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays, and that holds for [starting values](#start-a-form) and [form data](#read-form-data) too. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list. What the package hands back, such as `$result->value`, `payload()`, `startingValues()` and `fromFormData()`, is arrays and lists, with an empty object kept as an empty `stdClass`, so `json_encode` writes `{}` for it. `startingValues()` of a schema the datafile lacks is that empty object too.
+
+PHP cannot tell some things apart, so the package reads them as `json_encode` would write them:
+
+- An array whose keys are `0`, `1`, `2` and so on in order is a list, so `['0' => 'a']` is the list `['a']`, never an object with the key `0`.
+- A decimal, a money or a date object is read through `JsonSerializable` when it has it, and otherwise as an object of its public properties. Pass the number or the text itself where a rule is about one.
+- A struct or a plain object is its public properties. A backed enum is its value.
+- A key that starts with NUL cannot be a PHP property, so it is kept under a name that starts with the control character SOH and then the key. No schema has such a key, so it is reported as one the schema does not allow.
+- Text that is not UTF-8 counts each invalid byte as one character and matches no pattern. It never throws.
+- Numbers compare as doubles, so a number too large for a double is infinite and fails `type`, and two integers a double cannot tell apart are the same.
 
 A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `warn`, once per key and datafile revision. A field that a schema in the datafile lacks reports only its `schemaNotFound` issue. The instance keeps no handle for a key the datafile lacks.
 
@@ -866,7 +875,7 @@ $signUp->startingValues(["id" => 7, "displayName" => "Ada", "accountType" => nul
 - A default follows the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match, in the context and for the values the form starts with. Pass an array of context second for another context.
 - `$signUp->field("invites[]")->startingValues()` is what a new row of a list starts with.
 
-It checks nothing and changes nothing you give it. Before the datafile has arrived it gives `[]`.
+It checks nothing and changes nothing you give it. Before the datafile has arrived it gives an empty object.
 
 ### Follow the values typed so far
 
