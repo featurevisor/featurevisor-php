@@ -757,6 +757,8 @@ final class Views
                 $visit($branch, $at, $value, $followed);
                 return;
             }
+            // An empty PHP array is an empty object where the schema does not say it is a list.
+            if ($value === [] && Values::get($resolved, 'type') !== 'array' && !Values::has($resolved, 'items')) $value = new \stdClass();
             if (is_array($value)) {
                 $items = Values::get($resolved, 'items');
                 if ($items === null || !Values::isList($value)) return;

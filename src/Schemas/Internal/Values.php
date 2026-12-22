@@ -109,7 +109,13 @@ final class Values
     /** @param mixed $value */
     public static function isList($value): bool
     {
-        return is_array($value) && ($value === [] || array_keys($value) === range(0, count($value) - 1));
+        if (!is_array($value)) return false;
+        if (function_exists('array_is_list')) return array_is_list($value);
+        $next = 0;
+        foreach ($value as $key => $item) {
+            if ($key !== $next++) return false;
+        }
+        return true;
     }
 
     /** @param mixed $value */
@@ -316,14 +322,20 @@ final class Values
      * @param mixed $value
      * @return mixed
      */
-    public static function native($value)
+    public static function native($value, int $depth = 0)
     {
+        // Deeper than any schema reads, a value stays as it is, so a hostile one cannot run the stack out.
+        if ($depth > self::MAX_TEXT_DEPTH) return $value;
         if ($value instanceof \stdClass) {
             $result = [];
-            foreach (get_object_vars($value) as $key => $item) $result[$key] = self::native($item);
+            foreach (get_object_vars($value) as $key => $item) $result[$key] = self::native($item, $depth + 1);
             return $result;
         }
-        if (is_array($value)) return array_map([self::class, 'native'], $value);
+        if (is_array($value)) {
+            $result = [];
+            foreach ($value as $key => $item) $result[$key] = self::native($item, $depth + 1);
+            return $result;
+        }
         return $value;
     }
 

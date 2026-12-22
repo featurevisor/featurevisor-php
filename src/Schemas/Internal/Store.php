@@ -119,7 +119,7 @@ final class Store
         $entry = $this->entry($key);
         if ($entry === null) return null;
         $hash = $entry instanceof \stdClass ? ($entry->hash ?? null) : ($entry['hash'] ?? null);
-        if (is_string($hash)) return 'hash:'.$hash;
+        if (is_string($hash)) return $hash;
         return $entry instanceof \stdClass ? 'object:'.spl_object_id($entry) : 'array:'.md5(serialize($entry));
     }
 

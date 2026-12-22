@@ -115,6 +115,61 @@ final class Schemas
         return $this->store->entry($key) !== null;
     }
 
+    /**
+     * Issues in the order a person reads the form, for an error summary or for focusing the first field
+     * with an issue: issues about the whole value first, then by the handle's fields in their order,
+     * depth first, rows by index, with a key the schema does not describe after those it does. Give it
+     * the handle `withInput` makes for the value, when mutations or a choice bring some of the fields.
+     * Issues at one place keep the order they came in. Validation itself promises no order, since each
+     * platform walks a value in its own.
+     *
+     * Issues are the ones validating gave, or any with a `path`, as an object or as an array, such as
+     * those a server sent with a code of its own.
+     *
+     * @template T of object|array<string, mixed>
+     * @param array<int, T> $issues
+     * @return array<int, T>
+     */
+    public static function orderIssues(array $issues, SchemaHandle $handle): array
+    {
+        $names = [];
+        $namesOf = static function (SchemaHandle $at) use (&$names): array {
+            return $names[spl_object_id($at)] ??= array_map(static fn(SchemaHandle $field): string => $field->name(), $at->fields());
+        };
+        $ranked = [];
+        foreach (array_values($issues) as $index => $issue) {
+            $path = is_array($issue) ? ($issue['path'] ?? []) : ($issue->path ?? []);
+            $rank = [];
+            $at = $handle;
+            foreach ($path as $step) {
+                if (is_int($step)) {
+                    $rank[] = $step;
+                    $at = $at?->field((string) $step);
+                    continue;
+                }
+                $position = $at === null ? false : array_search((string) $step, $namesOf($at), true);
+                if ($position === false) {
+                    // Past every field the schema describes, and nothing below it is ordered.
+                    $rank[] = PHP_INT_MAX;
+                    $at = null;
+                } else {
+                    $rank[] = $position;
+                    $at = $at->fields()[$position];
+                }
+            }
+            $ranked[] = [$issue, $index, $rank];
+        }
+        usort($ranked, static function (array $first, array $second): int {
+            $length = min(count($first[2]), count($second[2]));
+            for ($index = 0; $index < $length; $index++) {
+                if ($first[2][$index] !== $second[2][$index]) return $first[2][$index] <=> $second[2][$index];
+            }
+            // A place before the places inside it, and otherwise the order they came in.
+            return count($first[2]) <=> count($second[2]) ?: $first[1] <=> $second[1];
+        });
+        return array_map(static fn(array $entry) => $entry[0], $ranked);
+    }
+
     /** Stops every subscription and removes the module from the Featurevisor instance. */
     public function close(): void
     {

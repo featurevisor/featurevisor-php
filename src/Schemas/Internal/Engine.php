@@ -414,7 +414,18 @@ final class Engine
             if ($variants) {
                 $variant = Variants::variantFor($self(), $value, $resolver);
                 if ($variant !== null) {
-                    ($resolver->compile($variant))($value, $run, $at);
+                    // A variant can have variants of its own, and a schema that is a variant of itself has them without end.
+                    if ($run->depth >= self::MAX_REFERENCE_DEPTH) {
+                        $resolver->fail(['code' => 'schema_reference_depth', 'schema' => $run->schema]);
+                        self::report($run, $at, 'refineError', []);
+                        return;
+                    }
+                    $run->depth++;
+                    try {
+                        ($resolver->compile($variant))($value, $run, $at);
+                    } finally {
+                        $run->depth--;
+                    }
                     return;
                 }
             }

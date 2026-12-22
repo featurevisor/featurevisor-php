@@ -316,6 +316,8 @@ final class SchemaHandle
             }
             return $rows;
         }
+        // An empty PHP array is an empty object where a schema wants one, as `$request->all()` gives for an empty form.
+        if ($renderAs === 'object' && $given === []) $given = new \stdClass();
         if ($renderAs !== 'object' || ($given !== $absent && !$given instanceof \stdClass)) return $given;
 
         $values = new \stdClass();
@@ -350,12 +352,13 @@ final class SchemaHandle
      * @param mixed $value
      * @return mixed
      */
-    private static function copied($value)
+    private static function copied($value, int $depth = 0)
     {
-        if (is_array($value)) return array_map([self::class, 'copied'], $value);
+        if ($depth > Values::MAX_TEXT_DEPTH) return $value;
+        if (is_array($value)) return array_map(static fn($item) => self::copied($item, $depth + 1), $value);
         if (!$value instanceof \stdClass) return $value;
         $copy = new \stdClass();
-        foreach (get_object_vars($value) as $key => $item) $copy->{(string) $key} = self::copied($item);
+        foreach (get_object_vars($value) as $key => $item) $copy->{(string) $key} = self::copied($item, $depth + 1);
         return $copy;
     }
 
@@ -452,7 +455,7 @@ final class SchemaHandle
      * `a[0][b]` into nested arrays. A list of [name, value] pairs works too, for names that come from
      * somewhere else. Names the schema has no field for are left out.
      *
-     * @param string|array<int, array{0: string, 1: string}> $data
+     * @param string|array<mixed> $data A body, or a list of [name, value] pairs, which anything else throws on.
      * @return mixed
      */
     public function fromFormData($data)
