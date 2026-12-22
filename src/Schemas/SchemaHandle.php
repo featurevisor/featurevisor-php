@@ -4,6 +4,7 @@ namespace Featurevisor\Schemas;
 
 use Closure;
 use Featurevisor\Schemas\Internal\Check;
+use Featurevisor\Schemas\Internal\Dependents;
 use Featurevisor\Schemas\Internal\Derived;
 use Featurevisor\Schemas\Internal\Engine;
 use Featurevisor\Schemas\Internal\FormData;
@@ -204,26 +205,52 @@ final class SchemaHandle
     {
         $own = $this->derive('reads', fn(): array => Views::readsOf($this->written(), $this->store()), false) ?? [];
         $extra = [];
-        foreach ($this->checkReads() as $each) {
-            if (!in_array($each['read'], $own, true) && !in_array($each['read'], $extra, true)) $extra[] = $each['read'];
+        foreach ($this->checkPaths() as ['reads' => $reads]) {
+            foreach ($reads as $steps) {
+                $read = Dependents::canonicalRead($steps);
+                if (!in_array($read, $own, true) && !in_array($read, $extra, true)) $extra[] = $read;
+            }
         }
         return $extra === [] ? $own : [...$own, ...$extra];
     }
 
     /**
-     * What the checks of the schema's handle read, each beside the field it checks, as canonical paths.
+     * The field each check of the schema's handle is on, as steps and as they are written, and what it says it reads.
+     * A handle's checks never change, so their paths are read once.
      *
-     * @return array<int, array{read: string, target: string}>
+     * @return array<int, array{steps: array<int, PathStep>, target: string, reads: array<int, array<int, PathStep>>, heads: array<string, bool>|null}>
      */
-    private function checkReads(): array
+    private function checkPaths(): array
     {
         if ($this->steps !== []) return [];
+        if ($this->checkPaths !== null) return $this->checkPaths;
         $found = [];
         foreach ([...($this->options['optionSources'] ?? []), ...($this->options['refine'] ?? [])] as $owner) {
-            $target = Views::canonicalRead(Paths::parse($owner->path));
-            foreach ($owner->reads as $read) $found[] = ['read' => Views::canonicalRead(Paths::parse($read)), 'target' => $target];
+            $steps = Paths::parse($owner->path);
+            $reads = array_map(static fn(string $read): array => Paths::parse($read), $owner->reads);
+            $found[] = ['steps' => $steps, 'target' => Paths::format($steps), 'reads' => $reads, 'heads' => self::headsOf([$steps, ...$reads])];
         }
-        return $found;
+        return $this->checkPaths = $found;
+    }
+
+    /** @var array<int, array{steps: array<int, PathStep>, target: string, reads: array<int, array<int, PathStep>>, heads: array<string, bool>|null}>|null */
+    private ?array $checkPaths = null;
+
+    /**
+     * The keys paths start with, or null where one is empty or starts with anything else.
+     *
+     * @param array<int, array<int, PathStep>> $paths
+     * @return array<string, bool>|null
+     */
+    private static function headsOf(array $paths): ?array
+    {
+        $heads = [];
+        foreach ($paths as $steps) {
+            $first = $steps[0] ?? null;
+            if ($first === null || $first->kind !== PathStep::KEY) return null;
+            $heads[$first->key] = true;
+        }
+        return $heads;
     }
 
     /**
@@ -247,9 +274,10 @@ final class SchemaHandle
     /**
      * The fields, relative to this handle, whose rules read the field at a path, so a form validates
      * them again when it changes: where a mutation's or an issue entry's conditions read it, the
-     * fields that mutation changes and the field that entry reports at, matching now or not. A row's
-     * path, such as "items.2.room", gives that row's fields, "items.2.price", and a key of an open
-     * object that key's.
+     * fields that mutation changes and the field that entry reports at, matching now or not. A field
+     * told of what is inside it, such as a list whose items may not repeat, is one of what is inside.
+     * A row's path, such as "items.2.room", gives that row's fields, "items.2.price", and a key of an
+     * open object that key's.
      *
      * @return array<int, string>
      */
@@ -258,50 +286,75 @@ final class SchemaHandle
         $own = Paths::parse($path);
         // No form holds a field so deep, so a path a request makes up costs nothing.
         if (count($own) > Paths::MAX_STEPS) return [];
-        $index = $this->derive('dependents', fn(): array => Views::dependentsOf($this->written(), $this->store()), false) ?? [];
+        $known = $this->derive('dependents', fn(): array => Dependents::dependentsOf($this->written(), $this->store()), false);
         $general = Store::withOpenKeys($own, $this->written(), $this->store());
-        $read = Views::canonicalRead($general);
-        $found = array_map(static fn(string $dependent): string => Views::placeDependent($dependent, $read, $own), $index[$read] ?? []);
-        // What a check in code or an option source reads makes its field one to validate again. A check reads every row
-        // its reads name, so its field stays every row's, and one that reads its own field across rows, such as a unique
-        // email, makes the other rows' fields dependents.
-        $checks = $this->checkReads();
-        $checkedAt = static function (string $at) use ($checks): array {
-            $targets = [];
-            foreach ($checks as $each) {
-                if ($each['read'] === $at && ($each['target'] !== $at || str_contains($each['target'], '[]'))) $targets[] = $each['target'];
-            }
-            return $targets;
-        };
-        $list = [...$found, ...$checkedAt($read)];
-        // A change inside what a rule reads changes what it reads, so what reads around this field is a dependent too,
-        // the nearest first and never the whole value. Only the prefixes are looked up, not the whole index.
-        $around = [];
-        for ($length = count($own) - 1; $length > 0; $length--) {
-            $key = Views::canonicalRead(array_slice($general, 0, $length));
-            foreach ($index[$key] ?? [] as $dependent) $around[] = Views::placeDependent($dependent, $key, $own);
-            foreach ($checkedAt($key) as $target) $around[] = $target;
-        }
-        // A change here changes everything inside it, so what reads a field inside is a dependent too.
+        $read = Dependents::canonicalRead($general);
         $canonical = Paths::parse($read);
         $within = static fn(string $inner): bool => strlen($inner) > strlen($read)
             && str_starts_with($inner, $read)
             && ($inner[strlen($read)] === '.' || $inner[strlen($read)] === '[')
             && Paths::startsWith(Paths::parse($inner), $canonical);
-        $inner = [];
-        foreach ($index as $key => $dependents) {
-            if ($within((string) $key)) {
-                foreach ($dependents as $dependent) $inner[] = Views::placeDependent($dependent, (string) $key, $own);
+        $outside = static fn(string $dependent): bool => !Paths::startsWith(Paths::parse($dependent), $own);
+        $named = static function (array $index) use ($own, $general, $read, $within, $outside): array {
+            $at = static fn(string $key): array => array_map(static fn(string $dependent): string => Dependents::placeDependent($dependent, $key, $own), $index[$key] ?? []);
+            // A change inside what a rule reads changes what it reads, so what reads around this field is a dependent
+            // too, the nearest first and never the whole value. Only the prefixes are looked up, not the whole index.
+            $around = [];
+            for ($length = count($own) - 1; $length > 0; $length--) {
+                foreach ($at(Dependents::canonicalRead(array_slice($general, 0, $length))) as $dependent) $around[] = $dependent;
             }
+            // A change here changes everything inside it, so what reads a field inside is a dependent too, except the
+            // fields at or inside this one, which validating it covers.
+            $inner = [];
+            foreach ($index as $key => $unused) {
+                if ($within((string) $key)) {
+                    foreach ($at((string) $key) as $dependent) $inner[] = $dependent;
+                }
+            }
+            $self = Paths::format($own);
+            return array_values(array_unique([
+                ...array_filter($at($read), static fn(string $dependent): bool => $dependent !== $self),
+                ...array_filter([...$around, ...$inner], $outside),
+            ]));
+        };
+        $list = $known !== null ? $named($known['index']) : [];
+        // What a check in code or an option source reads makes its field one to validate again, named as the check names
+        // it. One that reads its own field across rows or keys, such as a unique email, makes the fields of the others
+        // dependents. A check can name any one row or key, which a schema's rules cannot, so its paths are compared by
+        // step.
+        $checks = $this->checkPaths();
+        if ($checks === []) return $list;
+        $changed = array_map(static fn(string $field): array => Paths::parse($field), $list);
+        $reached = $known !== null ? array_map(static fn(string $field): array => Paths::parse($field), $named($known['reaching'])) : [];
+        // A check also waits while a field it reads, or its own, is malformed, so what changes the rules there changes
+        // its answer.
+        $waitsFor = static function (array $steps) use ($changed, $reached): bool {
+            foreach ($changed as $field) {
+                if (count($field) >= count($steps) && self::meets($steps, $field)) return true;
+            }
+            foreach ($reached as $field) {
+                if (self::meets($steps, $field)) return true;
+            }
+            return false;
+        };
+        // Asked for every row or key at once, the field of the others is the field itself.
+        $others = null;
+        foreach ($own as $step) {
+            if ($step->kind === PathStep::ITEMS || $step->kind === PathStep::VALUES) $others = $read;
         }
-        foreach ($checks as $each) {
-            if ($within($each['read']) && ($each['target'] !== $each['read'] || str_contains($each['target'], '[]'))) $inner[] = $each['target'];
+        $heads = self::headsOf([$own, ...$changed, ...$reached]);
+        foreach ($checks as ['steps' => $steps, 'target' => $target, 'reads' => $reads, 'heads' => $starts]) {
+            // Paths that start with other keys never meet, so most checks of a large form are passed over.
+            if ($heads !== null && $starts !== null && array_intersect_key($heads, $starts) === []) continue;
+            if (in_array($target, $list, true) || (Paths::startsWith($steps, $own) && $target !== $others)) continue;
+            $asked = (count($steps) < count($own) && self::meets($steps, $own)) || $waitsFor($steps);
+            foreach ($reads as $at) {
+                if ($asked) break;
+                $asked = self::meets($at, $own) || $waitsFor($at);
+            }
+            if ($asked) $list[] = $target;
         }
-        // Dependents at or inside this field are left out, since validating it covers them, compared as paths.
-        foreach ([...$around, ...$inner] as $dependent) {
-            if (!Paths::startsWith(Paths::parse($dependent), $own)) $list[] = $dependent;
-        }
-        return array_values(array_unique($list));
+        return $list;
     }
 
     /**
@@ -393,7 +446,7 @@ final class SchemaHandle
         // and once for every row of a schema whose rules cannot differ between rows.
         $store = $this->store();
         $static = $store->isStatic($this->key);
-        $canonical = $static ? Views::canonicalRead($this->steps) : '';
+        $canonical = $static ? Dependents::canonicalRead($this->steps) : '';
         $store->sync();
         $field = $static ? ($store->starts[$this->key][$canonical] ?? null) : null;
         if ($field === null) {
@@ -1144,6 +1197,21 @@ final class SchemaHandle
             case PathStep::KEY: return $own->kind === PathStep::KEY && $own->key === $step->key;
             default: return $own->kind === PathStep::INDEX && $own->index === $step->index;
         }
+    }
+
+    /**
+     * Whether steps lead to, around or inside what others do, where `[]` is every index and `*` every key.
+     *
+     * @param array<int, PathStep> $steps
+     * @param array<int, PathStep> $others
+     */
+    private static function meets(array $steps, array $others): bool
+    {
+        foreach ($steps as $at => $step) {
+            $other = $others[$at] ?? null;
+            if ($other !== null && !self::reaches($step, $other) && !self::reaches($other, $step)) return false;
+        }
+        return true;
     }
 
     /**

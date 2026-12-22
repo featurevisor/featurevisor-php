@@ -12,6 +12,7 @@ use Featurevisor\Schemas\RenderAs;
 use Featurevisor\Schemas\SchemaHandle;
 use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\SchemaOption;
+use Featurevisor\Schemas\SchemaResult;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
 
@@ -169,7 +170,9 @@ final class SchemasConformanceTest extends TestCase
             $optionSources = array_map(static fn(\stdClass $source): OptionSource => new OptionSource(
                 key: $source->key,
                 path: $source->path,
-                lookup: $told($source->key, $source->finds ? 'found' : null),
+                // One that says nothing of finding only searches.
+                search: property_exists($source, 'finds') ? null : static fn(): array => [],
+                lookup: property_exists($source, 'finds') ? $told($source->key, $source->finds ? 'found' : null) : null,
                 reads: $source->reads ?? [],
                 message: $source->message ?? null,
             ), $case->optionSources);
@@ -186,6 +189,11 @@ final class SchemasConformanceTest extends TestCase
             sort($actual);
             sort($wanted);
             self::assertSame($wanted, $actual, $said.' asked');
+            $actual = $handle->reads();
+            $wanted = $case->reads;
+            sort($actual);
+            sort($wanted);
+            self::assertSame($wanted, $actual, $said.' reads');
             foreach ((array) $case->dependents as $path => $dependents) {
                 self::assertSame($dependents, $handle->dependents((string) $path), $said.' dependents of '.$path);
             }
@@ -204,6 +212,48 @@ final class SchemasConformanceTest extends TestCase
             sort($actual);
             sort($wanted);
             self::assertSame($wanted, $actual, $case->schema.' '.json_encode($case->value));
+        }
+    }
+
+    /** The schema failures a validation tells, which telemetry counts by code and details, so every SDK words both alike. */
+    public function testBuiltDatafileTellsDiagnosticsAsJavaScriptDoes(): void
+    {
+        $diagnostics = self::builtDatafile()->diagnostics;
+        $flags = JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION;
+        $sorted = static function (array $items): array {
+            $texts = array_map(static fn($item): string => self::canonical(self::loose($item)), $items);
+            sort($texts);
+            return $texts;
+        };
+        self::assertNotEmpty($diagnostics->cases);
+        foreach ($diagnostics->cases as $case) {
+            $told = [];
+            $f = Featurevisor::createFeaturevisor([
+                'datafile' => (string) json_encode($diagnostics->first, $flags),
+                'context' => (array) json_decode((string) json_encode($diagnostics->context), true),
+                'logLevel' => 'debug',
+                'onDiagnostic' => static function (array $diagnostic) use (&$told): void {
+                    if (str_starts_with($diagnostic['code'], 'schema_')) {
+                        $told[] = ['level' => $diagnostic['level'], 'code' => $diagnostic['code'], 'details' => $diagnostic['details']];
+                    }
+                },
+            ]);
+            $schemas = Schemas::create($f);
+            $validate = static function () use (&$told, $schemas, $case): SchemaResult {
+                $told = [];
+                return $schemas->validate($case->schema, $case->value);
+            };
+            $first = $validate();
+            self::assertSame($sorted($case->first), $sorted($told), $case->schema.': first');
+            $actual = array_map(static fn(SchemaIssue $issue): string => self::portable($issue, true), $first->issues);
+            sort($actual);
+            self::assertSame($sorted($case->issues), $actual, $case->schema.': issues');
+            $validate();
+            self::assertSame($sorted($case->again), $sorted($told), $case->schema.': again');
+            $f->setDatafile((string) json_encode($diagnostics->second, $flags));
+            $validate();
+            self::assertSame($sorted($case->renewed), $sorted($told), $case->schema.': renewed');
+            $f->close();
         }
     }
 

@@ -148,12 +148,14 @@ final class SchemasHandleTest extends TestCase
     public function testDependentsAreWhatReadsTheFieldAroundItAndInsideIt(): void
     {
         $handle = self::contactsHandle();
-        self::assertSame(['contact', 'notifications.phone'], $handle->dependents('notifications.sms'));
-        self::assertSame(['contact'], $handle->dependents('notifications'));
+        // The check on the emergency contacts reads `contact`, so it waits while that one is required and missing.
+        self::assertSame(['contact', 'notifications.phone', 'emergencyContacts'], $handle->dependents('notifications.sms'));
+        self::assertSame(['contact', 'emergencyContacts'], $handle->dependents('notifications'));
         self::assertSame(['summary'], $handle->dependents('invites'));
         // The unique email check names every row, so it stays for a row and goes for the list's own field.
         self::assertSame(['invites[].email', 'summary'], $handle->dependents('invites.0'));
-        self::assertSame(['invites.1.email'], $handle->dependents('invites.1.name'));
+        // A name makes its row's email required, which the checks that read every email wait for.
+        self::assertSame(['invites.1.email', 'invites[].email', 'summary'], $handle->dependents('invites.1.name'));
         // A check that reads `lines` hears a change inside a row.
         self::assertSame(['total'], $handle->dependents('lines.0.qty'));
         self::assertSame([], $handle->dependents('nothing.here'));
