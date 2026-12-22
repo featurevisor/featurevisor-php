@@ -116,6 +116,10 @@ final class Engine
         $run->failed = true;
         if (in_array($code, self::SHAPE_CODES, true)) $run->shapes[] = $at->path;
         if ($run->trial) return;
+        if ($run->entries !== null) {
+            if ($code === 'refine') $run->entries->add($at->path);
+            return;
+        }
 
         // The field's title, so a message can say {title} is required.
         $title = $at->lookup->title ?? $at->listTitle;
@@ -421,12 +425,10 @@ final class Engine
         $variants = self::mayHaveVariants($node);
         $branchNodes = $node->oneOf;
         $branches = array_map(static fn($branch) => self::compileNode($branch, $resolver), $branchNodes);
-        // The branch that takes each kind of value, when no two take the same kind, kept while the branches resolve to the same nodes.
+        // The branch that takes each kind of value, when no two take the same kind, with the datafile it was worked out
+        // for, since a branch or a field of one can reference a schema that changes.
         $cached = null;
-        // Branches written in place lead nowhere else, so what they take is worked out once.
-        $fixed = true;
-        foreach ($branchNodes as $branch) $fixed = $fixed && !is_string(Values::get($branch, 'schema'));
-        return static function ($value, Run $run, Position $at) use ($self, $variants, $branchNodes, $branches, $resolver, $fixed, &$cached): void {
+        return static function ($value, Run $run, Position $at) use ($self, $variants, $branchNodes, $branches, $resolver, &$cached): void {
             // Objects told apart by a field: the one the value names judges it, with the shared fields.
             if ($variants) {
                 $variant = Variants::variantFor($self(), $value, $resolver);
@@ -446,12 +448,12 @@ final class Engine
                     return;
                 }
             }
-            // Read each time, since a branch's reference can resolve to another schema.
-            $nodes = $cached !== null && $fixed ? $cached[0] : array_map(static fn($branch): ?\stdClass => self::resolveNode($branch, $resolver), $branchNodes);
-            if ($cached === null || $cached[0] !== $nodes) {
+            $generation = $resolver->generation();
+            if ($cached === null || $cached[0] !== $generation) {
                 // Disjoint when every branch can say what it takes and no kind repeats across them.
                 $select = [];
-                foreach ($nodes as $index => $resolved) {
+                foreach ($branchNodes as $index => $branch) {
+                    $resolved = self::resolveNode($branch, $resolver);
                     $kinds = $resolved === null ? null : self::branchKinds($resolved);
                     if ($kinds === null) {
                         $select = null;
@@ -465,7 +467,7 @@ final class Engine
                         $select[$kind] = $index;
                     }
                 }
-                $cached = [$nodes, $select];
+                $cached = [$generation, $select];
             }
             $select = $cached[1];
             if ($select !== null) {
@@ -487,11 +489,8 @@ final class Engine
             $taken = null;
             $reading = $run->reading;
             foreach ($branches as $index => $branch) {
-                $trial = $run->trialRun();
-                // Each branch can exclude, trim or leave blank other fields than the next.
-                $read = $reading !== null ? $reading->read($branchNodes[$index], $value) : $value;
-                $branch($read, $trial, $at);
-                if ($trial->failed) continue;
+                [$failed, $read] = self::tryBranch($branchNodes[$index], $branch, $value, $run, $at, $resolver);
+                if ($failed) continue;
                 $matches++;
                 $taken = [$branchNodes[$index], $read];
             }
@@ -501,6 +500,61 @@ final class Engine
                 $reading->took($self(), $value, $taken[0], $taken[1]);
             }
         };
+    }
+
+    /**
+     * Whether a branch can read what is beside its value, as a limit looked up by a field there does.
+     * A list's items sit beside what the list does.
+     *
+     * @param mixed $branch
+     */
+    private static function looksBeside($branch, Store $resolver, int $depth = 0): bool
+    {
+        $node = self::resolveNode($branch, $resolver);
+        if ($node === null) return false;
+        if (Values::has($node, 'oneOf') || Values::has($node, 'mutations') || Keywords::readKeywords($node) !== []) return true;
+        return Values::has($node, 'items') && ($depth >= self::MAX_REFERENCE_DEPTH || self::looksBeside($node->items, $resolver, $depth + 1));
+    }
+
+    /**
+     * Whether a branch fails a value, and the value as it read it. Branches that lead to the same schema
+     * again, as a filter's or a tree's do, try what is inside the value once for each branch around it,
+     * twice as often with every level, so an object or a list is tried once by each branch, and answers
+     * the same from then on. PHP gives a list no identity, so a value is known by its path, where one
+     * validation holds one value, or one a branch around it has read, which is compared.
+     *
+     * @param mixed $branch
+     * @param mixed $value
+     * @return array{0: bool, 1: mixed}
+     */
+    private static function tryBranch($branch, Closure $validate, $value, Run $run, Position $at, Store $resolver): array
+    {
+        $key = null;
+        // A walk comes back into a branch only through a reference, so only inside one is what it said kept.
+        if ($run->depth > 0 && (is_array($value) || is_object($value)) && $branch instanceof \stdClass) {
+            $run->trials ??= new \ArrayObject();
+            $level = count($at->path);
+            // A reference followed at this very value is one the branch cannot come back to.
+            $followed = [];
+            for ($last = count($run->following) - 2; $last >= 0 && $run->following[$last + 1] === $level; $last -= 2) $followed[] = $run->following[$last];
+            $around = self::looksBeside($branch, $resolver) ? $at->around : null;
+            $key = spl_object_id($branch).' '.serialize($at->path);
+            // Identical values are the same one wherever PHP can tell, which costs nothing for what is shared.
+            foreach ($run->trials[$key] ?? [] as [$known, $beside, $depth, $before, $failed, $read]) {
+                if ($known === $value && $beside === $around && $depth === $run->depth && $before === $followed) return [$failed, $read];
+            }
+        }
+        $trial = $run->trialRun();
+        // Each branch can exclude, trim or leave blank other fields than the next.
+        $read = $run->reading !== null ? $run->reading->read($branch, $value) : $value;
+        $validate($read, $trial, $at);
+        if ($key !== null) {
+            $kept = $run->trials[$key] ?? [];
+            // The branch's node is held with its answers, so the id that names it stays its own.
+            $kept[] = [$value, $around, $run->depth, $followed, $trial->failed, $read, $branch];
+            $run->trials[$key] = $kept;
+        }
+        return [$trial->failed, $read];
     }
 
     /** @return int|float|null */

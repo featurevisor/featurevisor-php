@@ -46,6 +46,15 @@ final class Run
     public ?Reading $reading = null;
     /** Reports only the issue entries of the objects above this depth, for a field of a view, which judges the entries around it on the whole input and its own below it. */
     public ?int $entriesAbove = null;
+    /** With it, a validation only notes where an issue entry reports, without wording anything. */
+    public ?PathTree $entries = null;
+    /**
+     * What each branch tried said of a value, by the branch and the value's path, shared with the trials
+     * of this validation.
+     *
+     * @var \ArrayObject<string, array<int, array<int, mixed>>>|null
+     */
+    public ?\ArrayObject $trials = null;
     /**
      * Which mutations matched each node and value this validation asked about, as node, value and id in turn,
      * at most 32 of them, so reading a value and judging it ask the SDK once.
@@ -72,6 +81,7 @@ final class Run
         $trial->reading = $this->reading;
         $trial->following = $this->following;
         $trial->always = $this->always;
+        $trial->trials = $this->trials;
         return $trial;
     }
 }

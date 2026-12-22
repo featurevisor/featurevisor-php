@@ -85,10 +85,17 @@ final class Variants
         $nodes = array_map(static fn($branch): ?\stdClass => Engine::followNode($branch, $resolver), $branches);
         // A branch that is the node itself would be a variant of itself without end, which lint refuses.
         if (in_array($node, $nodes, true)) return null;
-        if ($entry === null || $entry['nodes'] !== $nodes) {
+        // A field's reference can lead elsewhere under the same branches, once another datafile is in.
+        $at = [spl_object_id($resolver), $resolver->generation()];
+        if ($entry === null || $entry['nodes'] !== $nodes || $entry['at'] !== $at) {
             $fixed = true;
-            foreach ($branches as $branch) $fixed = $fixed && !is_string(Values::get($branch, 'schema'));
-            $entry = ['nodes' => $nodes, 'found' => self::find($nodes, $resolver), 'settled' => [], 'fixed' => $fixed];
+            foreach ($branches as $branch) {
+                $fixed = $fixed && !is_string(Values::get($branch, 'schema'));
+                foreach (get_object_vars(self::fieldsOf($branch instanceof \stdClass ? $branch : new \stdClass())) as $field) {
+                    $fixed = $fixed && !is_string(Values::get($field, 'schema'));
+                }
+            }
+            $entry = ['nodes' => $nodes, 'at' => $at, 'found' => self::find($nodes, $resolver), 'settled' => [], 'fixed' => $fixed];
             self::$known[$node] = $entry;
         }
         return $entry;

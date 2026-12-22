@@ -48,6 +48,8 @@ final class Store
     private static ?\stdClass $stringItems = null;
     /** @var array<string, bool> What was reported for the datafile held, dropped for a new one. */
     private array $reported = [];
+    /** @var \WeakMap<\stdClass, bool> Whether anything a node leads to reads a value otherwise than as given. */
+    private \WeakMap $behind;
     /** @var array<string, array{0: bool, 1: bool}> What every validation asks of a schema, by its key, dropped with a datafile. */
     public array $shapes = [];
     /** @var array<string, array<string, bool>> What a schema's rules say of it, by what it is and the schema's key, dropped with a datafile. */
@@ -59,16 +61,11 @@ final class Store
     private array $outside = [];
     /** @var array<string, array{0: string, 1: string, 2: string}> The version each schema last made, with what it was made from. */
     private array $fingerprints = [];
-    /** How many times the instance's context or sticky values changed, counted from the first view's use. */
-    private int $contextChanges = 0;
-    private bool $watchesContext = false;
-    /** @var array<int, callable> Stops of what the store listens to, closed with it. */
-    private array $watching = [];
-
     public function __construct(Featurevisor $f)
     {
         $this->f = $f;
         $this->compiled = new \WeakMap();
+        $this->behind = new \WeakMap();
         // Any value of an open object that allows any is valid, whatever its type.
         $this->compiled[self::anyValue()] = static function ($value, Run $run, Position $at): void {
         };
@@ -109,8 +106,6 @@ final class Store
     {
         if ($this->remove !== null) ($this->remove)();
         $this->remove = null;
-        foreach ($this->watching as $stop) $stop();
-        $this->watching = [];
         if ($this->holdsName && self::$named !== null) unset(self::$named[$this->f]);
         $this->holdsName = false;
     }
@@ -126,6 +121,9 @@ final class Store
         $this->starts = [];
         $this->resolved = [];
         $this->reported = [];
+        $this->behind = new \WeakMap();
+        // What a schema reads can come from one it references, which changes under the same node.
+        $this->outside = [];
     }
 
     /** A number that moves whenever a datafile is set, whatever its revision, for what a handle keeps. */
@@ -269,20 +267,12 @@ final class Store
 
     /**
      * A number that changes when the instance's context or sticky values do, which a view's
-     * conditions read. It listens from its first call on, so an instance without a view never
-     * makes the SDK work out what changed.
+     * conditions read, and with its datafile and modules. The SDK counts a change before any
+     * listener hears of it, so one the application registered first reads the new answers.
      */
     public function contextVersion(): int
     {
-        if (!$this->watchesContext) {
-            $this->watchesContext = true;
-            foreach (['context_set', 'sticky_features_set', 'sticky_variables_set'] as $event) {
-                $this->watching[] = $this->f->on($event, function (): void {
-                    $this->contextChanges++;
-                });
-            }
-        }
-        return $this->contextChanges;
+        return ($this->api['getGeneration'])();
     }
 
     /**
@@ -360,6 +350,13 @@ final class Store
     {
         $this->sync();
         return $this->facts['values'][$key] ?? $this->know('values', $key);
+    }
+
+    /** Whether what a node leads to can read a value otherwise than as given, worked out once per node and datafile. */
+    public function readsBehind(\stdClass $node): bool
+    {
+        $this->sync();
+        return $this->behind[$node] ??= Reading::readsInput($node, $this);
     }
 
     /** Whether a schema can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */

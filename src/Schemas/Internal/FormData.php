@@ -16,8 +16,6 @@ use Featurevisor\Schemas\RenderAs;
  */
 final class FormData
 {
-    /** How many steps a name can have. */
-    private const MAX_STEPS = 256;
     private const INTEGER = '/\A[+-]?\d+\z/';
     private const NUMBER = '/\A[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?\z/';
 
@@ -430,7 +428,7 @@ final class FormData
         foreach ($entries as [$name, $raw]) {
             $steps = Paths::parse($name);
             // A name takes at most 256 steps, a key that starts with NUL is one nothing can hold, and none reaches a prototype.
-            if ($steps === [] || count($steps) > self::MAX_STEPS) continue;
+            if ($steps === [] || count($steps) > Paths::MAX_STEPS) continue;
             foreach ($steps as $step) {
                 if ($step->kind === PathStep::KEY && ($step->key === '__proto__' || $step->key === 'prototype' || $step->key === 'constructor' || ($step->key !== '' && $step->key[0] === "\0"))) continue 2;
             }

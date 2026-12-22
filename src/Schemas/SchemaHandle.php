@@ -7,9 +7,11 @@ use Featurevisor\Schemas\Internal\Check;
 use Featurevisor\Schemas\Internal\Derived;
 use Featurevisor\Schemas\Internal\Engine;
 use Featurevisor\Schemas\Internal\FormData;
+use Featurevisor\Schemas\Internal\Judged;
 use Featurevisor\Schemas\Internal\Located;
 use Featurevisor\Schemas\Internal\Messages;
 use Featurevisor\Schemas\Internal\Paths;
+use Featurevisor\Schemas\Internal\PathTree;
 use Featurevisor\Schemas\Internal\PathStep;
 use Featurevisor\Schemas\Internal\Position;
 use Featurevisor\Schemas\Internal\Reading;
@@ -251,9 +253,11 @@ final class SchemaHandle
      */
     public function dependents(string $path): array
     {
-        $index = $this->derive('dependents', fn(): array => Views::dependentsOf($this->written(), $this->store()), false) ?? [];
-        ['path' => $read, 'indexes' => $indexes] = Views::canonicalRead(Paths::parse($path));
         $own = Paths::parse($path);
+        // No form holds a field so deep, so a path a request makes up costs nothing.
+        if (count($own) > Paths::MAX_STEPS) return [];
+        $index = $this->derive('dependents', fn(): array => Views::dependentsOf($this->written(), $this->store()), false) ?? [];
+        ['path' => $read, 'indexes' => $indexes] = Views::canonicalRead($own);
         $found = array_map(static fn(string $dependent): string => Views::placeIndexes($dependent, $read, $indexes), $index[$read] ?? []);
         // What a check in code or an option source reads makes its field one to validate again. A check reads every row
         // its reads name, so its field stays every row's, and one that reads its own field across rows, such as a unique
@@ -907,23 +911,33 @@ final class SchemaHandle
             return new Located($root[1], $root[0], $read);
         }
         $inside = $view !== null ? array_slice($this->steps, $view->start) : [];
-        $values = $view !== null ? $this->readView($root[0], Views::place($view->values, $inside, $value), $reading) : null;
+        // A row far past the end of its list, or a path too long for any form, is judged alone rather than placed.
+        $placeable = $view !== null && Views::placeable($view->values, $inside);
+        $given = $view !== null ? Views::place($view->values, $inside, $value) : null;
+        $holdsEntries = $placeable && $store->holdsEntries($this->key);
+        // Reading the input and judging its entries cost as much as the whole form, so the fields that hold the view's
+        // values share them.
+        $judged = $view !== null && ($reading !== null || $holdsEntries) && $given === $view->values
+            ? $this->judgedOf($view, $run->sources->info->context(), $root[0], $reading) : null;
+        $values = $judged !== null ? $judged->values : ($view !== null ? $this->readView($root[0], $given, $reading) : null);
         // A condition that fails stops the walk, so the value fails closed and nothing words issues for nothing.
         $walk = $view !== null
             ? new Walk($values, $view->start, Views::adjuster($run->match, true))
             : ($run->always ? $this->plainWalk($run->match, true, $run) : null);
         $field = Store::locate($store, $root[0], $this->steps, [], [], $walk);
         if ($field === null) return null;
-        // An item without a title of its own takes its list's, the nearest list's where lists nest.
+        // An item without a title of its own takes its list's, the nearest list's where lists nest. Each list is walked
+        // to from the root, so a path longer than any form holds is not searched.
         $listTitle = null;
-        for ($end = count($this->steps) - 1; $end >= 0 && $listTitle === null; $end--) {
+        $last = count($this->steps) > Paths::MAX_STEPS ? -1 : count($this->steps) - 1;
+        for ($end = $last; $end >= 0 && $listTitle === null; $end--) {
             $kind = $this->steps[$end]->kind;
             if ($kind !== PathStep::INDEX && $kind !== PathStep::ITEMS) break;
             $list = Store::locate($store, $root[0], array_slice($this->steps, 0, $end), [], [], $walk);
             $listTitle = $list !== null ? Engine::titleOf($list->node, $store) : null;
         }
         // A path that names one place in a view has been read there. Any other is read alone.
-        $placed = $view !== null && Views::placeable($view->values, $inside)
+        $placed = $placeable
             && array_reduce($inside, static fn(bool $all, PathStep $step): bool => $all && ($step->kind === PathStep::KEY || $step->kind === PathStep::INDEX), true);
         $read = $reading === null ? $value : ($placed ? $field->value : $this->readAlone($field->node, $value, $reading));
         $located = new Located($store->compile($field->node), $field->node, $read);
@@ -935,8 +949,9 @@ final class SchemaHandle
         $located->around = $field->around;
         $located->excluded = $field->excluded;
         $located->listTitle = $listTitle;
+        $located->judged = $judged;
         // The entries of the objects around a field judge the view's whole input, as validating it would.
-        if ($placed && $inside !== [] && $store->holdsEntries($this->key)) {
+        if ($placed && $inside !== [] && $holdsEntries) {
             $start = $view->start === 0 ? (object) ['node' => $root[0], 'mpath' => [], 'scopes' => []] : Store::locate($store, $root[0], array_slice($this->steps, 0, $view->start));
             if ($start !== null) {
                 $located->whole = [
@@ -954,13 +969,28 @@ final class SchemaHandle
      *
      * @param array{0: Closure, 1: mixed, 2: Position, 3: array<int, string|int>} $whole
      */
-    private function entriesAround(array $whole, Run $run): void
+    private function entriesAround(array $whole, Run $run, ?Judged $judged): void
     {
         [$validate, $value, $at, $inside] = $whole;
-        $around = new Run($run->schema, $run->sources, $run->translate, $run->match);
-        $around->read = $run->read;
-        $around->always = $run->always;
-        $around->reading = $run->reading;
+        $own = static function () use ($run): Run {
+            $around = new Run($run->schema, $run->sources, $run->translate, $run->match);
+            $around->read = $run->read;
+            $around->always = $run->always;
+            $around->reading = $run->reading;
+            return $around;
+        };
+        // Every field of a form asks for the same input, so where its entries report is found once, and only the
+        // fields they report about word them.
+        if ($judged !== null) {
+            if ($judged->entries === null) {
+                $noting = $own();
+                $noting->entries = new PathTree();
+                $validate($value, $noting, $at);
+                $judged->entries = $noting->entries;
+            }
+            if (!$judged->entries->reaches($inside)) return;
+        }
+        $around = $own();
         $around->entriesAbove = count($inside);
         $validate($value, $around, $at);
         foreach ($around->issues as $issue) {
@@ -1041,6 +1071,19 @@ final class SchemaHandle
         $version = $store->contextVersion().' '.$store->generation();
         if ($view->shared === null || $view->shared->entry !== $entry || $view->shared->version !== $version) $view->shared = new ViewShared($entry, $version);
         return $view->shared;
+    }
+
+    /**
+     * What a view keeps of its own values for validating, made again when a module gives another context.
+     *
+     * @param array<string, mixed> $context
+     * @param mixed $root
+     */
+    private function judgedOf(View $view, array $context, $root, ?Reading $reading): Judged
+    {
+        $shared = $this->sharedOf($view);
+        if ($shared->judged !== null && $shared->judged->context === $context) return $shared->judged;
+        return $shared->judged = new Judged($context, $this->readView($root, $view->values, $reading));
     }
 
     /**
@@ -1155,16 +1198,20 @@ final class SchemaHandle
      */
     private function runChecks(Run $run, Located $located, array $checks, array $given): array
     {
-        $info = new CheckInfo(Values::native($located->input), $run->sources->info->context());
+        // Made for the first check that runs.
+        $info = null;
         $ruleIssues = $run->issues;
+        $refused = new PathTree();
+        foreach ($ruleIssues as $issue) $refused->add($issue->path);
         // In a view from the root, a field's checks see the whole input with the value in its place,
         // as they would validating the schema, and the issues of the fields they read hold them back.
-        $readIssues = $this->isRootView() ? $this->rootRuleIssues($located->input, $given) : $ruleIssues;
+        $readIssues = null;
         $issues = $ruleIssues;
         $stopped = [];
         foreach ($checks as $check) {
             // An issue in a field the check reads holds back every target, so it is looked for once.
             foreach ($check->reads as $read) {
+                $readIssues ??= $this->isRootView() ? $this->rootRuleIssues($located->input, $given) : $ruleIssues;
                 foreach ($readIssues as $issue) {
                     if (Paths::matchesSteps($issue->path, $read)) continue 3;
                 }
@@ -1174,14 +1221,13 @@ final class SchemaHandle
                 // The checks on one place run in the order given, lookups first, and stop at the first that fails.
                 $place = json_encode($targetPath);
                 if (isset($stopped[$place])) continue;
-                foreach ($ruleIssues as $issue) {
-                    if (Paths::isAtOrInside($issue->path, $targetPath)) continue 2;
-                }
+                if ($refused->reaches($targetPath)) continue;
                 // A check runs only for a field the value's rules have now, so none runs in a variant the context does not offer.
                 if ($targetPath !== []) {
                     $applies = Store::locate($this->store(), $located->node, Paths::stepsOf($targetPath), $located->mpath, $located->scopes, new Walk($located->value, 0, Views::adjuster($run->match)));
                     if ($applies === null || $applies->excluded) continue;
                 }
+                $info ??= new CheckInfo($this->nativeInput($located), $run->sources->info->context());
                 $given = null;
                 try {
                     $answer = ($check->callable)(Values::native($target), $info);
@@ -1207,6 +1253,19 @@ final class SchemaHandle
             }
         }
         return $issues;
+    }
+
+    /**
+     * The input as checks get it, with objects as arrays, made once for the fields that share a view's values.
+     *
+     * @return mixed
+     */
+    private function nativeInput(Located $located)
+    {
+        $judged = $located->judged;
+        if ($judged === null || $located->input !== $judged->values) return Values::native($located->input);
+        $judged->native ??= [Values::native($judged->values)];
+        return $judged->native[0];
     }
 
     /**
@@ -1355,7 +1414,7 @@ final class SchemaHandle
             if ($last !== null && $last->kind === PathStep::KEY && $located->mpath !== [] && $located->mpath[count($located->mpath) - 1] === '*') $position->openKey = (string) $last->key;
             ($located->validate)($located->value, $run, $position);
         }
-        if ($located !== null && !$located->excluded && $located->whole !== null) $this->entriesAround($located->whole, $run);
+        if ($located !== null && !$located->excluded && $located->whole !== null) $this->entriesAround($located->whole, $run, $located->judged);
         // Last, once mutations have named their issues.
         Engine::translate($run);
         return $located;

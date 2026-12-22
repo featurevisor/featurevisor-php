@@ -11,6 +11,12 @@ final class Paths
 {
     public const INDEX = '/\A(?:0|[1-9][0-9]{0,8})\z/';
 
+    /**
+     * The most steps of a path a form name or a field can place a value by, twice what a value can nest
+     * through references, so a name a request makes up never runs the stack out.
+     */
+    public const MAX_STEPS = 256;
+
     /** A step's text is `*`, an index or a key, read before a bracket's quotes go, so `["0"]` is the key `0`. */
     private static function step(string $text, ?string $name = null): PathStep
     {

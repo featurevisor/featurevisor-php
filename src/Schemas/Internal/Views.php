@@ -69,7 +69,7 @@ final class Views
     private static function valueKey($value): string
     {
         if (is_object($value)) return 'o'.spl_object_id($value);
-        if (is_array($value)) return 'a'.md5(serialize($value));
+        if (is_array($value)) return Values::arrayKey($value);
         return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
     }
 
@@ -528,22 +528,39 @@ final class Views
      */
     public static function place($values, array $steps, $value)
     {
-        if (!self::placeable($values, $steps)) return $values;
-        if ($steps === []) return $value;
-        $step = $steps[0];
-        $rest = array_slice($steps, 1);
+        return self::placeable($values, $steps) ? self::put($values, $steps, 0, $value) : $values;
+    }
+
+    /**
+     * Values with a value at the path's steps from one on: the values themselves where they hold it
+     * already, as they do for every field of a form but the one that changes, or a copy.
+     *
+     * @param mixed $values
+     * @param array<int, PathStep> $steps
+     * @param mixed $value
+     * @return mixed
+     */
+    private static function put($values, array $steps, int $at, $value)
+    {
+        if ($at === count($steps)) return $value;
+        $step = $steps[$at];
         if ($step->kind === PathStep::KEY) {
-            $copy = Values::assign($values);
             $key = (string) $step->key;
             $held = Values::child($values, $key);
-            $copy->{$key} = self::place($held, $rest, $value);
+            $placed = self::put($held, $steps, $at + 1, $value);
+            if ($placed === $held && $values instanceof \stdClass) return $values;
+            $copy = Values::assign($values);
+            $copy->{$key} = $placed;
             return $copy;
         }
         if ($step->kind === PathStep::INDEX) {
             $list = is_array($values) && Values::isList($values) ? $values : [];
             $index = (int) $step->index;
+            $held = $list[$index] ?? Values::absent();
+            $placed = self::put($held, $steps, $at + 1, $value);
+            if ($index < count($list) && $placed === $list[$index]) return $values;
             for ($fill = count($list); $fill < $index; $fill++) $list[] = null;
-            $list[$index] = self::place($list[$index] ?? Values::absent(), $rest, $value);
+            $list[$index] = $placed;
             return $list;
         }
         return $values;
@@ -553,16 +570,20 @@ final class Views
     public const PLACE_BEYOND = 1024;
 
     /**
-     * Whether the value a path names can be placed in a view's values: no index goes past a list's length by more
-     * than PLACE_BEYOND. A value for any other is validated on its own.
+     * Whether the value a path names can be placed in a view's values: it is not too long, no key is one PHP cannot
+     * write and no index goes past a list's length by more than PLACE_BEYOND. A value for any other is validated on
+     * its own.
      *
      * @param mixed $values
      * @param array<int, PathStep> $steps
      */
     public static function placeable($values, array $steps): bool
     {
+        if (count($steps) > Paths::MAX_STEPS) return false;
         foreach ($steps as $step) {
             if ($step->kind === PathStep::KEY) {
+                // No value holds such a key, since PHP refuses a property that starts with NUL.
+                if ($step->key !== '' && $step->key[0] === "\0") return false;
                 $values = Values::child($values, (string) $step->key);
             } elseif ($step->kind === PathStep::INDEX) {
                 $list = is_array($values) && Values::isList($values) ? $values : [];
@@ -811,10 +832,10 @@ final class Views
         $hides = [];
         // The places whose `required` a mutation writes, and those it writes whole, which can change what an object always requires.
         $rewritten = [];
+        // Targets are the keys of a set for each read, in the order found. PHP makes a key such as `-5` a number.
         $add = static function (string $read, string $target) use (&$index): void {
             if ($target === '' || $target === $read) return;
-            if (!isset($index[$read])) $index[$read] = [$target];
-            elseif (!in_array($target, $index[$read], true)) $index[$read][] = $target;
+            $index[$read][$target] = true;
         };
         $visit = static function ($current, string $at, array $seen, ?string $owner) use (&$visit, $add, &$entries, &$hides, &$rewritten, $resolver): void {
             if (!$current instanceof \stdClass) return;
@@ -912,9 +933,7 @@ final class Views
             if (is_string($key)) return in_array($key, $seen, true) ? $found : $ownFields(Engine::referenceOf($current, $resolver), [...$seen, $key], $found);
             $properties = Values::get($current, 'properties');
             if ($properties instanceof \stdClass) {
-                foreach (Values::keys($properties) as $name) {
-                    if (!in_array($name, $found, true)) $found[] = $name;
-                }
+                foreach (Values::keys($properties) as $name) $found[$name] = true;
             }
             $branches = Values::get($current, 'oneOf');
             if (Values::isList($branches)) {
@@ -932,7 +951,7 @@ final class Views
             }
             foreach (self::childrenOf($current) as [$child, $name, $many]) {
                 $path = $pathOf($at, $name, $many);
-                if (($name !== null || $many !== null) && !in_array($path, $found, true)) $found[] = $path;
+                if ($name !== null || $many !== null) $found[$path] = true;
                 $inside($child, $path, $seen, $found);
             }
         };
@@ -951,11 +970,12 @@ final class Views
                 $always = Values::isList($required) && in_array($name, $required, true)
                     && !in_array($at, $rewritten, true) && !Derived::takesNull($child, $resolver);
                 if ($name !== null && !$always && $holdsObject($child)) {
-                    $fields = array_map(static fn(string $field): string => Paths::joinKey($path, $field), $ownFields($child, $seen));
+                    $fields = [];
+                    foreach (array_keys($ownFields($child, $seen)) as $field) $fields[] = Paths::joinKey($path, (string) $field);
                     $found = [];
                     $inside($child, $path, $seen, $found);
-                    foreach ($found as $read) {
-                        foreach ($fields as $field) $add($read, $field);
+                    foreach (array_keys($found) as $read) {
+                        foreach ($fields as $field) $add((string) $read, $field);
                     }
                 }
                 $optionals($child, $path, $seen);
@@ -967,8 +987,8 @@ final class Views
         foreach ($entries as $entry) {
             foreach ($entry['reads'] as $read) $add($read, $entry['target']);
             foreach ($shaped as $changed) {
-                foreach ($index[$changed] as $field) {
-                    if (in_array($field, $entry['reads'], true)) {
+                foreach ($entry['reads'] as $read) {
+                    if (isset($index[$changed][$read])) {
                         $add($changed, $entry['target']);
                         break;
                     }
@@ -989,11 +1009,13 @@ final class Views
                 $field = $hide['field'];
                 foreach (array_map('strval', array_keys($index)) as $read) {
                     if ($read === $field || str_starts_with($read, $field.'.') || str_starts_with($read, $field.'[')) {
-                        foreach ($index[$read] as $target) $add($by, $target);
+                        foreach (array_keys($index[$read]) as $target) $add($by, (string) $target);
                     }
                 }
             }
         }
+        // One read at a time, so each set is let go as its list is made.
+        foreach (array_keys($index) as $read) $index[$read] = array_map('strval', array_keys($index[$read]));
         return $index;
     }
 

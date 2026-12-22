@@ -35,6 +35,8 @@ final class Located
      * @var array{0: Closure, 1: mixed, 2: Position, 3: array<int, string|int>}|null
      */
     public ?array $whole = null;
+    /** What the view keeps of its own values, when the field is validated with the value it holds. */
+    public ?Judged $judged = null;
     /** For a list's item without a title of its own, the list's. */
     public ?string $listTitle = null;
 

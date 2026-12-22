@@ -16,6 +16,7 @@ final class ViewShared
     public \WeakMap $adjusted;
     /** @var array{values: mixed}|null The values as the rules read them, once a handle has asked. */
     public ?array $read = null;
+    public ?Judged $judged = null;
 
     /** @param mixed $entry */
     public function __construct($entry, string $version)

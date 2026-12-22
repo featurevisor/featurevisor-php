@@ -33,6 +33,6 @@ final class FlattenedIssues implements \JsonSerializable
     /** @return array<string, mixed> */
     public function jsonSerialize(): array
     {
-        return ['formErrors' => $this->formErrors, 'fieldErrors' => (object) $this->fieldErrors];
+        return ['formErrors' => SchemaIssue::utf8($this->formErrors), 'fieldErrors' => (object) SchemaIssue::utf8($this->fieldErrors)];
     }
 }

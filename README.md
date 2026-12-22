@@ -1242,7 +1242,7 @@ JavaScript also has `formAction`, which answers a form posted to a server action
 
 ### Values in other shapes
 
-A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays, and that holds for [starting values](#start-a-form) and [form data](#read-form-data) too. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list. What the package hands back, such as `$result->value`, `payload()`, `startingValues()` and `fromFormData()`, is arrays and lists, with an empty object kept as an empty `stdClass`, so `json_encode` writes `{}` for it. `startingValues()` of a schema the datafile lacks is that empty object too.
+A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them, and a `Traversable` such as an `ArrayObject`, read as the array of what it yields. Any other object, such as a closure or one with private properties only, is refused by `type`. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays, and that holds for [starting values](#start-a-form) and [form data](#read-form-data) too. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list. What the package hands back, such as `$result->value`, `payload()`, `startingValues()` and `fromFormData()`, is arrays and lists, with an empty object kept as an empty `stdClass`, so `json_encode` writes `{}` for it. `startingValues()` of a schema the datafile lacks is that empty object too.
 
 PHP cannot tell some things apart, so the package reads them as `json_encode` would write them:
 
@@ -1290,7 +1290,7 @@ Each but the last fails the value closed, with the issue [Read the issues](#read
 
 #### Bounds
 
-A request cannot make validation do unbounded work. A name in form data has at most 256 steps, and an index in a field path more than 1,024 past the end of a list is validated on its own, where no row is made for it. References nest at most 128 deep, and two values more than 1,024 levels deep are the same to `uniqueItems`. What the package keeps for names a request can choose is bounded too: 1,024 field handles per handle, and 1,024 missing keys reported until the next datafile.
+A request cannot make validation do unbounded work. A name in form data has at most 256 steps, a field path longer than that is validated on its own and has no dependents, a `oneOf` whose branches lead back to its own schema judges each value once by each branch, and an index in a field path more than 1,024 past the end of a list is validated on its own, where no row is made for it. References nest at most 128 deep, and two values more than 1,024 levels deep are the same to `uniqueItems`. What the package keeps for names a request can choose is bounded too: 1,024 field handles per handle, and 1,024 missing keys reported until the next datafile.
 
 ## Close
 

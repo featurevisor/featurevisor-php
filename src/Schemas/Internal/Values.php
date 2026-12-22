@@ -232,7 +232,11 @@ final class Values
             if (is_finite($value)) return 'number';
             return is_nan($value) ? 'NaN' : ($value > 0 ? 'Infinity' : '-Infinity');
         }
-        return is_object($value) ? 'object' : strtolower(gettype($value));
+        if ($value instanceof \stdClass) return 'object';
+        if (!is_object($value)) return strtolower(gettype($value));
+        // An object that is not one as JSON has them is named by its class.
+        $class = new \ReflectionClass($value);
+        return $class->isAnonymous() ? 'object' : strtolower($class->getShortName());
     }
 
     /**
@@ -250,8 +254,10 @@ final class Values
     /**
      * A value in the package's JSON model, read as json_encode writes it: a list
      * is an array, any other PHP array an object, a JsonSerializable what it
-     * serializes to, a backed enum its value, and any other object its public
-     * properties. An empty PHP array is an array.
+     * serializes to, a backed enum its value, a Traversable the array of what it
+     * yields, and any other object its public properties. One with none stays as
+     * it is, so `type` refuses it rather than reading an empty object. An empty
+     * PHP array is an array.
      *
      * @param mixed $value
      * @return mixed
@@ -291,9 +297,20 @@ final class Values
             $encoded = json_encode($value);
             return $encoded === false ? null : json_decode($encoded);
         }
+        if ($value instanceof \Traversable) {
+            // One that cannot be read, such as a generator already run, is refused as it is.
+            try {
+                $items = iterator_to_array($value);
+            } catch (\Throwable $error) {
+                return $value;
+            }
+            return self::plain($items, $depth + 1);
+        }
         if (is_object($value)) {
+            $properties = get_object_vars($value);
+            if ($properties === []) return $value;
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) {
+            foreach ($properties as $key => $item) {
                 $name = (string) $key;
                 if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
                 $object->{$name} = self::plain($item, $depth + 1);
@@ -301,6 +318,22 @@ final class Values
             return $object;
         }
         return $value;
+    }
+
+    /**
+     * What names an array among others, by what it holds. One that holds what PHP cannot write, such
+     * as a closure the rules refuse, is named by nothing else.
+     *
+     * @param array<array-key, mixed> $value
+     */
+    public static function arrayKey(array $value): string
+    {
+        static $unnamed = 0;
+        try {
+            return 'a'.md5(serialize($value));
+        } catch (\Throwable $error) {
+            return 'u'.(++$unnamed);
+        }
     }
 
     /**
@@ -496,6 +529,8 @@ final class Values
         // Text that is no UTF-8 is told apart by its bytes, so two such texts never read as one.
         if (is_string($value)) return preg_match('//u', $value) === 1 ? self::quote($value) : '!'.bin2hex($value);
         if (is_int($value) || is_float($value)) return self::numberText((float) $value);
+        // An object the rules refuse is like no other.
+        if (is_object($value)) return 'o'.spl_object_id($value);
         return $value === null ? 'null' : ($value ? 'true' : 'false');
     }
 

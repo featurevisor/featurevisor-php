@@ -79,9 +79,29 @@ final class SchemaIssue implements \JsonSerializable
     /** @return array<string, mixed> */
     public function jsonSerialize(): array
     {
-        $issue = ['message' => $this->message, 'path' => $this->path, 'code' => $this->code, 'params' => (object) $this->params, 'schema' => $this->schema];
+        // A key or a value from a request can be no UTF-8, which json_encode refuses the whole response for.
+        $issue = ['message' => self::utf8($this->message), 'path' => self::utf8($this->path), 'code' => $this->code, 'params' => (object) self::utf8($this->params), 'schema' => $this->schema];
         if ($this->mutation !== null) $issue['mutation'] = $this->mutation;
         return $issue;
+    }
+
+    /**
+     * A value with each text that is no UTF-8 written as U+FFFD writes it.
+     *
+     * @internal
+     * @param mixed $value
+     * @return mixed
+     */
+    public static function utf8($value)
+    {
+        if (is_string($value)) {
+            return preg_match('//u', $value) === 1 ? $value : (string) json_decode((string) json_encode($value, JSON_INVALID_UTF8_SUBSTITUTE));
+        }
+        if ($value instanceof \stdClass) return (object) self::utf8(get_object_vars($value));
+        if (!is_array($value)) return $value;
+        $made = [];
+        foreach ($value as $key => $item) $made[is_string($key) ? self::utf8($key) : $key] = self::utf8($item);
+        return $made;
     }
 
     public function __toString(): string

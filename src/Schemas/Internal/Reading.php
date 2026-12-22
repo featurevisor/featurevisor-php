@@ -80,7 +80,7 @@ final class Reading
     private static function valueKey($value): string
     {
         if (is_object($value)) return 'o'.spl_object_id($value);
-        if (is_array($value)) return 'a'.md5(serialize($value));
+        if (is_array($value)) return Values::arrayKey($value);
         return gettype($value).':'.(is_float($value) && is_nan($value) ? 'nan' : var_export($value, true));
     }
 
@@ -214,8 +214,9 @@ final class Reading
             if (!$field instanceof \stdClass) continue;
             $absent = (!$this->keepExcluded && ($field->excluded ?? null) === true)
                 || (Values::isBlank($given) && Values::get(Engine::resolveNode($field, $this->resolver), 'blank') === 'absent');
-            if (!$absent && ($given === null || is_scalar($given)) && !isset($field->schema, $field->oneOf, $field->mutations)) {
-                // Text, a number or a boolean under a node without references, branches or mutations is read as given, or trimmed.
+            if (!$absent && ($given === null || is_scalar($given))
+                && ((!isset($field->schema) && !isset($field->oneOf) && !isset($field->mutations)) || !$this->resolver->readsBehind($field))) {
+                // Text, a number or a boolean with nothing behind its node that reads otherwise is read as given, or trimmed.
                 if (!is_string($given) || ($field->trim ?? null) !== true) continue;
                 $found = Values::trim($given);
             } else {

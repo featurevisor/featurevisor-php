@@ -433,6 +433,8 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
     $started = microtime(true);
     $errors = [];
     $constraintsFound = [];
+    // The expected entries whose path names no field, by their place in the list.
+    $unnamed = [];
     $excludedFound = null;
     $fail = static function (string $message, $expected, $actual) use (&$errors, $pathBase): void {
         $errors[] = testFailure('schema', $pathBase, $expected, $actual, [], $message);
@@ -472,7 +474,15 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
             // What a form reads at each expected field, through withInput, compared once validated.
             if (is_array($assertion['expectedConstraints'] ?? null)) {
                 $view = $schemas->get($schema)->withInput($assertion['value'] ?? null);
-                $constraintsFound = array_map(static fn($expected): array => schemaConstraintsAt($view, is_array($expected) ? ($expected['path'] ?? null) : null), $assertion['expectedConstraints']);
+                foreach ($assertion['expectedConstraints'] as $index => $expected) {
+                    $path = is_array($expected) ? ($expected['path'] ?? null) : null;
+                    // Lint says so too, for a spec run before it.
+                    if (!is_array($path) || !arrayIsList($path)) {
+                        throw new InvalidArgumentException('A `path` in expectedConstraints is a list, such as [address, city], not '.schemaIssueJson($path).'.');
+                    }
+                    $unnamed[$index] = !schemaNamesField($view, $assertion['value'] ?? null, $path);
+                    $constraintsFound[$index] = $unnamed[$index] ? [] : schemaConstraintsAt($view, $path);
+                }
             }
             // The fields the view leaves out for this value, compared as a set of paths.
             if (is_array($assertion['expectedExcluded'] ?? null)) {
@@ -528,6 +538,10 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
     if ($datafile !== null && is_array($assertion['expectedConstraints'] ?? null)) {
         $lines = [];
         foreach ($assertion['expectedConstraints'] as $index => $expected) {
+            if ($unnamed[$index] ?? false) {
+                $lines[] = '       '.schemaIssueJson($expected['path'] ?? null).' names no field';
+                continue;
+            }
             $actual = $constraintsFound[$index] ?? [];
             // In one order, whatever order the spec wrote them in, so every runner says the same.
             foreach (['required', 'minLength', 'maxLength', 'min', 'max', 'step', 'multiple', 'minItems', 'maxItems'] as $member) {
@@ -547,17 +561,38 @@ function testSchema(array $assertion, string $schema, $datafile, array $pathBase
 }
 
 /**
+ * Whether each step of a path leads somewhere, so a misspelt one does not read as a field with no constraints.
+ * Text is a key the value holds, a field the object lists, or a key whose values the schema describes. A number is
+ * a row the value holds, or any row of a list, since a form can add it.
+ *
+ * @param mixed $value
+ * @param array<int, string|int> $path
+ */
+function schemaNamesField(\Featurevisor\Schemas\SchemaHandle $view, $value, array $path): bool {
+    $at = $view;
+    $held = $value;
+    foreach ($path as $step) {
+        $isRow = is_int($step);
+        // The value is as the listing holds it, objects apart from lists.
+        $holds = $isRow ? is_array($held) && array_key_exists($step, $held) : $held instanceof stdClass && property_exists($held, $step);
+        if ($isRow && !$holds && (!in_array($at->renderAs(), ['list', 'multiselect'], true) || $step < 0)) return false;
+        $names = $isRow ? [] : array_map(static fn(\Featurevisor\Schemas\SchemaHandle $field): string => $field->name(), $at->fields());
+        $next = $at->field($isRow ? $step : \Featurevisor\Schemas\Internal\Paths::joinKey('', (string) $step));
+        if (!$isRow && !$holds && !in_array((string) $step, $names, true) && $next->renderAs() === null) return false;
+        $held = !$holds ? null : ($isRow ? $held[$step] : $held->{$step});
+        $at = $next;
+    }
+    return true;
+}
+
+/**
  * A field's constraints as a form reads them from a view, by the names the specs use: the object holding it
  * lists them by key, so a row's field reads its row's, and the value itself has its own.
  *
- * @param mixed $path
+ * @param array<int, string|int> $path
  * @return array<string, mixed>
  */
-function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): array {
-    // Lint says so too, for a spec run before it.
-    if (!is_array($path) || ($path !== [] && array_keys($path) !== range(0, count($path) - 1))) {
-        throw new InvalidArgumentException('A `path` in expectedConstraints is a list, such as [address, city], not '.schemaIssueJson($path).'.');
-    }
+function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, array $path): array {
     $named = static fn(\Featurevisor\Schemas\FieldConstraints $constraints): array => array_filter([
         'required' => $constraints->required ?: null, 'minLength' => $constraints->minLength, 'maxLength' => $constraints->maxLength,
         'min' => $constraints->min, 'max' => $constraints->max, 'step' => $constraints->step, 'multiple' => $constraints->multiple ?: null,
@@ -584,17 +619,17 @@ function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): a
  * @param array<int, array<int, string|int>> $found
  */
 function schemaExcludedWalk(\Featurevisor\Schemas\SchemaHandle $handle, $value, array $path, array &$found): void {
-    if (!is_array($value)) return;
-    if (arrayIsList($value) && $value !== []) {
-        if ($handle->renderAs() !== 'list') return;
+    if (is_array($value) && $handle->renderAs() === 'list') {
         foreach ($value as $index => $row) {
-            if ($row === null) continue;
-            schemaExcludedWalk($handle->field((int) $index), $row, [...$path, $index], $found);
+            if (is_array($row) || $row instanceof stdClass) schemaExcludedWalk($handle->field((int) $index), $row, [...$path, $index], $found);
         }
         return;
     }
+    // The value itself is walked by its handle's fields, whatever it is.
+    $isObject = $value instanceof stdClass;
+    if (!$isObject && $path !== []) return;
     $names = array_map(static fn(\Featurevisor\Schemas\SchemaHandle $field): string => $field->name(), $handle->fields());
-    foreach (array_keys($value) as $key) {
+    foreach ($isObject ? array_keys(get_object_vars($value)) : [] as $key) {
         if (!in_array((string) $key, $names, true)) $names[] = (string) $key;
     }
     foreach ($names as $name) {
@@ -604,8 +639,8 @@ function schemaExcludedWalk(\Featurevisor\Schemas\SchemaHandle $handle, $value, 
             $found[] = [...$path, $name];
             continue;
         }
-        $held = $value[$name] ?? null;
-        if (is_array($held)) schemaExcludedWalk($child, $held, [...$path, $name], $found);
+        $held = $isObject ? ($value->{$name} ?? null) : null;
+        if (is_array($held) || $held instanceof stdClass) schemaExcludedWalk($child, $held, [...$path, $name], $found);
     }
 }
 

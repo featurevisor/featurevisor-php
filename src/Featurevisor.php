@@ -493,6 +493,12 @@ class Featurevisor
             'getRevision' => function(): string {
                 return $this->getRevision();
             },
+            // A number that grows whenever what evaluations read can have changed: the datafile, the
+            // context, sticky values or the modules. It grows before any listener hears of the change,
+            // so what a package keeps under it is never older than what a listener sees.
+            'getGeneration' => function(): int {
+                return $this->evaluationGeneration;
+            },
             'onDiagnostic' => function(callable $handler, array $options = []) use ($module): callable {
                 $subscription = [
                     'id' => uniqid('diagnostic_', true),

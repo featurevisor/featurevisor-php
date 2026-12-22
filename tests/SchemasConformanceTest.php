@@ -424,6 +424,39 @@ final class SchemasConformanceTest extends TestCase
         return $found;
     }
 
+    /** A value put under a key, levels deep, built here since some JSON readers stop at a hundred levels. */
+    private static function nested($value, string $under, int $levels)
+    {
+        for ($level = 0; $level < $levels; $level++) $value = (object) [$under => $value];
+        return $value;
+    }
+
+    public function testWhatARequestCanMakeASchemaDoIsBounded(): void
+    {
+        $limits = self::builtDatafile()->limits;
+        $schemas = self::schemasFor((string) json_encode($limits->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($limits->values as $case) {
+            $result = $schemas->validate($case->schema, self::nested($case->value, $case->under, $case->levels));
+            self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($result->issues), $case->schema.' '.json_encode($case->value));
+        }
+        foreach ($limits->names as $case) {
+            $value = $schemas->get($case->schema)->fromFormData([[str_repeat($case->repeat, $case->times).$case->last, 'x']]);
+            $depth = 0;
+            while (is_array($value) && isset($value[$case->under])) {
+                $value = $value[$case->under];
+                $depth++;
+            }
+            self::assertSame($case->depth, $depth, $case->schema.' '.$case->times);
+        }
+        foreach ($limits->fields as $case) {
+            $path = str_repeat($case->repeat, $case->times).$case->last;
+            $view = $schemas->get($case->schema)->withInput($case->input);
+            $label = $case->schema.' '.$case->times;
+            self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($view->field($path)->validate($case->value)->issues), $label);
+            if (property_exists($case, 'dependents')) self::assertSame($case->dependents, $view->dependents($path), $label.': dependents');
+        }
+    }
+
     public function testAViewsFieldRunsTheEntriesAroundIt(): void
     {
         $expected = self::builtDatafile();
@@ -531,6 +564,27 @@ final class SchemasConformanceTest extends TestCase
             // As objects, since an empty PHP array is a list.
             $saved = json_decode((string) json_encode($case->saved));
             self::assertSame(self::canonical($case->startingValues), self::canonical($handle->startingValues($saved)), $case->schema.' '.json_encode($case->saved));
+        }
+    }
+
+    public function testAMergedDatafileThatChangesAReferencedSchemaReachesAKeptHandle(): void
+    {
+        $section = self::builtDatafile()->keptRevisionMerged;
+        $encode = static fn($value): string => (string) json_encode($value, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        $f = Featurevisor::createFeaturevisor(['datafile' => $encode($section->first), 'logLevel' => 'fatal']);
+        $handle = Schemas::create($f)->get($section->schema);
+        foreach (['before', 'after'] as $state) {
+            if ($state === 'after') $f->setDatafile($encode($section->merge));
+            $expected = $section->{$state};
+            $constraints = array_map(static fn(FieldConstraints $value): array => json_decode((string) json_encode($value), true), $handle->fieldConstraints());
+            // A field with no limits is an empty object in the fixture and no member at all here.
+            self::assertSame(self::canonical(array_filter(json_decode($encode($expected->constraints), true))), self::canonical(array_filter($constraints)), $state);
+            foreach ($section->values as $at => $value) {
+                $result = $handle->validate(json_decode($encode($value), true));
+                $case = $expected->results[$at];
+                self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($result->issues), $state);
+                if ($case->value !== null) self::assertSame(json_decode($encode($case->value), true), (array) json_decode($encode($result->value), true), $state);
+            }
         }
     }
 
