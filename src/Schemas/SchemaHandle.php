@@ -39,10 +39,12 @@ final class SchemaHandle
     /** @var array{messages?: array<string, array<string, mixed>>, refine?: array<int, Refinement>, optionSources?: array<int, OptionSource>} */
     private array $options;
     /** @var array<string, array<string, mixed>> */
-    private array $form;
+    /** @var array<string, array<string, mixed>>|null The form's messages, made when an issue first needs them. */
+    private ?array $form = null;
     /** @var array<int, PathStep> */
     private array $steps;
-    private string $path;
+    /** The dotted path, made when first read. */
+    private ?string $path = null;
     private ?View $view;
     /** @var array<string, SchemaHandle> */
     private array $handles = [];
@@ -59,9 +61,7 @@ final class SchemaHandle
         $this->schemas = $schemas;
         $this->key = $key;
         $this->options = $options;
-        $this->form = Messages::formMessages($options['messages'] ?? []);
         $this->steps = $steps;
-        $this->path = Paths::format($steps);
         $this->view = $view;
     }
 
@@ -74,7 +74,7 @@ final class SchemaHandle
     /** The field's path in its schema, such as "address.city" or "items[].name", or empty for the schema. */
     public function path(): string
     {
-        return $this->path;
+        return $this->path ??= Paths::format($this->steps);
     }
 
     /** Its own key in the object it sits in, such as "city", or empty for the schema itself. */
@@ -278,7 +278,7 @@ final class SchemaHandle
         // Nothing says which of a record's keys are the schema's before a datafile has it.
         if ($this->store()->entry($this->key) === null) return new \stdClass();
         $given = $saved === null ? Values::absent() : Values::plain($saved);
-        $above = $this->path === '' ? [$this->key] : [];
+        $above = $this->steps === [] ? [$this->key] : [];
         $start = fn($values) => $this->viewing($values, $context ?? [])->start($given, $above);
         $values = $start($given);
         for ($round = 1; $round < self::MAX_STARTING_ROUNDS; $round++) {
@@ -308,6 +308,7 @@ final class SchemaHandle
         $store = $this->store();
         $static = $store->isStatic($this->key);
         $canonical = $static ? Views::canonicalRead($this->steps)['path'] : '';
+        $store->sync();
         $field = $static ? ($store->starts[$this->key][$canonical] ?? null) : null;
         if ($field === null) {
             $field = $this->derive('start', function ($node): array {
@@ -671,11 +672,10 @@ final class SchemaHandle
     private function run(array $context, Closure $match, ?callable $read, ?Store $store = null): Run
     {
         $store ??= $this->store();
-        $info = new MessageInfo(static fn(): array => $context);
-        $run = new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match);
+        $run = new Run($this->key, new Sources($this->form ??= Messages::formMessages($this->options['messages'] ?? []), $this->schemas->appMessages(), MessageInfo::of($context)), $this->schemas->translator(), $match);
         $run->read = $read;
-        [$reads, $run->always] = $store->shapes[$this->key] ?? $store->shape($this->key);
-        $run->reading = $reads ? new Reading(Views::adjuster($match, true), $store) : null;
+        [$reads, $run->always] = $store->shape($this->key);
+        $run->reading = $reads ? new Reading(Views::adjuster($match, true, $run), $store) : null;
         return $run;
     }
 
@@ -921,6 +921,7 @@ final class SchemaHandle
      */
     private function checks(): array
     {
+        if (($this->options['optionSources'] ?? []) === [] && ($this->options['refine'] ?? []) === []) return [];
         $result = [];
         $add = function (string $key, ?string $message, string $kind, string $path, array $reads, Closure $callable) use (&$result): void {
             $ownerSteps = Paths::parse($path);
@@ -1078,7 +1079,7 @@ final class SchemaHandle
             // A field the schema lacks is not a schema the datafile lacks.
             if ($store->entry($this->key) === null) $store->reportMissing($this->key);
             $params = ['schema' => $this->key];
-            if ($this->steps !== []) $params['field'] = $this->path;
+            if ($this->steps !== []) $params['field'] = $this->path();
             Engine::report($run, new Position([], Engine::lookup()), 'schemaNotFound', $params);
         } elseif ($located->excluded) {
             // Whatever it holds, what does not apply is not judged.
@@ -1117,6 +1118,10 @@ final class SchemaHandle
     {
         // A path comes from the application, and can come from a request, so what is kept for paths is bounded.
         if (!isset($this->handles[$id]) && count($this->handles) >= self::HANDLES_LIMIT) $this->handles = [];
-        return $this->handles[$id] ??= new self($this->schemas, $this->key, $this->options, [...$this->steps, ...$steps()], $this->view);
+        if (isset($this->handles[$id])) return $this->handles[$id];
+        $child = new self($this->schemas, $this->key, $this->options, [...$this->steps, ...$steps()], $this->view);
+        // The form's messages are the same for every handle made from this one.
+        $child->form = $this->form;
+        return $this->handles[$id] = $child;
     }
 }

@@ -17,6 +17,12 @@ final class Keywords
     ];
     /** Those that hold a value and cannot read one in this release. */
     private const FIXED = ['multipleOf', 'pattern', 'uniqueItems', 'type'];
+    /** Every keyword a read can sit in, or a release that does not read it refuses. */
+    public const READABLE = [
+        'minimum' => true, 'maximum' => true, 'exclusiveMinimum' => true, 'exclusiveMaximum' => true, 'minLength' => true,
+        'maxLength' => true, 'minItems' => true, 'maxItems' => true, 'enum' => true, 'multipleOf' => true, 'pattern' => true,
+        'uniqueItems' => true, 'type' => true,
+    ];
     private const SOURCE_KEYS = ['attribute', 'variable', 'feature', 'path', 'lookup', 'key', 'ifMissing'];
     /** What a source outside the schema is named by. */
     private const SOURCE_FIELDS = ['attribute', 'variable', 'feature', 'path'];
@@ -36,7 +42,7 @@ final class Keywords
     {
         $names = [];
         foreach (self::READ as $keyword) {
-            if (self::isRead(Values::get($node, $keyword))) $names[] = $keyword;
+            if (($node->{$keyword} ?? null) instanceof \stdClass) $names[] = $keyword;
         }
         return $names;
     }

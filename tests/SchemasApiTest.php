@@ -136,7 +136,7 @@ final class SchemasApiTest extends TestCase
             self::assertLessThanOrEqual(($before[$name] ?? 0) + 1100, $size, $name);
         }
         // What is bounded stays at the bound, and nothing else grows at all.
-        foreach (['handles', 'nodes', 'facts', 'shapes', 'starts', 'compiled'] as $name) {
+        foreach (['handles', 'nodes', 'facts', 'shapes', 'starts', 'compiled', 'resolved'] as $name) {
             self::assertSame($before[$name] ?? 0, $after[$name] ?? 0, $name);
         }
     }

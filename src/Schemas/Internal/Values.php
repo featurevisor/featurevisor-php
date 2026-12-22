@@ -176,7 +176,7 @@ final class Values
      */
     public static function get($node, string $key)
     {
-        return $node instanceof \stdClass && property_exists($node, $key) ? $node->{$key} : null;
+        return $node instanceof \stdClass ? ($node->{$key} ?? null) : null;
     }
 
     /**
@@ -258,17 +258,21 @@ final class Values
      */
     public static function plain($value, int $depth = 0)
     {
-        if ($depth > self::MAX_DEPTH || $value === null || is_scalar($value)) return $value;
+        if ($value === null || is_scalar($value) || $depth > self::MAX_DEPTH) return $value;
         if (is_array($value)) {
             if (self::isList($value)) {
-                return array_map(static fn($item) => self::plain($item, $depth + 1), $value);
+                // A list of scalars is shared as it is, and only an item that holds more is made again.
+                foreach ($value as $index => $item) {
+                    if ($item !== null && !is_scalar($item)) $value[$index] = self::plain($item, $depth + 1);
+                }
+                return $value;
             }
             $object = new \stdClass();
             foreach ($value as $key => $item) {
                 // As name() does, inlined, since every key of every value passes here.
                 $name = (string) $key;
                 if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
-                $object->{$name} = self::plain($item, $depth + 1);
+                $object->{$name} = $item === null || is_scalar($item) ? $item : self::plain($item, $depth + 1);
             }
             return $object;
         }

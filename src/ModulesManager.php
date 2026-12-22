@@ -196,6 +196,18 @@ class ModulesManager
      * they were: the phase applies whole or not at all. A module that returns anything but an
      * array fails the evaluation, as one that throws does.
      */
+    /** Whether any module has an afterEvaluation hook. */
+    public function hasAfterEvaluation(): bool
+    {
+        return $this->hasAfterEvaluation;
+    }
+
+    /** Whether any module has a beforeEvaluation hook. */
+    public function hasBeforeEvaluation(): bool
+    {
+        return $this->hasBeforeEvaluation;
+    }
+
     public function runBeforeEvaluationModules(array $options): array
     {
         if (!$this->hasBeforeEvaluation) return $options;

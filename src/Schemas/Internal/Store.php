@@ -52,6 +52,9 @@ final class Store
     public array $shapes = [];
     /** @var array<string, array<string, bool>> What a schema's rules say of it, by what it is and the schema's key, dropped with a datafile. */
     private array $facts = [];
+    /** @var array<string, array{0: \stdClass, 1: Closure, 2: array{reason: string, details: array<string, mixed>}}> What resolve answered for each key the datafile has, dropped with a datafile. */
+    private array $resolved = [];
+    private int $generation = 0;
     private ?string $revision = null;
     /** How many times the instance's context or sticky values changed, counted from the first view's use. */
     private int $contextChanges = 0;
@@ -91,12 +94,9 @@ final class Store
             throw new \InvalidArgumentException('Featurevisor\\Schemas needs a Featurevisor SDK whose modules answer package evaluations, the release published with it or later');
         }
         $this->api = $captured;
-        // What was worked out of the schemas goes with the datafile that was set.
-        $this->watching[] = $f->on('datafile_set', function (): void {
-            $this->facts = [];
-            $this->shapes = [];
-            $this->starts = [];
-        });
+        // What was worked out of the schemas goes with the datafile that was set, which the instance counts, so no
+        // listener makes it work out what changed.
+        $this->generation = $f->datafileGeneration();
     }
 
     public function close(): void
@@ -107,6 +107,18 @@ final class Store
         $this->watching = [];
         if ($this->holdsName && self::$named !== null) unset(self::$named[$this->f]);
         $this->holdsName = false;
+    }
+
+    /** Drops what was worked out for an earlier datafile, once a new one is in. */
+    public function sync(): void
+    {
+        $generation = $this->f->datafileGeneration();
+        if ($generation === $this->generation) return;
+        $this->generation = $generation;
+        $this->facts = [];
+        $this->shapes = [];
+        $this->starts = [];
+        $this->resolved = [];
     }
 
     /** @return mixed The entry as the datafile holds it, or null. */
@@ -151,7 +163,8 @@ final class Store
         if ($entry === null) return null;
         $cached = $this->nodes[$key] ?? null;
         if ($cached !== null && $cached[0] === $entry) return $cached;
-        $node = Values::node($entry);
+        // An entry from JSON text is a tree of objects already, which only a datafile given as arrays needs made into one.
+        $node = $entry instanceof \stdClass ? $entry : Values::node($entry);
         $hash = Values::get($node, 'hash');
         $details = is_string($hash) ? ['valid' => true, 'hash' => $hash, 'issues' => []] : ['valid' => true, 'issues' => []];
         return $this->nodes[$key] = [$entry, $node, ['reason' => 'valid', 'details' => $details]];
@@ -180,8 +193,13 @@ final class Store
      */
     public function resolve(string $key): ?array
     {
+        $this->sync();
+        // Kept while the datafile is the one held, which a new one ends, so a read asks nothing of it.
+        if (isset($this->resolved[$key])) return $this->resolved[$key];
         $cached = $this->cached($key);
-        return $cached === null ? null : [$cached[1], $this->compile($cached[1]), $cached[2]];
+        if ($cached === null) return null;
+        if (count($this->resolved) >= self::REMEMBERED_LIMIT) $this->resolved = [];
+        return $this->resolved[$key] = [$cached[1], $this->compile($cached[1]), $cached[2]];
     }
 
     /**
@@ -265,6 +283,7 @@ final class Store
         $this->facts = [];
         $this->shapes = [];
         $this->starts = [];
+        $this->resolved = [];
     }
 
     /** Whether an id is new for the current datafile, and notes it. */
@@ -303,6 +322,7 @@ final class Store
      */
     public function shape(string $key): array
     {
+        $this->sync();
         if (isset($this->shapes[$key])) return $this->shapes[$key];
         $shape = [$this->readsInput($key), $this->alwaysChanges($key)];
         if ($this->node($key) === null) return $shape;
@@ -316,6 +336,7 @@ final class Store
      */
     public function isStatic(string $key): bool
     {
+        $this->sync();
         return $this->facts['static'][$key] ?? $this->know('static', $key);
     }
 
@@ -330,24 +351,28 @@ final class Store
     /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
     public function readsValues(string $key): bool
     {
+        $this->sync();
         return $this->facts['values'][$key] ?? $this->know('values', $key);
     }
 
     /** Whether a schema can read a value otherwise than as given: an excluded field, a blank one or trimmed text. */
     public function readsInput(string $key): bool
     {
+        $this->sync();
         return $this->facts['input'][$key] ?? $this->know('input', $key);
     }
 
     /** Whether a schema has mutations that always apply, which a handle outside a view describes it with. */
     public function alwaysChanges(string $key): bool
     {
+        $this->sync();
         return $this->facts['always'][$key] ?? $this->know('always', $key);
     }
 
     /** Whether what a schema says or accepts follows the context, through what its rules read. */
     public function followsContext(string $key): bool
     {
+        $this->sync();
         return $this->facts['context'][$key] ?? $this->know('context', $key);
     }
 

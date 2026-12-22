@@ -177,11 +177,22 @@ final class Reading
         $copy = null;
         foreach (get_object_vars($value) as $key => $given) {
             $key = (string) $key;
-            $field = $properties instanceof \stdClass && property_exists($properties, $key) ? $properties->{$key} : $additional;
+            if ($properties instanceof \stdClass) {
+                $field = $properties->{$key} ?? null;
+                if ($field === null && !property_exists($properties, $key)) $field = $additional;
+            } else {
+                $field = $additional;
+            }
             if (!$field instanceof \stdClass) continue;
             $absent = ($field->excluded ?? null) === true
                 || (Values::isBlank($given) && Values::get(Engine::resolveNode($field, $this->resolver), 'blank') === 'absent');
-            $found = $absent ? null : $this->readAt($field, $given, $depth, 0);
+            if (!$absent && ($given === null || is_scalar($given)) && !isset($field->schema, $field->oneOf, $field->mutations)) {
+                // Text, a number or a boolean under a node without references, branches or mutations is read as given, or trimmed.
+                if (!is_string($given) || ($field->trim ?? null) !== true) continue;
+                $found = Values::trim($given);
+            } else {
+                $found = $absent ? null : $this->readAt($field, $given, $depth, 0);
+            }
             if (!$absent && ($found === $given || self::identical($found, $given))) continue;
             $copy ??= clone $value;
             if ($absent) unset($copy->{$key});

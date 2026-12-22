@@ -48,12 +48,10 @@ final class Engine
      * The keys a delivered node may hold in this release: the keywords this package reads, and what sits
      * beside them. Datafiles carry no authoring keys, so any other key is a keyword from a newer release.
      */
-    private const KNOWN_KEYS = [
-        'type', 'schema', 'oneOf', 'format', 'enum', 'const', 'minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum',
-        'multipleOf', 'minLength', 'maxLength', 'pattern', 'items', 'minItems', 'maxItems', 'uniqueItems', 'properties',
-        'required', 'dependentRequired', 'additionalProperties', 'excluded', 'blank', 'trim', 'messages', 'annotations',
-        'mutations', 'issues', 'hash', self::OVERRIDES,
-    ];
+    private const KNOWN_SET = ['type' => true, 'schema' => true, 'oneOf' => true, 'format' => true, 'enum' => true, 'const' => true, 'minimum' => true, 'maximum' => true, 'exclusiveMinimum' => true, 'exclusiveMaximum' => true,
+        'multipleOf' => true, 'minLength' => true, 'maxLength' => true, 'pattern' => true, 'items' => true, 'minItems' => true, 'maxItems' => true, 'uniqueItems' => true, 'properties' => true,
+        'required' => true, 'dependentRequired' => true, 'additionalProperties' => true, 'excluded' => true, 'blank' => true, 'trim' => true, 'messages' => true, 'annotations' => true,
+        'mutations' => true, 'issues' => true, 'hash' => true, self::OVERRIDES => true];
     /** The keywords that hold a list, so anything else in one is from a newer release, such as a read. */
     private const LIST_KEYWORDS = ['required', 'oneOf', 'mutations', 'issues'];
     /** The values each keyword that says how a field is read can hold. */
@@ -508,8 +506,10 @@ final class Engine
         return [$take($node), $take];
     }
 
-    private static function compileString(\stdClass $node, Store $resolver): Closure
+    private static function compileString(\stdClass $node, Store $resolver): ?Closure
     {
+        // Without a keyword of its own, read or written, text takes no rule beyond its type.
+        if (!Values::has($node, 'minLength') && !Values::has($node, 'maxLength') && !Values::has($node, 'format') && !Values::has($node, 'pattern')) return null;
         [[$minLength, $maxLength], $take] = self::ofRules($node, static fn(\stdClass $rules): array => [self::numberKeyword($rules, 'minLength'), self::numberKeyword($rules, 'maxLength')]);
         $hasFormat = Values::has($node, 'format');
         $format = Values::get($node, 'format');
@@ -519,10 +519,15 @@ final class Engine
         return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($minLength, $maxLength, $take, $hasFormat, $format, $source, $pattern, $resolver): void {
             if ($rules !== null) [$minLength, $maxLength] = $take($rules);
             if ($hasFormat && !Formats::matches($format, $value)) self::report($run, $at, 'format', ['format' => $format]);
+            // Characters number between a quarter of the bytes, rounded up, and all of them, so they are
+            // counted only when those bounds do not settle both limits.
             if ($minLength !== null || $maxLength !== null) {
-                $length = Values::length($value);
-                if ($minLength !== null && $length < $minLength) self::report($run, $at, 'minLength', ['minLength' => $minLength, 'length' => $length]);
-                if ($maxLength !== null && $length > $maxLength) self::report($run, $at, 'maxLength', ['maxLength' => $maxLength, 'length' => $length]);
+                $bytes = strlen($value);
+                if (($minLength !== null && (($bytes + 3) >> 2) < $minLength) || ($maxLength !== null && $bytes > $maxLength)) {
+                    $length = Values::length($value);
+                    if ($minLength !== null && $length < $minLength) self::report($run, $at, 'minLength', ['minLength' => $minLength, 'length' => $length]);
+                    if ($maxLength !== null && $length > $maxLength) self::report($run, $at, 'maxLength', ['maxLength' => $maxLength, 'length' => $length]);
+                }
             }
             if ($source === null) return;
             // A pattern PCRE cannot compile fails closed, since no value can be shown to match it.
@@ -545,8 +550,12 @@ final class Engine
         ];
     }
 
-    private static function compileNumber(\stdClass $node): Closure
+    private static function compileNumber(\stdClass $node): ?Closure
     {
+        // Without a keyword of its own, read or written, a number takes no rule beyond its type.
+        $keywords = false;
+        foreach (['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum', 'multipleOf'] as $keyword) $keywords = $keywords || Values::has($node, $keyword);
+        if (!$keywords) return null;
         [[$minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf], $take] = self::ofRules($node, [self::class, 'numbersOf']);
         return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf, $take): void {
             if ($rules !== null) [$minimum, $maximum, $exclusiveMinimum, $exclusiveMaximum, $multipleOf] = $take($rules);
@@ -587,8 +596,10 @@ final class Engine
             if ($maxItems !== null && $count > $maxItems) self::report($run, $at, 'maxItems', ['maxItems' => $maxItems, 'count' => $count]);
             $repeated = $unique ? self::repeatedAt($value) : -1;
             if ($repeated !== -1) self::report($run, $at, 'uniqueItems', ['index' => $repeated]);
+            $position = null;
             foreach ($value as $index => $item) {
-                $position = Position::under($at, $index, '[]', $at->around);
+                if ($position === null) $position = Position::under($at, $index, '[]', $at->around);
+                else $position->move($index, '[]');
                 if ($items !== null) {
                     $items($item, $run, $position);
                 } elseif (!is_string($item)) {
@@ -649,35 +660,65 @@ final class Engine
         // Fields by their names as strings, the keys of the values validated.
         $fields = Values::entries($properties);
         $compiled = array_map(static fn($property) => self::compileNode($property, $resolver), $fields);
-        // Without dependentRequired, what an object requires is the same for every value.
+        // Without dependentRequired, what an object requires is the same for every value, less what does not apply.
         $dependent = Values::has($node, 'dependentRequired');
         $listed = $dependent ? null : self::requiredKeys($node, new \stdClass());
+        $required = null;
+        if ($listed !== null) {
+            $required = [];
+            $direct = true;
+            foreach ($listed as $key => $unused) {
+                $key = (string) $key;
+                if (Values::get($fields[$key] ?? null, 'excluded') === true) continue;
+                $required[] = $key;
+                // PHP refuses to read a property that starts with NUL, which no value has.
+                $direct = $direct && ($key === '' || $key[0] !== "\0");
+            }
+            if (!$direct) $required = null;
+        }
         $copy = $dependent ? clone $node : null;
         $hasAdditional = Values::has($node, 'additionalProperties');
         $additional = $hasAdditional ? $node->additionalProperties : null;
         $compiledAdditional = $additional instanceof \stdClass ? self::compileNode($additional, $resolver) : null;
         // Anything but true or a schema, false included, takes no key beyond properties.
         $closed = $hasAdditional && $additional !== true && $compiledAdditional === null;
-        return static function ($value, Run $run, Position $at) use ($properties, $fields, $compiled, $listed, $copy, $additional, $compiledAdditional, $closed, $resolver): void {
+        return static function ($value, Run $run, Position $at) use ($properties, $fields, $compiled, $listed, $required, $copy, $additional, $compiledAdditional, $closed, $resolver): void {
             // Each key the object requires must be there, whatever properties holds.
-            foreach ($listed ?? self::requiredKeys($copy, $value) as $key => $dependentOn) {
-                $key = (string) $key;
-                if (property_exists($value, $key)) continue;
-                $field = $fields[$key] ?? null;
-                // What does not apply is never asked for.
-                if (Values::get($field, 'excluded') === true) continue;
-                // A missing key's issue is at the key, worded by the messages for that field, with its title.
-                $missing = self::missingField([...$at->path, $key], [...$at->lookup->mpath, $key], $at->lookup->scopes, $field, $resolver);
-                self::report($run, $missing, 'required', self::missingParams($key, $dependentOn));
+            if ($required !== null) {
+                foreach ($required as $key) {
+                    if (isset($value->{$key}) || property_exists($value, $key)) continue;
+                    $missing = self::missingField([...$at->path, $key], [...$at->lookup->mpath, $key], $at->lookup->scopes, $fields[$key] ?? null, $resolver);
+                    self::report($run, $missing, 'required', self::missingParams($key));
+                }
+            } else {
+                foreach ($listed ?? self::requiredKeys($copy, $value) as $key => $dependentOn) {
+                    $key = (string) $key;
+                    if (property_exists($value, $key)) continue;
+                    $field = $fields[$key] ?? null;
+                    // What does not apply is never asked for.
+                    if (Values::get($field, 'excluded') === true) continue;
+                    // A missing key's issue is at the key, worded by the messages for that field, with its title.
+                    $missing = self::missingField([...$at->path, $key], [...$at->lookup->mpath, $key], $at->lookup->scopes, $field, $resolver);
+                    self::report($run, $missing, 'required', self::missingParams($key, $dependentOn));
+                }
             }
+            // One place is moved from field to field, since nothing keeps it once its walk returns.
+            $place = null;
             foreach (get_object_vars($value) as $key => $child) {
+                if (isset($compiled[$key])) {
+                    $key = (string) $key;
+                    if ($place === null) $place = Position::under($at, $key, $key, $value);
+                    else $place->move($key, $key);
+                    $compiled[$key]($child, $run, $place);
+                    continue;
+                }
                 $key = (string) $key;
-                if (array_key_exists($key, $compiled)) {
-                    $compiled[$key]($child, $run, Position::under($at, $key, $key, $value));
-                } elseif ($additional === true) {
+                if ($additional === true) {
                     continue;
                 } elseif ($compiledAdditional !== null) {
-                    $compiledAdditional($child, $run, Position::under($at, $key, '*', $value));
+                    if ($place === null) $place = Position::under($at, $key, '*', $value);
+                    else $place->move($key, '*');
+                    $compiledAdditional($child, $run, $place);
                 } elseif ($properties !== null || $closed) {
                     // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
                     self::report($run, self::untitled($at, $key), 'additionalProperties', ['key' => $key]);
@@ -802,6 +843,25 @@ final class Engine
 
         $enum = Values::get($node, 'enum');
         if (Values::isList($enum)) {
+            // Choices that are all text are a set, and a value not found in it is worded by the deep comparison.
+            $texts = $enum !== [];
+            foreach ($enum as $option) $texts = $texts && is_string($option);
+            if ($texts) {
+                $known = array_fill_keys($enum, true);
+                return static function ($value, Run $run, Position $at) use ($refuse, $typed, $enum, $known): void {
+                    if (is_string($value) && isset($known[$value])) {
+                        if ($typed !== null) $typed($value, $run, $at);
+                        return;
+                    }
+                    foreach ($enum as $option) {
+                        if (Values::same($value, $option)) {
+                            if ($typed !== null) $typed($value, $run, $at);
+                            return;
+                        }
+                    }
+                    $refuse($enum, $run, $at);
+                };
+            }
             return static function ($value, Run $run, Position $at) use ($refuse, $typed, $enum): void {
                 foreach ($enum as $option) {
                     if (Values::same($value, $option)) {
@@ -827,6 +887,53 @@ final class Engine
         $number = $type === null || $type === 'integer' || $type === 'number' ? self::compileNumber($node) : null;
         $array = $type === null || $type === 'array' ? self::compileArray($node, $resolver) : null;
         $object = $type === null || $type === 'object' ? self::compileObject($node, $resolver) : null;
+        $wrong = static function ($value, Run $run, Position $at) use ($declared): void {
+            self::report($run, $at, 'type', ['type' => $declared, 'received' => Values::kindOf($value)]);
+        };
+        // A known type checks the value's kind once, then runs only its own keywords.
+        switch ($unknown ? null : $type) {
+            case 'string':
+                return $string !== null
+                    ? static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($string, $wrong): void {
+                        if (is_string($value)) $string($value, $run, $at, $rules);
+                        else $wrong($value, $run, $at);
+                    }
+                    : static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($wrong): void {
+                        if (!is_string($value)) $wrong($value, $run, $at);
+                    };
+            case 'integer':
+                return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($number, $wrong): void {
+                    if (is_int($value) || (is_float($value) && is_finite($value) && floor($value) === $value)) {
+                        if ($number !== null) $number($value, $run, $at, $rules);
+                    } else {
+                        $wrong($value, $run, $at);
+                    }
+                };
+            case 'number':
+                return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($number, $wrong): void {
+                    if (is_int($value) || (is_float($value) && is_finite($value))) {
+                        if ($number !== null) $number($value, $run, $at, $rules);
+                    } else {
+                        $wrong($value, $run, $at);
+                    }
+                };
+            case 'boolean':
+                return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($wrong): void {
+                    if (!is_bool($value)) $wrong($value, $run, $at);
+                };
+            case 'array':
+                return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($array, $wrong): void {
+                    if (is_array($value) && Values::isList($value)) $array($value, $run, $at, $rules);
+                    else $wrong($value, $run, $at);
+                };
+            case 'object':
+                return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($object, $wrong): void {
+                    if ($value instanceof \stdClass) $object($value, $run, $at);
+                    // An empty PHP array is an empty object where a schema wants one, as PHP decodes {} with arrays.
+                    elseif ($value === []) $object(new \stdClass(), $run, $at);
+                    else $wrong($value, $run, $at);
+                };
+        }
         return static function ($value, Run $run, Position $at, ?\stdClass $rules = null) use ($declared, $type, $unknown, $string, $number, $array, $object): void {
             if ($unknown || ($type !== null && !self::typeMatches($type, $value))) {
                 self::report($run, $at, 'type', ['type' => $declared, 'received' => Values::kindOf($value)]);
@@ -981,8 +1088,18 @@ final class Engine
      *
      * @param mixed $value
      */
-    public static function matchingMutations(array $mutations, $value, Closure $match): string
+    public static function matchingMutations(array $mutations, $value, Closure $match, ?Run $run = null, ?\stdClass $node = null): string
     {
+        if ($run !== null) {
+            $matched = $run->matched;
+            for ($at = 0, $count = count($matched); $at < $count; $at += 3) {
+                if ($matched[$at] === $node && $matched[$at + 1] === $value) return $matched[$at + 2];
+            }
+            $id = self::matchingMutations($mutations, $value, $match);
+            if (count($matched) >= 96) $run->matched = [];
+            array_push($run->matched, $node, $value, $id);
+            return $id;
+        }
         // input reads the value at this node, so a mutation in address reads the address's own fields.
         $reader = self::inputReader($value);
         $id = '';
@@ -1120,7 +1237,7 @@ final class Engine
         $mutations = $node->mutations;
         $variants = [];
         return static function ($value, Run $run, Position $at) use ($self, $mutations, &$variants, $resolver): void {
-            $id = self::matchingMutations($mutations, $value, $run->match);
+            $id = self::matchingMutations($mutations, $value, $run->match, $run, $self());
             if (!isset($variants[$id])) {
                 if (count($variants) >= self::MUTATION_VARIANTS_LIMIT) $variants = [];
                 try {
@@ -1337,16 +1454,16 @@ final class Engine
     /**
      * The shape of a node's lists and reading keywords, when one holds anything else.
      */
-    private static function unknownShape(\stdClass $node): ?string
+    private static function unknownShape(array $vars): ?string
     {
         foreach (self::LIST_KEYWORDS as $keyword) {
-            if (Values::has($node, $keyword) && !Values::isList($node->{$keyword})) return $keyword;
+            if (array_key_exists($keyword, $vars) && !Values::isList($vars[$keyword])) return $keyword;
         }
         foreach (self::READING_KEYWORDS as $keyword => $allowed) {
-            if (Values::has($node, $keyword) && !in_array($node->{$keyword}, $allowed, true)) return $keyword;
+            if (array_key_exists($keyword, $vars) && !in_array($vars[$keyword], $allowed, true)) return $keyword;
         }
-        if (!Values::has($node, 'dependentRequired')) return null;
-        $dependent = $node->dependentRequired;
+        if (!array_key_exists('dependentRequired', $vars)) return null;
+        $dependent = $vars['dependentRequired'];
         if (!$dependent instanceof \stdClass) return 'dependentRequired';
         foreach (Values::entries($dependent) as $key => $brings) {
             if (!Values::isList($brings)) return 'dependentRequired.'.$key;
@@ -1362,12 +1479,15 @@ final class Engine
      */
     private static function unsupportedKeyword(\stdClass $node): ?array
     {
-        foreach (Values::keys($node) as $key) {
-            if (!in_array($key, self::KNOWN_KEYS, true)) return ['code' => 'schema_keyword_unsupported', 'keyword' => $key];
+        $reads = false;
+        $vars = get_object_vars($node);
+        foreach ($vars as $key => $value) {
+            if (!isset(self::KNOWN_SET[$key])) return ['code' => 'schema_keyword_unsupported', 'keyword' => (string) $key];
+            $reads = $reads || ($value instanceof \stdClass && isset(Keywords::READABLE[$key]));
         }
-        $read = self::unknownShape($node) ?? Keywords::unsupportedRead($node);
+        $read = self::unknownShape($vars) ?? ($reads ? Keywords::unsupportedRead($node) : null);
         if ($read !== null) return ['code' => 'schema_keyword_unsupported', 'keyword' => $read];
-        if (Values::has($node, 'format') && !Formats::knows($node->format)) {
+        if (array_key_exists('format', $vars) && !Formats::knows($node->format)) {
             return ['code' => 'schema_keyword_unsupported', 'keyword' => 'format', 'format' => is_string($node->format) ? $node->format : Values::stringify($node->format)];
         }
         return null;
@@ -1400,10 +1520,7 @@ final class Engine
         if ($messages === null && $title === null) return $rules;
 
         return static function ($value, Run $run, Position $at) use ($rules, $messages, $title): void {
-            $scopes = $messages !== null ? [...$at->lookup->scopes, new Scope($messages, count($at->lookup->mpath))] : $at->lookup->scopes;
-            // A reference's own title wins over the title of the schema it references.
-            $found = self::lookup($at->lookup->mpath, $scopes, $at->lookup->title ?? $title, $at->lookup->own);
-            $rules($value, $run, new Position($at->path, $found, $at->around));
+            $rules($value, $run, $at->within($messages, $title));
         };
     }
 }

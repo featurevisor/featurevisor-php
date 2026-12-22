@@ -17,9 +17,15 @@ final class Position
     /** @var mixed The object the field sits in, whose fields a lookup's key can read. */
     public $around;
     private ?Position $parent = null;
+    /** Whether a place under another has made its lookup. */
+    private bool $made = false;
     /** @var string|int */
     private $key = '';
     private string $mkey = '';
+    /** @var array<int, \stdClass> The messages of nodes that set them on this place while their rules run, which words issues here. */
+    private array $messages = [];
+    /** The title a node set on this place, for the field's issues. */
+    private ?string $title = null;
     /** A place with no path or lookup yet, which every place under another is cloned from. */
     private static ?Position $unbuilt = null;
 
@@ -57,6 +63,39 @@ final class Position
         return $place;
     }
 
+    /**
+     * The next field or item of the same object or list, moving the place rather than making one. Nothing
+     * keeps a place once the walk below it returns, since an issue takes its path and words as it is reported.
+     *
+     * @param string|int $key
+     */
+    public function move($key, string $mkey): void
+    {
+        $this->key = $key;
+        $this->mkey = $mkey;
+        $this->made = false;
+        unset($this->path, $this->lookup);
+    }
+
+    /**
+     * This place under a node's messages and title, while its rules run. A place that has not made its
+     * path or lookup yet still makes them only when asked.
+     */
+    public function within(?\stdClass $messages, ?string $title): self
+    {
+        $place = clone $this;
+        if ($this->parent === null || $this->made) {
+            $above = $this->lookup;
+            $scopes = $messages !== null ? [...$above->scopes, new Scope($messages, count($above->mpath))] : $above->scopes;
+            // A reference's own title wins over the title of the schema it references.
+            $place->lookup = new Lookup($above->mpath, $scopes, $above->title ?? $title, $above->own);
+            return $place;
+        }
+        if ($messages !== null) $place->messages[] = $messages;
+        $place->title ??= $title;
+        return $place;
+    }
+
     /** @return array<int, string|int>|Lookup */
     public function __get(string $name)
     {
@@ -66,7 +105,11 @@ final class Position
         }
         if ($name !== 'lookup') throw new \LogicException('No property '.$name);
         $above = $this->parent->lookup;
-        $this->lookup = new Lookup([...$above->mpath, $this->mkey], $above->scopes);
+        $mpath = [...$above->mpath, $this->mkey];
+        $scopes = $above->scopes;
+        foreach ($this->messages as $messages) $scopes[] = new Scope($messages, count($mpath));
+        $this->lookup = new Lookup($mpath, $scopes, $this->title);
+        $this->made = true;
         return $this->lookup;
     }
 }

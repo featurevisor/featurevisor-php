@@ -42,7 +42,27 @@ final class Paths
      */
     public static function parse(string $path): array
     {
+        if (isset(self::$parsed[$path])) return self::$parsed[$path];
+        $steps = self::read($path);
+        // Paths can come from a request, so what is kept for them is bounded.
+        if (count(self::$parsed) >= 512) self::$parsed = [];
+        return self::$parsed[$path] = $steps;
+    }
+
+    /** @var array<string, array<int, PathStep>> */
+    private static array $parsed = [];
+
+    /** @return array<int, PathStep> */
+    private static function read(string $path): array
+    {
         $steps = [];
+        // Without brackets, a path is its keys between dots.
+        if (strpos($path, '[') === false) {
+            foreach (explode('.', $path) as $part) {
+                if ($part !== '') $steps[] = self::step($part);
+            }
+            return $steps;
+        }
         $key = '';
         $index = 0;
         $length = strlen($path);

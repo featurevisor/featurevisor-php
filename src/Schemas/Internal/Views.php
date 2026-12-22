@@ -26,12 +26,12 @@ final class Views
      * thrown on instead, so the walk stops: the value fails closed, and nothing words issues the
      * caller never gets.
      */
-    public static function adjuster(Closure $match, bool $failClosed = false): Closure
+    public static function adjuster(Closure $match, bool $failClosed = false, ?Run $run = null): Closure
     {
-        return static function ($node, $value) use ($match, $failClosed) {
+        return static function ($node, $value) use ($match, $failClosed, $run) {
             if (!Engine::hasMutations($node)) return $node;
             try {
-                $matched = Engine::matchingMutations($node->mutations, $value, $match);
+                $matched = Engine::matchingMutations($node->mutations, $value, $match, $run, $node);
             } catch (\Throwable $error) {
                 if ($failClosed) throw $error;
                 return $node;
@@ -114,21 +114,57 @@ final class Views
         return $children;
     }
 
-    /** A copy of a node with each child mapped, as childrenOf lists them. */
+    /**
+     * A node with each child mapped, as childrenOf lists them: a copy when a child maps to another, and the
+     * node itself when every child maps to itself.
+     */
     private static function mapChildren(\stdClass $node, Closure $map): \stdClass
     {
-        $copy = clone $node;
-        $properties = Values::get($node, 'properties');
+        $copy = null;
+        $properties = $node->properties ?? null;
         if ($properties instanceof \stdClass) {
-            $mapped = new \stdClass();
-            foreach (get_object_vars($properties) as $key => $child) $mapped->{(string) $key} = $map($child, (string) $key, null);
-            $copy->properties = $mapped;
+            $mapped = null;
+            foreach (get_object_vars($properties) as $key => $child) {
+                $found = $map($child, (string) $key, null);
+                if ($mapped === null && $found !== $child) $mapped = clone $properties;
+                if ($mapped !== null) $mapped->{(string) $key} = $found;
+            }
+            if ($mapped !== null) {
+                $copy = clone $node;
+                $copy->properties = $mapped;
+            }
         }
-        if (Values::get($node, 'items') instanceof \stdClass) $copy->items = $map($node->items, null, '[]');
-        if (Values::get($node, 'additionalProperties') instanceof \stdClass) $copy->additionalProperties = $map($node->additionalProperties, null, '*');
-        $branches = Values::get($node, 'oneOf');
-        if (Values::isList($branches)) $copy->oneOf = array_map(static fn($branch) => $map($branch, null, null), $branches);
-        return $copy;
+        $items = $node->items ?? null;
+        if ($items instanceof \stdClass) {
+            $found = $map($items, null, '[]');
+            if ($found !== $items) {
+                $copy ??= clone $node;
+                $copy->items = $found;
+            }
+        }
+        $additional = $node->additionalProperties ?? null;
+        if ($additional instanceof \stdClass) {
+            $found = $map($additional, null, '*');
+            if ($found !== $additional) {
+                $copy ??= clone $node;
+                $copy->additionalProperties = $found;
+            }
+        }
+        $branches = $node->oneOf ?? null;
+        if (is_array($branches) && Values::isList($branches)) {
+            $mapped = [];
+            $changed = false;
+            foreach ($branches as $branch) {
+                $found = $map($branch, null, null);
+                $changed = $changed || $found !== $branch;
+                $mapped[] = $found;
+            }
+            if ($changed) {
+                $copy ??= clone $node;
+                $copy->oneOf = $mapped;
+            }
+        }
+        return $copy ?? $node;
     }
 
     /**

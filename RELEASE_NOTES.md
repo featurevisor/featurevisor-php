@@ -18,6 +18,8 @@ What is new:
 - `IssueCode` and `RenderAs` hold the codes and render names as constants. The strings are unchanged on the wire.
 - `isSearchable()` is `canSearch()`, as in every port. Rename it, with no alias.
 - `Constraints::$step` is a number like `min` and `max`, not an integer, so a `multipleOf` of 0.5 is never cut to 0.
+- A schema key the datafile lacks leaves nothing behind in any per key cache, and what is kept for keys a request can name stays bounded.
+- Validation is faster: a known type checks its kind once, a plain object requires its keys without rebuilding what they are, text is counted in characters only when its bytes cannot settle the limits, an enum of text is a set, one place moves from field to field, the schema's node and what it asks of a validation are kept until the datafile changes, a package's evaluation makes its options only when a condition reads them, a validation asks the SDK once which mutations match, and a datafile change no longer makes the SDK work out what changed for the schemas.
 
 - A handle can start a form: `startingValues($saved, $context)` gives each field's `default`, with a saved record over them, and leaves out keys the schema does not have.
 - A handle reads form data: `fromFormData($data)` takes the raw body of a request, such as `file_get_contents("php://input")`, or a list of `[name, value]` pairs, and reads the names as they were posted by the schema's types. `$_POST` has already turned `a.b` into `a_b`.

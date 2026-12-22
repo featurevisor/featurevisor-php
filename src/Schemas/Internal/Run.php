@@ -44,6 +44,13 @@ final class Run
     public bool $always = false;
     /** How the value is read, for a schema that does not read every value as given. */
     public ?Reading $reading = null;
+    /**
+     * Which mutations matched each node and value this validation asked about, as node, value and id in turn,
+     * at most 32 of them, so reading a value and judging it ask the SDK once.
+     *
+     * @var array<int, mixed>
+     */
+    public array $matched = [];
 
     public function __construct(string $schema, Sources $sources, ?callable $translate, Closure $match, bool $trial = false, int $depth = 0)
     {

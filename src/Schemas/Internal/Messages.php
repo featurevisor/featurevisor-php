@@ -64,6 +64,8 @@ final class Messages
      */
     public static function fill(string $template, array $params): string
     {
+        // Text without braces has nothing to fill.
+        if (strpbrk($template, '{}') === false) return $template;
         return (string) preg_replace_callback(self::PLACEHOLDER, static function (array $match) use ($params): string {
             if ($match[0] === '{{') return '{';
             if ($match[0] === '}}') return '}';
@@ -184,7 +186,7 @@ final class Messages
     /** @param array<int, string|int> $path */
     private static function subject(array $path): string
     {
-        return $path === [] ? 'Value' : 'Value at '.Values::quote(Paths::join($path));
+        return $path === [] ? 'Value' : 'Value at '.Values::quote(implode('.', $path));
     }
 
     /**
