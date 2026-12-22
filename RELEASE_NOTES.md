@@ -1,5 +1,30 @@
 # Release notes
 
+## 4.4.0
+
+Upgrading from 4.3.0:
+
+- Validating answers with the value as the rules read it, which is a change. `$result->value` and what `parse` returns leave out a field the schema excludes, or leaves out when it is blank, and trim the text the schema trims. A value the rules read as it is comes back as you gave it, an object from your request included. One they change comes back as arrays and lists, so an empty object is `[]`. The value you gave is never changed. Before, the value you gave always came back.
+- A field with a `title` is worded with it: `Display name is required.` where it was `Value at "displayName" is required.`. A field without one keeps the old words. Check the messages your tests compare.
+- `before` and `after` read a date alone, such as `2026-12-24`, on either side, as midnight UTC. A condition that compared one never matched before.
+- A `format` this release does not read, a keyword it does not know and a limit that reads nothing now fail the values they apply to closed with a `refineError` and one `schema_keyword_unsupported`, `schema_read_missing` or `schema_read_invalid` diagnostic. Before, they were left out and let values through. The three formats are `date`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`.
+- `$field->constraints()` gives an integer above an exclusive bound the next bound as its `min`, and a `step` of its `multipleOf`, where it gave 1.
+- The scope of a package's evaluation has `read($source)`, which answers an attribute, a global variable or a feature's variable as a condition's `valueFrom` does, or `Conditions::missingValue()` for one with no value. Schemas move with the SDK, so update both together.
+
+What is new:
+
+- A handle can start a form: `startingValues($saved, $context)` gives each field's `default`, with a saved record over them, and leaves out keys the schema does not have.
+- A handle reads form data: `fromFormData($data)` takes the raw body of a request, such as `file_get_contents("php://input")`, or a list of `[name, value]` pairs, and reads the names as they were posted by the schema's types. `$_POST` has already turned `a.b` into `a_b`.
+- A handle says what a form shows: `excluded()`, `payload()`, `progress()` with `required` and `missing`, `dependents($path)`, `version()` and `hash()`.
+- `Schemas::orderIssues($issues, $handle)` puts issues in the order of the form, and places an issue a server sent beside the others.
+- Rules read what people enter before they judge it: `excluded: true` leaves a field out, `blank: absent` counts an empty input as missing, and `trim: true` trims text.
+- A `oneOf` whose object branches share a field with a `const` in each is judged as one object, by the branch the value names, and the fields of the branches it does not name are left out.
+- Limits and choices can be read from an attribute, a variable or a table, and `exclusiveMinimum`, `exclusiveMaximum` and `multipleOf` are rules.
+- A mutation's path can go on past a reference and change that use of the schema alone, and an issue names the mutation that asked for it, not one that asked for another key.
+- `renderAs()` gives `"date"` for a `date` format.
+- A schema that comes back to itself, or is a variant of itself, never runs a walk without end, and `uniqueItems` finds a repeat in one pass whatever the length of the list.
+- A schema assertion in the test runner takes `stickyFeatures`, `stickyVariables` and `expectedConstraints`.
+
 ## 4.3.0
 
 - Every evaluation has a `key`, the entry it read, and a package's evaluation has its own `type` and `details`.

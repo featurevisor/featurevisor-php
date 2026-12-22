@@ -41,10 +41,15 @@ The Featurevisor PHP SDK evaluates flags, variations and variables in PHP applic
   - [Get a handle](#get-a-handle)
   - [Read constraints and choices](#read-constraints-and-choices)
   - [Read annotations](#read-annotations)
+  - [Start a form](#start-a-form)
   - [Follow the values typed so far](#follow-the-values-typed-so-far)
+  - [Leave out what does not apply](#leave-out-what-does-not-apply)
+  - [Show what is left](#show-what-is-left)
+  - [Validate again at the right time](#validate-again-at-the-right-time)
   - [Choose the messages](#choose-the-messages)
   - [Check in code](#check-in-code)
   - [Options from your application](#options-from-your-application)
+  - [Read form data](#read-form-data)
   - [Validate on the server](#validate-on-the-server)
   - [Listen for changes](#listen-for-changes)
   - [Patterns](#patterns)
@@ -713,14 +718,15 @@ if (!$result->isValid()) {
 }
 ```
 
-- `$s->validate($key, $value)` returns a `ValidationResult` with the value itself and its `issues`. It never coerces, fills defaults or strips keys.
+- `$s->validate($key, $value)` returns a `ValidationResult` with its `issues` and, when there are none, its `value`: what was checked. It never coerces, fills defaults or strips keys the schema allows.
+- The rules [read what people enter](https://featurevisor.com/docs/schemas/#read-what-people-enter) first, so an empty field counts as missing. `$result->value` is the value as they read it, without what the schema [leaves out](https://featurevisor.com/docs/schemas/#send-what-was-checked) and with text trimmed. A value they read as it is comes back as you gave it, an object from your request included. One they change comes back as arrays and lists, and the value you gave never changes.
 - `$s->isValid($key, $value)` returns a boolean.
-- `$s->parse($key, $value)` returns the value, or throws `Featurevisor\Schemas\ValidationException`, for a controller or a script that wants a value or a stop.
+- `$s->parse($key, $value)` returns that same value, or throws `Featurevisor\Schemas\ValidationException`, for a controller or a script that wants a value or a stop.
 - All three take a context as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/#read-the-context) a schema's rules read.
 - A validation runs as the schema's own evaluation, through every [module](#modules) phase, with `type` `schema` and the schema's `key`, and context a module adds reaches every condition, as it does for flags. Its `reason` is `valid`, `invalid` or `schema_not_found`, and its `details` are `valid`, the schema's `hash` and each issue by `path`, `code` and `mutation`, never a value or a message. The result is built from what `afterEvaluation` returns: `valid` passes the value, and `error`, or another reason with no issue to show, fails it closed with one `refineError`. A condition that cannot be answered, such as one reading a dependency cycle, fails the value closed too. Checks in code run after the evaluation.
 - `$s->keys()` lists the schemas the datafile has, and `$s->has($key)` says whether it has one.
 
-A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list.
+A value can be arrays, objects with public properties, `JsonSerializable` objects and backed enums, read as `json_encode` writes them. A list is an array, and any other PHP array an object. An empty array is an empty object where a schema wants one, since PHP decodes `{}` as `[]` with arrays, and that holds for [starting values](#start-a-form) and [form data](#read-form-data) too. `const` and `enum` compare an empty array as an empty list, so pass `new \stdClass()` for an empty object they list. What the package hands back, such as `$result->value`, `payload()` and `startingValues()`, is arrays, so an empty object comes back as `[]`.
 
 A key the datafile does not have fails closed, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `warn`, once per key and datafile revision. A field that a schema in the datafile lacks reports only its `schemaNotFound` issue. The instance keeps no handle for a key the datafile lacks.
 
@@ -730,22 +736,35 @@ Every issue has a `message`, a `path` of object keys and list indices, the `code
 
 Validation reports every issue it finds, so a form can mark every field at once. An issue about a field with a [title](https://featurevisor.com/docs/schemas/#title-the-fields) carries it in `params["title"]`, and one whose rule a [mutation](https://featurevisor.com/docs/schemas/#mutations) set names it in `mutation`.
 
-| Code                               | Raised when                                                           |
-| ---------------------------------- | --------------------------------------------------------------------- |
-| `type`                             | The value has another type                                            |
-| `const`, `enum`                    | The value is not one allowed                                          |
-| `minimum`, `maximum`               | A number is out of range                                              |
-| `minLength`, `maxLength`           | A string is too short or too long                                     |
-| `pattern`, `format`                | A string has the wrong shape                                          |
-| `minItems`, `maxItems`             | A list has too few or too many items                                  |
-| `uniqueItems`                      | A list repeats an item                                                |
-| `required`, `additionalProperties` | A key is missing, or there is one it does not allow                   |
-| `oneOf`                            | No branch matches, or more than one does                              |
-| `refine`                           | An `issues` entry matches, or a [check in code](#check-in-code) fails |
-| `refineError`                      | A check in code throws, or the schema itself cannot be applied        |
-| `schemaNotFound`                   | The datafile has no such schema or field                              |
+| Code                                         | Raised when                                                                    |
+| -------------------------------------------- | ------------------------------------------------------------------------------ |
+| `type`                                       | The value has another type                                                     |
+| `const`, `enum`                              | The value is not one allowed                                                   |
+| `minimum`, `maximum`                         | A number is out of range                                                       |
+| `exclusiveMinimum`, `exclusiveMaximum`       | A number is at or past a limit it must stay within                             |
+| `multipleOf`                                 | An integer is not a whole multiple                                             |
+| `minLength`, `maxLength`                     | A string is too short or too long                                              |
+| `pattern`, `format`                          | A string has the wrong shape                                                   |
+| `minItems`, `maxItems`                       | A list has too few or too many items                                           |
+| `uniqueItems`                                | A list repeats an item                                                         |
+| `required`, `additionalProperties`           | A key is missing, or there is one it does not allow                            |
+| `oneOf`                                      | No branch matches, or more than one does                                       |
+| `refine`                                     | An `issues` entry matches, or a [check in code](#check-in-code) fails          |
+| `refineError`                                | A check in code throws, a limit has no value, or the schema cannot be applied  |
+| `schemaNotFound`                             | The datafile has no such schema or field                                       |
+
+The three formats are `date`, such as `2026-12-24`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`. A `required` issue's path is the missing key's, and its params name the key that [brings it](https://featurevisor.com/docs/schemas/#require-keys-together) in `dependentOn`, when another does.
 
 `$result->flatten()` groups the messages by field, in the shape of Zod's `flattenError`, and serializes to JSON as `formErrors` and `fieldErrors`. `flatten()` on a `ValidationException` does the same, for an error response.
+
+Validation promises no order. `Schemas::orderIssues` sorts issues as people read the form, by a handle's fields in their [order](#read-annotations), for a summary at the top or for focusing the first field with one:
+
+```php
+$result = $signUp->validate($value);
+$first = Schemas::orderIssues($result->issues, $signUp)[0] ?? null;
+```
+
+It takes any issue with a `path`, as an object or as an array, so one your server answers with, under a code of its own, goes beside its field like the rest. Give it the handle `withInput` makes for the value when mutations bring some of the fields.
 
 ### Get a handle
 
@@ -766,8 +785,15 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 | `options()`, `fieldOptions()`, `option($value)` | Its choices, `fieldOptions()` by field path on an object, and one choice by value                                   |
 | `renderAs()`                                    | What its rules say the field renders as, such as `"select"`                                                         |
 | `annotations()`                                 | Its [annotations](#read-annotations)                                                                                |
-| `withInput($input)`                             | The same handle with an [input](#follow-the-values-typed-so-far)                                                    |
+| `startingValues($saved, $context)`              | The values [a form starts with](#start-a-form)                                                                      |
+| `fromFormData($data)`                           | A value read from [form data](#read-form-data)                                                                      |
+| `withInput($input, $context)`                   | The same handle with an [input](#follow-the-values-typed-so-far)                                                    |
+| `excluded()`                                    | Whether the field [does not apply](#leave-out-what-does-not-apply) now                                              |
+| `payload()`                                     | With an input, that input [as the rules read it](#leave-out-what-does-not-apply)                                    |
+| `progress()`                                    | The fields required now, and those [without a value](#show-what-is-left)                                           |
 | `reads()`                                       | The fields its rules' conditions read                                                                               |
+| `dependents($path)`                             | The fields to [validate again](#validate-again-at-the-right-time) when one changes                                  |
+| `version()`, `hash()`                           | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time), and the hash    |
 | `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                |
 | `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                 |
 
@@ -791,9 +817,11 @@ $constraints->attributes();
 
 - `required`, when the key is required, so an input left empty fails
 - `minLength` and `maxLength`, from the same rules on a string
-- `min` and `max`, from `minimum` and `maximum` on a number
-- `step` of 1, for an `integer`
+- `min` and `max`, from a number's limits, so an `integer` with `exclusiveMinimum` of 0 has a `min` of 1
+- `step`, for an `integer`: its `multipleOf`, or 1. A `number` has none, so write `step="any"` before the attributes
 - `multiple`, for a list, such as a multiple select
+
+An input left empty fails only some fields. A nullable field reads it as `null`, an unchecked box as `false` and a list with nothing chosen as `[]`, so those leave `required` out. `pattern` is left out too, since browsers compile patterns their own way, and validation still checks it.
 
 `options()` lists a field's choices in the order of its rules, each with what its [annotations](https://featurevisor.com/docs/schemas/#label-the-choices) say, and `option($value)` finds one, for showing a value saved earlier:
 
@@ -805,20 +833,40 @@ $country->option("nl")->title;   // "Netherlands"
 $country->option("fr");          // null
 ```
 
-A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `renderAs()` answers the switch every generic form writes, from the field's rules alone: `"text"`, `"date-time"`, `"version"`, `"number"`, `"boolean"`, `"select"`, `"multiselect"`, `"object"` or `"list"`. Your own annotation, such as `input: select`, still wins over it.
+A schema the datafile lacks has no constraints and no choices, so a form renders before its datafile arrives. `renderAs()` answers the switch every generic form writes, from the field's rules alone: `"text"`, `"date"`, `"date-time"`, `"version"`, `"number"`, `"boolean"`, `"select"`, `"multiselect"`, `"object"` or `"list"`. Your own annotation, such as `input: select`, still wins over it.
 
 ### Read annotations
 
-A handle's `annotations()` are its node's own, and `fields()` gives an object's fields in its `order`:
+A handle's `annotations()` are its node's own, and `fields()` gives an object's fields in its `order`. The three fields `order` lists come first, and the rest follow in name order:
 
 ```php
 $signUp->annotations()["title"]; // "Create your account"
 
 array_map(fn ($field) => $field->path(), $signUp->fields());
-// ["displayName", "email", "country"]
+// ["displayName", "email", "country", "accountType", "birthday", "invites", "newsletter", "taxId"]
 ```
 
 `default` is the value a form starts a field with, and a handle from `withInput` has the one a [mutation sets](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value). Fields an `order` annotation leaves out come after it, in name order by Unicode code point, as in every SDK. A field or schema the datafile lacks has no annotations. [Annotations](https://featurevisor.com/docs/schemas/#annotations) on Schemas writes them.
+
+### Start a form
+
+`startingValues()` gives the values a form starts with, each field's [`default`](https://featurevisor.com/docs/schemas/#start-a-field-with-a-value), and `startingValues($saved)` puts a saved record's own values over them:
+
+```php
+$signUp->startingValues();
+// ["country" => "nl"]
+
+$signUp->startingValues(["id" => 7, "displayName" => "Ada", "accountType" => null]);
+// ["displayName" => "Ada", "country" => "nl"]
+```
+
+- A key the schema does not have is left out, such as the record's `id`, since it would fail the whole form.
+- A field saved as `null` starts empty, never from its default, so nobody's cleared answer comes back.
+- No record, `null` and an empty array all start from the defaults, since PHP cannot tell a record that was never saved from one saved as `null`.
+- A default follows the [mutations](https://featurevisor.com/docs/schemas/#mutations) that match, in the context and for the values the form starts with. Pass an array of context second for another context.
+- `$signUp->field("invites[]")->startingValues()` is what a new row of a list starts with.
+
+It checks nothing and changes nothing you give it. Before the datafile has arrived it gives `[]`.
 
 ### Follow the values typed so far
 
@@ -835,6 +883,65 @@ $signUp->withInput($values)->field("taxId")->constraints()->required; // true
 ```
 
 Every member follows the input, at every depth. `reads()` lists the fields the conditions of a handle's mutations and issues read, so a form can validate again only when one of them changes.
+
+### Leave out what does not apply
+
+A field the schema [excludes](https://featurevisor.com/docs/schemas/#leave-out-what-does-not-apply) stays in `fields()`, so your form chooses whether to hide it or keep its place. `excluded()` says which, and `payload()` is the input as the rules read it. Once `signUp` leaves the tax ID out of a personal account:
+
+```php
+$view = $signUp->withInput([
+  "email" => "user-1@example.com",
+  "displayName" => "Ada",
+  "accountType" => "personal",
+  "taxId" => "NL123456789B01",
+]);
+
+$view->field("taxId")->excluded(); // true
+
+$view->payload();
+// ["email" => "user-1@example.com", "displayName" => "Ada", "accountType" => "personal"]
+```
+
+`payload()` also leaves out what is empty and trims what the schema trims, and the fields of a variant the input has not chosen. It validates nothing, so it suits a draft. Outside a view it is `null`.
+
+To send or store a value, use what `validate` or `parse` gives, which leaves out the same and passed every rule. Nothing checks an excluded field, and a request can hold anything in one, so never store the request itself.
+
+### Show what is left
+
+`progress()` lists every field required now, and those of them without a value, for "2 of 6 filled" or a list of what is missing. It follows the values, inside the objects and rows they hold, and validates nothing:
+
+```php
+$progress = $signUp->withInput(["accountType" => "business", "displayName" => "Ada"])->progress();
+
+$progress->required;
+// ["email", "displayName", "country", "accountType", "taxId"]
+
+$progress->missing;
+// ["email", "country", "taxId"]
+```
+
+Fields come in the order the rules ask for them, then by name, since no SDK can promise the order a datafile's maps were written in.
+
+### Validate again at the right time
+
+One field's change can make another wrong. `dependents($path)` gives the fields whose rules read a field, whether or not they match now, so a form validates those again and no others:
+
+```php
+$signUp->dependents("accountType"); // ["taxId"]
+$signUp->dependents("email");       // []
+```
+
+The rules can change while a worker or a form is open too. `version()` changes when the same value could validate otherwise: with a datafile that changes the schema, and with the context or the sticky values its rules read:
+
+```php
+$before = $signUp->version();
+
+$f->setDatafile($newDatafile);
+
+$signUp->version() === $before; // false, when the new datafile changes the schema
+```
+
+`hash()` is the hash the build wrote for the schema, or `null` when the datafile has none.
 
 ### Choose the messages
 
@@ -914,6 +1021,41 @@ $city->search("am");
 - `lookup` returns the choice for a value, `true` when it carries nothing more, or `null` when there is none. A handle's `lookup($value)` returns the schema's own choice first, then the source's.
 - Validation runs `lookup` as a [check in code](#check-in-code), after the schema's rules, only for a value that is there, and not while a field `reads` names has an issue. A value it cannot find has code `enum`, worded by `message`.
 
+### Read form data
+
+A form posted to a server arrives as text. Validation never coerces, so read it by the schema's types first. Give `fromFormData` the raw body of the request:
+
+```php
+$value = $signUp->fromFormData(file_get_contents("php://input"));
+$result = $signUp->validate($value);
+```
+
+PHP changes the names of a form before your code sees them. `$_POST` turns `address.city` into `address_city` and `items[0][name]` into nested arrays, so a name no longer reads as it was posted. The raw body keeps every name as the browser wrote it, and `fromFormData` reads them in the order they came. A list of `[name, value]` pairs works too, for names that come from somewhere else:
+
+```php
+$signUp->fromFormData([["displayName", "Ada"], ["accountType", "personal"]]);
+// ["displayName" => "Ada", "accountType" => "personal", "newsletter" => false]
+```
+
+Anything else, such as `$_POST` itself, throws an `InvalidArgumentException`. A body in `multipart/form-data` has no urlencoded form to read, so pass its fields as pairs.
+
+| Form data                                      | Value                                    |
+| ---------------------------------------------- | ---------------------------------------- |
+| Names such as `address.city` or `items.0.name` | Nested arrays                            |
+| `items[1][name]`, as PHP forms write them      | The same, read from the raw body         |
+| A name given several times, or `tags[]`        | A list, for a list field                 |
+| An empty string                                | Missing, or `null` for a nullable field  |
+| An `integer` or `number` field                 | The number its text spells, or the text  |
+| A number too large to hold, such as an ID      | The text, which the field's type refuses |
+| `on` or `true` in a `boolean` field            | `true`                                   |
+| `false`, or a box left unchecked               | `false`, as a checkbox sends nothing     |
+| A name the schema does not describe            | Left out, such as a submit button's      |
+| A required list with nothing chosen            | `[]`, as a multiple select sends nothing |
+| A row of objects with every input empty        | An empty row, so later rows keep their indices |
+| An index not below the number of entries       | Left out                                 |
+
+Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds, so a form of three entries that names `invites.5000.name` reads no such row, and one field cannot build a list of thousands.
+
 ### Validate on the server
 
 `parse` answers a request with a value or a `ValidationException`, whose `flatten()` gives the issues by field:
@@ -932,6 +1074,20 @@ Route::post("/sign-up", function (Request $request) use ($s) {
 });
 ```
 
+A form post reads the raw body first, and answers with what was checked:
+
+```php
+Route::post("/sign-up", function (Request $request) use ($signUp) {
+  $result = $signUp->validate($signUp->fromFormData($request->getContent()));
+
+  if (!$result->isValid()) {
+    return response()->json($result->flatten(), 422);
+  }
+
+  return createAccount($result->value);
+});
+```
+
 A rule changed in your project reaches the browser and the server at their next datafile, so the two never disagree.
 
 ### Listen for changes
@@ -946,7 +1102,9 @@ A datafile whose schema is unchanged calls nothing. `$s->close()` stops every li
 
 ### Patterns
 
-Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic. Validation follows at most 128 references inside one another, which limits how deep a value can nest through them, so a tree whose nodes each reference the tree's schema can be 128 levels deep. The node at the 129th fails closed with `refineError` and one `schema_reference_depth` diagnostic, whose message says the value is nested more than 128 references deep. A `type` the package does not know fails every value with a `type` issue. These error diagnostics, and `schema_not_found`, are reported once per datafile revision.
+Schema patterns are JavaScript regular expressions with the `u` flag, and they mean the same here: `^` and `$` are the start and end of the value, `\s` is JavaScript's whitespace, and `.` reads an emoji as one character, as lengths do. A pattern that does not compile with `u`, such as `[a-z\_]`, fails every value with one `schema_pattern_unsupported` diagnostic. A mutation whose operations cannot be applied fails the value with `refineError` and one `schema_mutation_error` diagnostic. Validation follows at most 128 references inside one another, which limits how deep a value can nest through them, so a tree whose nodes each reference the tree's schema can be 128 levels deep. The node at the 129th fails closed with `refineError` and one `schema_reference_depth` diagnostic, whose message says the value is nested more than 128 references deep. A `type` the package does not know fails every value with a `type` issue. A schema that uses a keyword, a `format` or a read this release does not know, because the datafile comes from a newer project, fails the values it applies to closed with a `refineError` and one `schema_keyword_unsupported` diagnostic. A limit or a choice read from an attribute or a variable that has no value fails the field with `schema_read_missing`, and one it cannot use with `schema_read_invalid`. These error diagnostics, and `schema_not_found`, are reported once per datafile revision.
+
+No schema or value can run a walk without end. A schema that comes back to itself where nothing is saved starts one level deep, and one that is a variant of itself fails closed at the same depth references do. Two values more than 1,024 levels deep are the same to `uniqueItems`.
 
 ## Close
 
