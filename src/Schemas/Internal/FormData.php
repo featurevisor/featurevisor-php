@@ -2,6 +2,9 @@
 
 namespace Featurevisor\Schemas\Internal;
 
+use Closure;
+use Featurevisor\Schemas\RenderAs;
+
 /**
  * Reads form data by a schema's types: names such as `address.city` or `items[0].name` nest, a name given
  * several times fills an array field, an empty string is absent, or null for a nullable field, numbers
@@ -228,15 +231,17 @@ final class FormData
      * Keeps the row of objects an empty input sits in, so a row whose inputs were all empty is still posted.
      *
      * @param array<int, PathStep> $steps
-     * @param mixed $node
+     * @param Closure(array<int, PathStep>): ?object $find
      */
-    private static function keepRow(\stdClass $root, array $steps, $node, Store $resolver): void
+    private static function keepRow(\stdClass $root, array $steps, Closure $find, Store $resolver): void
     {
         for ($end = count($steps) - 1; $end >= 0; $end--) {
             if ($steps[$end]->kind !== PathStep::INDEX) continue;
             $row = array_slice($steps, 0, $end + 1);
-            $located = Store::locate($resolver, $node, $row);
-            if ($located !== null && Derived::isObjectNode(Engine::resolveNode($located->node, $resolver))) {
+            $located = $find($row);
+            $rules = $located !== null ? Engine::resolveNode($located->node, $resolver) : null;
+            // A row that can be null is the object of its other branch.
+            if ($rules !== null && Derived::isObjectNode(Derived::nonNullBranch($rules, $resolver))) {
                 self::setAt($root, $row, new \stdClass(), true);
                 return;
             }
@@ -244,26 +249,45 @@ final class FormData
     }
 
     /**
-     * Settles a value read from a form by its schema. A row of objects no input named reads as `{}`, so
-     * every row keeps its index, while other lists close their gaps. An unchecked box reads as `false`,
-     * and a required list with nothing chosen as `[]`, since neither sends anything. That holds at
-     * every depth, so an object nothing was sent for holds them too, unless it is one of the objects
-     * around it, as in a schema that references itself. An optional one is filled only when that is all
-     * it requires, so one that needs a text field stays absent. `$above` names those objects: a schema
-     * by its hash, which a view's copies keep, and any other object by itself.
+     * The rules a node has for a value: with the mutations that match it applied, through references, the variant the
+     * value chooses and a nullable one's other branch, as validating walks them.
+     *
+     * @param mixed $node
+     * @param mixed $value
+     */
+    private static function rulesFor($node, $value, Store $resolver, Closure $adjust): ?\stdClass
+    {
+        $current = $adjust($node, $value);
+        for ($depth = 0; $depth <= Engine::MAX_REFERENCE_DEPTH; $depth++) {
+            if (!$current instanceof \stdClass) return null;
+            $next = is_string($current->schema ?? null)
+                ? Engine::referenceOf($current, $resolver)
+                : (Variants::variantFor($current, $value, $resolver) ?? Derived::nullableOf($current, $resolver, $value));
+            if ($next === null) return $current;
+            $current = $adjust($next, $value);
+        }
+        return null;
+    }
+
+    /**
+     * Settles a value read from a form by its schema. An unchecked box reads as `false`, and a required list with
+     * nothing chosen as `[]`, since neither sends anything. That holds at every depth, so a required object nothing
+     * was sent for holds them too, unless it is one of the objects around it, as in a schema that references itself.
+     * An optional object nothing was sent for stays absent, whatever it requires, as a form that never touched it
+     * leaves it. `$above` names those objects: a schema by its hash, which a view's copies keep, and any other object
+     * by itself.
      *
      * @param mixed $node
      * @param mixed $value
      * @param array<int, mixed> $above
      * @return mixed
      */
-    private static function settle($node, $value, Store $resolver, array $above = [], bool $filling = false)
+    private static function settle($node, $value, Store $resolver, Closure $adjust, array $above = [], bool $filling = false)
     {
-        $resolved = Engine::resolveNode($node, $resolver, $value);
-        $rules = $resolved === null ? null : Derived::nonNullBranch($resolved, $resolver, $value);
+        $rules = self::rulesFor($node, $value, $resolver, $adjust);
         if (is_array($value)) {
             $items = $rules !== null && Values::get($rules, 'type') === 'array' ? Values::get($rules, 'items') : null;
-            return array_map(fn($row) => self::settle($items, $row, $resolver, $above), $value);
+            return array_map(fn($row) => self::settle($items, $row, $resolver, $adjust, $above), $value);
         }
         $self = $rules === null ? null : (Values::get($rules, 'hash') ?? $rules);
         if (!$value instanceof \stdClass || $rules === null || ($filling && in_array($self, $above, true))) return $value;
@@ -274,45 +298,110 @@ final class FormData
         $required = Values::isList($required) ? $required : [];
         foreach (Values::keys($value) as $key) {
             $child = Values::has($properties, $key) ? $properties->{$key} : Values::get($rules, 'additionalProperties');
-            $value->{$key} = self::settle($child, $value->{$key}, $resolver, $inside);
+            $value->{$key} = self::settle($child, $value->{$key}, $resolver, $adjust, $inside);
         }
         foreach (get_object_vars($properties) as $key => $field) {
             $key = (string) $key;
             if (Values::has($value, $key)) continue;
             $type = self::fieldType($field, $resolver);
-            if ($type === 'boolean') {
+            // Only a box reads unticked as false. A yes or no question nobody answered is missing.
+            if (Derived::renderAs($field, $resolver) === RenderAs::BOOLEAN) {
                 $value->{$key} = false;
             } elseif ($type === 'array' && in_array($key, $required, true)) {
                 $value->{$key} = [];
-            } elseif ($type === 'object') {
-                $filled = self::settle($field, new \stdClass(), $resolver, $inside, true);
-                // An optional object is filled only when what it fills in is all it needs, so one with a
-                // required text field nobody sent stays absent rather than failing.
-                $resolvedField = Engine::resolveNode($field, $resolver);
-                $needs = $resolvedField === null ? null : Values::get(Derived::nonNullBranch($resolvedField, $resolver), 'required');
-                $complete = true;
-                foreach (Values::isList($needs) ? $needs : [] as $name) {
-                    if (!Values::has($filled, (string) $name)) $complete = false;
-                }
-                if ($filled instanceof \stdClass && get_object_vars($filled) !== []
-                    && (in_array($key, $required, true) || !Values::isList($needs) || $complete)) {
-                    $value->{$key} = $filled;
-                }
+            } elseif ($type === 'object' && in_array($key, $required, true)) {
+                $filled = self::settle($field, new \stdClass(), $resolver, $adjust, $inside, true);
+                if ($filled instanceof \stdClass && get_object_vars($filled) !== []) $value->{$key} = $filled;
             }
         }
         return $value;
     }
 
     /**
-     * Reads names and texts, in the order a browser posts them, by the types of the schema.
+     * Where each row a reading kept sits once its list is numbered from 0, by the index it was posted under, so the
+     * next reading finds each row's value.
+     *
+     * @param mixed $value
+     * @return array<string, mixed>|null
+     */
+    private static function placesOf($value): ?array
+    {
+        if ($value instanceof Rows) {
+            $order = [];
+            $at = [];
+            ksort($value->byIndex);
+            foreach ($value->byIndex as $index => $row) {
+                $order[] = $index;
+                $inner = self::placesOf($row);
+                if ($inner !== null) $at[$index] = $inner;
+            }
+            return ['rows' => ['order' => $order, 'at' => $at]];
+        }
+        if (!$value instanceof \stdClass) return null;
+        $keys = [];
+        foreach (get_object_vars($value) as $key => $item) {
+            $inner = self::placesOf($item);
+            if ($inner !== null) $keys[(string) $key] = $inner;
+        }
+        return $keys === [] ? null : ['keys' => $keys];
+    }
+
+    /**
+     * A name's steps with each index as the place its row has in the last reading, whose rows are numbered from 0, so
+     * the row's value is found. A row the last reading did not keep has no value, and reads as any row does.
+     *
+     * @param array<int, PathStep> $steps
+     * @param array<string, mixed>|null $places
+     * @return array<int, PathStep>
+     */
+    private static function placedSteps(array $steps, ?array $places): array
+    {
+        $at = $places;
+        $placed = [];
+        foreach ($steps as $step) {
+            if ($step->kind === PathStep::KEY) {
+                $at = $at !== null && isset($at['keys']) ? ($at['keys'][(string) $step->key] ?? null) : null;
+                $placed[] = $step;
+                continue;
+            }
+            if ($step->kind !== PathStep::INDEX) {
+                $at = null;
+                $placed[] = $step;
+                continue;
+            }
+            $rows = $at['rows'] ?? null;
+            $position = $rows !== null ? array_search($step->index, $rows['order'], true) : false;
+            $at = $rows !== null ? ($rows['at'][$step->index] ?? null) : null;
+            if ($position === false) $placed[] = new PathStep(PathStep::ITEMS);
+            else $placed[] = $position === $step->index ? $step : new PathStep(PathStep::INDEX, null, $position);
+        }
+        return $placed;
+    }
+
+    /**
+     * Reads names and texts, in the order a browser posts them, by the types of the schema. Each name is found as
+     * validating walks to it: every row and open value under the mutations its own value brings, and a variant's field
+     * by the variant the value chooses.
      *
      * @param mixed $node
      * @param array<int, array{0: string, 1: string}> $entries
-     * @return mixed
+     * @param array{value: mixed, adjust: Closure, rows?: array<string, mixed>|null, read?: callable|null} $walk The last reading and how to find fields under it.
+     * @return array{value: mixed, rows: array<string, mixed>|null}
      */
-    public static function read($node, array $entries, Store $resolver)
+    public static function read($node, array $entries, Store $resolver, array $walk)
     {
         $result = new \stdClass();
+        $adjust = $walk['adjust'];
+        $rows = $walk['rows'] ?? null;
+        $read = $walk['read'] ?? null;
+        $follow = new Walk($walk['value'], 0, $adjust);
+        $find = static function (array $steps) use ($resolver, $node, $rows, $follow, $read): ?object {
+            $found = Store::locate($resolver, $node, self::placedSteps($steps, $rows), [], [], $follow);
+            if ($found !== null && $read !== null && $found->node instanceof \stdClass && Keywords::readKeywords($found->node) !== []) {
+                $found->node = Keywords::describeNode($found->node, $read, $found->around);
+            }
+            return $found;
+        };
         foreach ($entries as [$name, $raw]) {
             $steps = Paths::parse($name);
             // A name takes at most 256 steps, a key that starts with NUL is one nothing can hold, and none reaches a prototype.
@@ -320,7 +409,7 @@ final class FormData
             foreach ($steps as $step) {
                 if ($step->kind === PathStep::KEY && ($step->key === '__proto__' || $step->key === 'prototype' || $step->key === 'constructor' || ($step->key !== '' && $step->key[0] === "\0"))) continue 2;
             }
-            $field = Store::locate($resolver, $node, $steps);
+            $field = $find($steps);
             if ($field === null) continue;
 
             if ($raw === '') {
@@ -329,7 +418,7 @@ final class FormData
                 if (Derived::takesNull($field->node, $resolver) && self::fieldType($field->node, $resolver) !== 'array') self::setAt($result, $steps, null);
                 // A list's item is a value, so an empty one keeps its place.
                 elseif ($last->kind === PathStep::INDEX && !Derived::isObjectNode(Engine::resolveNode($field->node, $resolver))) self::setAt($result, $steps, '');
-                else self::keepRow($result, $steps, $node, $resolver);
+                else self::keepRow($result, $steps, $find, $resolver);
                 continue;
             }
 
@@ -337,11 +426,12 @@ final class FormData
             // A name given several times, or written tags[], fills an array field.
             if ($resolved !== null && Values::get($resolved, 'type') === 'array' && $steps[count($steps) - 1]->kind !== PathStep::ITEMS) {
                 $steps[] = new PathStep(PathStep::ITEMS);
-                $field = Store::locate($resolver, $node, $steps);
+                $field = $find($steps);
                 if ($field === null) continue;
             }
             self::setAt($result, $steps, self::readText($raw, self::fieldType($field->node, $resolver)));
         }
-        return self::settle($node, self::finish($result), $resolver);
+        $places = self::placesOf($result);
+        return ['value' => self::settle($node, self::finish($result), $resolver, $adjust), 'rows' => $places];
     }
 }

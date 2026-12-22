@@ -111,10 +111,10 @@ final class Views
         });
     }
 
-    /** Whether a schema has mutations at any depth, through references too, which a form read once may bring fields for. */
-    public static function holdsMutations($node, Store $resolver): bool
+    /** Whether a schema has mutations or variants at any depth, through references too, so how its form data reads depends on what was read. */
+    public static function readsFormAgain($node, Store $resolver): bool
     {
-        return self::someNode($node, $resolver, static fn(\stdClass $each): bool => Engine::hasMutations($each));
+        return self::someNode($node, $resolver, static fn(\stdClass $each): bool => Engine::hasMutations($each) || Variants::of($each, $resolver) !== null);
     }
 
     /**
@@ -574,17 +574,28 @@ final class Views
         return true;
     }
 
-    /** A field path joined as readsOf writes them: dots between keys. */
-    private static function joinRead(string $at, string $path): string
+    /**
+     * A dot path, as conditions and entries write the fields they read, from a node's path, written as `field` takes
+     * paths, a key quoted where a path would read it otherwise.
+     */
+    private static function joinDots(string $at, string $path): string
     {
-        return $at === '' ? $path : $at.'.'.$path;
+        if ($path === '') return $at;
+        foreach (explode('.', $path) as $key) $at = Paths::joinKey($at, $key);
+        return $at;
+    }
+
+    /** The path of a node's child, as childrenOf names it: a key, its items or its values, or a branch at its own. */
+    private static function childPath(string $at, ?string $name, ?string $many): string
+    {
+        return $name !== null ? Paths::joinKey($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? Paths::joinPaths($at, '*') : $at));
     }
 
     /** A path relative to a node, which may be the node's own or start at its items, joined to the node's. */
     private static function placed(string $at, string $path): string
     {
         if ($path === '') return $at;
-        return $path[0] === '[' ? $at.$path : self::joinRead($at, $path);
+        return Paths::joinPaths($at, $path);
     }
 
     /**
@@ -608,7 +619,7 @@ final class Views
             if ($owner !== null) {
                 foreach (Keywords::readKeywords($current) as $keyword) {
                     Keywords::inputsOfSource($current->{$keyword}, static function (string $path) use ($add, $owner): void {
-                        $add(self::joinRead($owner, $path));
+                        $add(self::joinDots($owner, $path));
                     });
                 }
             }
@@ -617,7 +628,7 @@ final class Views
                 if (!Values::isList($entries)) continue;
                 foreach ($entries as $entry) {
                     Engine::inputsOf($entry instanceof \stdClass ? Values::get($entry, 'conditions') : null, static function (string $path) use ($add, $at): void {
-                        $add(self::joinRead($at, $path));
+                        $add(self::joinDots($at, $path));
                     });
                 }
             }
@@ -628,18 +639,18 @@ final class Views
             }
             // What tells variants apart is read, to know which fields there are.
             $variants = Variants::of($current, $resolver);
-            if ($variants !== null) $add(self::joinRead($at, $variants['key']));
+            if ($variants !== null) $add(Paths::joinKey($at, $variants['key']));
             // A key that brings others is read, to know whether they are required.
             $dependent = Values::get($current, 'dependentRequired');
             if ($dependent instanceof \stdClass) {
-                foreach (Values::keys($dependent) as $trigger) $add(self::joinRead($at, $trigger));
+                foreach (Values::keys($dependent) as $trigger) $add(Paths::joinKey($at, $trigger));
             }
             $key = Values::get($current, 'schema');
             if (is_string($key) && !in_array($key, $seen, true)) $visit(Engine::referenceOf($current, $resolver), $at, [...$seen, $key], $owner);
             foreach (self::childrenOf($current) as [$child, $name, $many]) {
                 $visit(
                     $child,
-                    $name !== null ? self::joinRead($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? self::joinRead($at, $many) : $at)),
+                    self::childPath($at, $name, $many),
                     $seen,
                     $name !== null || $many === '*' ? $at : $owner
                 );
@@ -674,7 +685,7 @@ final class Views
             $before = Engine::followNode($before, $resolver);
             if ($path[$index] === 'properties' && is_string($next)) {
                 $owner = $at;
-                $at = self::placed($at, $next);
+                $at = Paths::joinKey($at, $next);
                 $before = Values::get(Values::get($before, 'properties'), $next);
                 $index += 2;
             } elseif ($path[$index] === 'items') {
@@ -775,7 +786,7 @@ final class Views
                     }
                 }
             }
-            return array_map(static fn(string $name): string => self::placed($at, $name), $names);
+            return array_map(static fn(string $name): string => Paths::joinKey($at, $name), $names);
         }
         return $at !== '' ? [$at] : [];
     }
@@ -807,7 +818,7 @@ final class Views
             if ($owner !== null) {
                 foreach (Keywords::readKeywords($current) as $keyword) {
                     Keywords::inputsOfSource($current->{$keyword}, static function (string $path) use ($add, $owner, $at): void {
-                        $add(self::joinRead($owner, $path), $at);
+                        $add(self::joinDots($owner, $path), $at);
                     });
                 }
             }
@@ -826,8 +837,8 @@ final class Views
                 $excludes = $written['rest'] === [] || Values::has($written['part'], 'excluded');
                 Engine::inputsOf(Values::get($write['mutation'], 'conditions'), static function (string $path) use ($fields, $add, $at, $excludes, &$hides): void {
                     foreach ($fields as $field) {
-                        $add(self::joinRead($at, $path), self::placed($at, $field));
-                        if ($excludes) $hides[] = ['by' => self::joinRead($at, $path), 'field' => self::placed($at, $field)];
+                        $add(self::joinDots($at, $path), self::placed($at, $field));
+                        if ($excludes) $hides[] = ['by' => self::joinDots($at, $path), 'field' => self::placed($at, $field)];
                     }
                 });
                 // What it writes reads once the mutation matches, as what the node holds does.
@@ -838,16 +849,16 @@ final class Views
                 foreach ($issues as $entry) {
                     if (!$entry instanceof \stdClass) continue;
                     $path = Values::get($entry, 'path');
-                    $target = is_string($path) ? self::joinRead($at, $path) : $at;
+                    $target = is_string($path) ? self::joinDots($at, $path) : $at;
                     $reads = [];
                     Engine::inputsOf(Values::get($entry, 'conditions'), static function (string $read) use (&$reads, $at): void {
-                        $reads[] = self::joinRead($at, $read);
+                        $reads[] = self::joinDots($at, $read);
                     });
                     $params = Values::get($entry, 'params');
                     if ($params instanceof \stdClass) {
                         foreach (get_object_vars($params) as $param) {
                             Keywords::inputsOfSource($param, static function (string $read) use (&$reads, $at): void {
-                                $reads[] = self::joinRead($at, $read);
+                                $reads[] = self::joinDots($at, $read);
                             });
                         }
                     }
@@ -857,11 +868,11 @@ final class Views
             // Choosing another variant takes away the fields of the one before.
             $variants = Variants::of($current, $resolver);
             if ($variants !== null) {
-                $by = self::joinRead($at, $variants['key']);
+                $by = Paths::joinKey($at, $variants['key']);
                 foreach ($variants['branches'] as $branch) {
                     foreach (Values::keys(Values::get($branch['node'], 'properties')) as $name) {
-                        $add($by, self::joinRead($at, $name));
-                        if ($name !== $variants['key']) $hides[] = ['by' => $by, 'field' => self::joinRead($at, $name)];
+                        $add($by, Paths::joinKey($at, $name));
+                        if ($name !== $variants['key']) $hides[] = ['by' => $by, 'field' => Paths::joinKey($at, $name)];
                     }
                 }
             }
@@ -870,7 +881,7 @@ final class Views
                 foreach (get_object_vars($dependent) as $trigger => $brings) {
                     $names = [];
                     self::namesIn($brings, $names);
-                    foreach ($names as $name) $add(self::joinRead($at, (string) $trigger), self::joinRead($at, $name));
+                    foreach ($names as $name) $add(Paths::joinKey($at, (string) $trigger), Paths::joinKey($at, $name));
                 }
             }
             $key = Values::get($current, 'schema');
@@ -878,7 +889,7 @@ final class Views
             foreach (self::childrenOf($current) as [$child, $name, $many]) {
                 $visit(
                     $child,
-                    $name !== null ? self::joinRead($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? self::joinRead($at, $many) : $at)),
+                    self::childPath($at, $name, $many),
                     $seen,
                     $name !== null || $many === '*' ? $at : $owner
                 );
@@ -907,7 +918,7 @@ final class Views
             }
             return $found;
         };
-        $pathOf = static fn(string $at, ?string $name, ?string $many): string => $name !== null ? self::joinRead($at, $name) : ($many === '[]' ? $at.'[]' : ($many !== null ? self::joinRead($at, $many) : $at));
+        $pathOf = static fn(string $at, ?string $name, ?string $many): string => self::childPath($at, $name, $many);
         $inside = static function ($current, string $at, array $seen, array &$found) use (&$inside, $pathOf, $resolver): void {
             if (!$current instanceof \stdClass) return;
             $key = Values::get($current, 'schema');
@@ -931,7 +942,7 @@ final class Views
             foreach (self::childrenOf($current) as [$child, $name, $many]) {
                 $path = $pathOf($at, $name, $many);
                 if ($name !== null && $holdsObject($child)) {
-                    $fields = array_map(static fn(string $field): string => self::joinRead($path, $field), $ownFields($child, $seen));
+                    $fields = array_map(static fn(string $field): string => Paths::joinKey($path, $field), $ownFields($child, $seen));
                     $found = [];
                     $inside($child, $path, $seen, $found);
                     foreach ($found as $read) {
@@ -968,7 +979,7 @@ final class Views
                 $by = $hide['by'];
                 $field = $hide['field'];
                 foreach (array_map('strval', array_keys($index)) as $read) {
-                    if ($read === $field || str_starts_with($read, $field.'.') || str_starts_with($read, $field.'[]')) {
+                    if ($read === $field || str_starts_with($read, $field.'.') || str_starts_with($read, $field.'[')) {
                         foreach ($index[$read] as $target) $add($by, $target);
                     }
                 }
@@ -989,9 +1000,9 @@ final class Views
         $indexes = [];
         foreach ($steps as $step) {
             if ($step->kind === PathStep::KEY) {
-                $path = self::joinRead($path, (string) $step->key);
+                $path = Paths::joinKey($path, (string) $step->key);
             } elseif ($step->kind === PathStep::VALUES) {
-                $path = self::joinRead($path, '*');
+                $path = Paths::joinPaths($path, '*');
             } else {
                 $path .= '[]';
                 if ($step->kind === PathStep::INDEX) $indexes[] = (int) $step->index;
@@ -1009,17 +1020,28 @@ final class Views
      */
     public static function placeIndexes(string $dependent, string $changed, array $indexes): string
     {
-        $parts = explode('[]', $dependent);
-        $changedParts = explode('[]', $changed);
-        $out = $parts[0];
-        for ($list = 1; $list < count($parts); $list++) {
+        $steps = Paths::parse($dependent);
+        $changedSteps = Paths::parse($changed);
+        $same = static fn(PathStep $step, ?PathStep $other): bool => $other !== null && $step->kind === $other->kind && ($step->kind !== PathStep::KEY || $step->key === $other->key);
+        $list = 0;
+        $unshared = false;
+        $placed = [];
+        foreach ($steps as $at => $step) {
+            if ($step->kind !== PathStep::ITEMS || $unshared) {
+                $placed[] = $step;
+                continue;
+            }
             // The same list in both, reached by the same fields, and an index the change names.
-            $shared = $list - 1 < count($indexes)
-                && implode('[]', array_slice($parts, 0, $list)) === implode('[]', array_slice($changedParts, 0, $list));
-            if (!$shared) return $out.'[]'.implode('[]', array_slice($parts, $list));
-            $out = ($out !== '' ? $out.'.' : '').$indexes[$list - 1].$parts[$list];
+            $shared = $list < count($indexes);
+            for ($index = 0; $shared && $index <= $at; $index++) $shared = $same($steps[$index], $changedSteps[$index] ?? null);
+            if (!$shared) {
+                $unshared = true;
+                $placed[] = $step;
+                continue;
+            }
+            $placed[] = new PathStep(PathStep::INDEX, null, $indexes[$list++]);
         }
-        return $out;
+        return Paths::format($placed);
     }
 
     /**
@@ -1065,11 +1087,11 @@ final class Views
         return $offered($value);
     }
 
-    public static function progressOf($node, $value, Closure $adjust, Store $resolver): array
+    public static function progressOf($node, $value, Closure $adjust, Store $resolver, ?callable $read = null): array
     {
         $required = [];
         $missing = [];
-        $visit = static function ($current, string $at, $value, array $seen) use (&$visit, &$required, &$missing, $adjust, $resolver): void {
+        $visit = static function ($current, string $at, $value, array $seen) use (&$visit, &$required, &$missing, $adjust, $resolver, $read): void {
             $resolved = $adjust($current, $value);
             $followed = $seen;
             while ($resolved instanceof \stdClass && is_string(Values::get($resolved, 'schema'))) {
@@ -1091,7 +1113,7 @@ final class Views
             if (is_array($value)) {
                 $items = Values::get($resolved, 'items');
                 if ($items === null || !Values::isList($value)) return;
-                foreach ($value as $index => $item) $visit($items, self::joinRead($at, (string) $index), $item, $followed);
+                foreach ($value as $index => $item) $visit($items, Paths::joinPaths($at, (string) $index), $item, $followed);
                 return;
             }
             if (!$value instanceof \stdClass) return;
@@ -1103,10 +1125,12 @@ final class Views
                 $field = Values::get($properties, $name);
                 // An object is no field to fill: its own required fields are, below.
                 if (Values::get($field, 'excluded') === true || self::holdsObject($field, $resolver)) continue;
-                $path = self::joinRead($at, $name);
+                $path = Paths::joinKey($at, $name);
                 $required[] = $path;
                 // A field with nothing, an empty list, or a value that is no longer one of its choices is missing.
-                if (!property_exists($value, $name) || $value->{$name} === [] || !self::isChoice($field, $value->{$name}, $resolver)) $missing[] = $path;
+                // The choices it has now, such as those a lookup by another field gives.
+                $choices = $read !== null && $field instanceof \stdClass && Keywords::readKeywords($field) !== [] ? Keywords::describeNode($field, $read, $value) : $field;
+                if (!property_exists($value, $name) || $value->{$name} === [] || !self::isChoice($choices, $value->{$name}, $resolver)) $missing[] = $path;
             }
             if ($properties !== null) {
                 // In name order, which every SDK can follow whatever its maps keep. A required object nothing was
@@ -1116,9 +1140,9 @@ final class Views
                 foreach ($names as $name) {
                     $field = $properties->{$name};
                     if (property_exists($value, $name)) {
-                        $visit($field, self::joinRead($at, $name), $value->{$name}, $followed);
+                        $visit($field, Paths::joinKey($at, $name), $value->{$name}, $followed);
                     } elseif (array_key_exists($name, $keys) && Values::get($field, 'excluded') !== true && self::holdsObject($field, $resolver)) {
-                        $visit($field, self::joinRead($at, $name), new \stdClass(), $followed);
+                        $visit($field, Paths::joinKey($at, $name), new \stdClass(), $followed);
                     }
                 }
             }

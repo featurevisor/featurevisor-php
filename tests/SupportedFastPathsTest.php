@@ -148,13 +148,13 @@ final class SupportedFastPathsTest extends TestCase
         }
         foreach (['and', 'or', 'not'] as $group) {
             if (!array_key_exists($group, $conditions)) continue;
-            foreach ($conditions as $key => $_) if ($key !== $group) return 'key '.$key;
+            foreach (self::keysOf($conditions) as $key) if ($key !== $group) return 'key '.$key;
             return self::reference($conditions[$group], $readers);
         }
         foreach (['variable', 'feature', 'attribute'] as $kind) {
             if (array_key_exists($kind, $conditions)) return self::referenceLeaf($conditions, self::KEYS[$kind], null, $readers);
         }
-        return 'comparison '.implode(',', array_keys($conditions));
+        return 'comparison '.implode(',', self::keysOf($conditions));
     }
 
     /**
@@ -164,7 +164,7 @@ final class SupportedFastPathsTest extends TestCase
      */
     private static function referenceLeaf(array $leaf, array $known, ?string $own, ?array $readers): ?string
     {
-        foreach ($leaf as $key => $_) {
+        foreach (self::keysOf($leaf) as $key) {
             if (!in_array($key, $known, true) && $key !== $own) return 'key '.$key;
         }
         $operator = $leaf['operator'] ?? null;
@@ -193,6 +193,19 @@ final class SupportedFastPathsTest extends TestCase
             if ($key !== $source && !in_array($key, self::SOURCES[$source] ?? [], true)) $known = false;
         }
         if ($source === 'feature' && !is_string($from['variable'] ?? null)) $known = false;
-        return $known ? null : 'valueFrom '.implode(',', array_keys($from));
+        return $known ? null : 'valueFrom '.implode(',', self::keysOf($from));
+    }
+
+    /**
+     * A record's keys in order of code points, as every SDK words a construct.
+     *
+     * @param array<int|string, mixed> $record
+     * @return array<int, string>
+     */
+    private static function keysOf(array $record): array
+    {
+        $keys = array_map('strval', array_keys($record));
+        sort($keys, SORT_STRING);
+        return $keys;
     }
 }

@@ -566,9 +566,12 @@ function schemaConstraintsAt(\Featurevisor\Schemas\SchemaHandle $view, $path): a
     if ($path === []) return $view->renderAs() === 'object' ? [] : $named($view->constraints());
     $last = $path[count($path) - 1];
     if (is_int($last)) return [];
-    $parent = count($path) > 1 ? $view->field(implode('.', array_slice($path, 0, -1))) : $view;
+    // Each step is reached by its key or its index, never by joining the path with dots.
+    $parent = $view;
+    foreach (array_slice($path, 0, -1) as $part) $parent = $parent->field(is_int($part) ? $part : \Featurevisor\Schemas\Internal\Paths::joinKey('', (string) $part));
     $byKey = $parent->renderAs() === 'object' ? $parent->fieldConstraints() : [];
-    return isset($byKey[$last]) ? $named($byKey[$last]) : [];
+    $key = \Featurevisor\Schemas\Internal\Paths::joinKey('', (string) $last);
+    return isset($byKey[$key]) ? $named($byKey[$key]) : [];
 }
 
 /**
@@ -586,7 +589,7 @@ function schemaExcludedWalk(\Featurevisor\Schemas\SchemaHandle $handle, $value, 
         if ($handle->renderAs() !== 'list') return;
         foreach ($value as $index => $row) {
             if ($row === null) continue;
-            schemaExcludedWalk($handle->field((string) $index), $row, [...$path, $index], $found);
+            schemaExcludedWalk($handle->field((int) $index), $row, [...$path, $index], $found);
         }
         return;
     }
@@ -595,7 +598,8 @@ function schemaExcludedWalk(\Featurevisor\Schemas\SchemaHandle $handle, $value, 
         if (!in_array((string) $key, $names, true)) $names[] = (string) $key;
     }
     foreach ($names as $name) {
-        $child = $handle->field($name);
+        // A key is reached as a path writes it, quoted where it would read otherwise, never by joining with dots.
+        $child = $handle->field(\Featurevisor\Schemas\Internal\Paths::joinKey('', $name));
         if ($child->excluded()) {
             $found[] = [...$path, $name];
             continue;
@@ -1080,7 +1084,9 @@ function executeTestAssertion(array $test, array $assertion, array $datafiles, a
     $assertionIndex = (int) ($assertion['_case']['assertionIndex'] ?? 0);
     $pathBase = $type === 'scenario' ? [] : ['assertions', $assertionIndex];
     // A spec lint refuses fails every case with one error for each refusal, before anything is built, read or evaluated.
-    $refusal = $test['_test']['refusal'] ?? null;
+    // The refusals of the case itself, or the spec's when the case has none, as in a listing from before the field.
+    $refusal = $assertion['_case']['refusal'] ?? null;
+    if (!is_array($refusal) || count($refusal) === 0) $refusal = $test['_test']['refusal'] ?? null;
     if (is_array($refusal) && count($refusal) > 0) {
         $source = (string) ($test['_test']['source'] ?? '');
         $errors = array_map(static function ($entry) use ($source): array {

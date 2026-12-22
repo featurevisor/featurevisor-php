@@ -462,4 +462,92 @@ final class SchemasConformanceTest extends TestCase
             self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($result->issues), json_encode($case));
         }
     }
+
+    public function testPathsAreWrittenQuotedWhereAKeyWouldReadOtherwise(): void
+    {
+        $expected = self::builtDatafile();
+        $schemas = self::schemasFor((string) json_encode($expected->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION));
+        foreach ($expected->paths as $case) {
+            $handle = $schemas->get($case->schema)->field($case->field);
+            self::assertSame($case->path, $handle->path(), $case->field);
+            self::assertSame($case->name, $handle->name(), $case->field);
+        }
+    }
+
+    /** @return array<string, mixed> */
+    private static function describedField(SchemaHandle $handle): array
+    {
+        $constraints = static fn(FieldConstraints $value): array => json_decode((string) json_encode($value), true);
+        $object = $handle->renderAs() === 'object';
+        $reads = $handle->reads();
+        $dependents = [];
+        foreach ($reads as $read) $dependents[$read] = $handle->dependents($read);
+        return [
+            'path' => $handle->path(),
+            'renderAs' => $handle->renderAs(),
+            'constraints' => $object ? array_map($constraints, $handle->fieldConstraints()) : $constraints($handle->constraints()),
+            'annotations' => $handle->annotations(),
+            'reads' => $reads,
+            'dependents' => $dependents,
+            'progress' => json_decode((string) json_encode($handle->progress()), true),
+        ];
+    }
+
+    public function testReadingAndDescribingByTheValueAsJavaScriptDoes(): void
+    {
+        $section = self::builtDatafile()->byValue;
+        $datafile = (string) json_encode($section->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION);
+        foreach ($section->forms as $case) {
+            $handle = self::schemasFor($datafile)->get($case->schema);
+            if (property_exists($case, 'input')) $handle = $handle->withInput(json_decode((string) json_encode($case->input), true));
+            $read = $handle->fromFormData($case->body);
+            self::assertSame(self::canonical($case->value), self::canonical($read), $case->schema.' '.$case->body);
+            self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($handle->validate($read)->issues), $case->schema.' '.$case->body.': issues');
+        }
+        foreach ($section->fields as $case) {
+            $context = (array) json_decode((string) json_encode($case->context), true);
+            $handle = self::schemasFor($datafile, $context)->get($case->schema);
+            if (property_exists($case, 'input')) $handle = $handle->withInput(json_decode((string) json_encode($case->input), true));
+            if ($case->field !== '') $handle = $handle->field($case->field);
+            $label = $case->schema.' '.$case->field;
+            $found = self::describedField($handle);
+            self::assertSame($case->path, $found['path'], $label.': path');
+            self::assertSame($case->renderAs, $found['renderAs'], $label.': renderAs');
+            self::assertSame(self::canonical(self::loose($case->constraints)), self::canonical(self::loose($found['constraints'])), $label.': constraints');
+            self::assertSame(self::canonical(self::loose($case->annotations)), self::canonical(self::loose($found['annotations'])), $label.': annotations');
+            self::assertSame($case->reads, $found['reads'], $label.': reads');
+            self::assertSame(self::canonical(self::loose($case->dependents)), self::canonical(self::loose($found['dependents'])), $label.': dependents');
+            self::assertSame(self::canonical($case->progress), self::canonical($found['progress']), $label.': progress');
+            if (property_exists($case, 'value')) {
+                $result = $handle->validate(json_decode((string) json_encode($case->value), true));
+                self::assertSame(self::sortedIssues($case->issues), self::sortedIssues($result->issues), $label.': issues');
+            }
+        }
+        foreach ($section->starts as $case) {
+            $handle = self::schemasFor($datafile)->get($case->schema);
+            // As objects, since an empty PHP array is a list.
+            $saved = json_decode((string) json_encode($case->saved));
+            self::assertSame(self::canonical($case->startingValues), self::canonical($handle->startingValues($saved)), $case->schema.' '.json_encode($case->saved));
+        }
+    }
+
+    public function testADatafileThatKeepsItsRevisionChangesVersionAndAnswers(): void
+    {
+        $section = self::builtDatafile()->keptRevision;
+        $context = (array) json_decode((string) json_encode($section->context), true);
+        $f = Featurevisor::createFeaturevisor([
+            'datafile' => (string) json_encode($section->steps[0]->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION),
+            'context' => $context, 'logLevel' => 'fatal',
+        ]);
+        $handle = Schemas::create($f)->get($section->schema);
+        $version = $handle->version();
+        foreach ($section->steps as $step) {
+            $f->setDatafile((string) json_encode($step->datafile, JSON_THROW_ON_ERROR | JSON_PRESERVE_ZERO_FRACTION), true);
+            self::assertSame($step->versionChanged, $handle->version() !== $version);
+            $version = $handle->version();
+            self::assertSame(self::canonical(self::loose($step->constraints)), self::canonical(self::loose(array_map(static fn(FieldConstraints $value): array => json_decode((string) json_encode($value), true), $handle->fieldConstraints()))));
+            $result = $handle->validate(json_decode((string) json_encode($section->value), true));
+            self::assertSame(self::sortedIssues($step->issues), self::sortedIssues($result->issues));
+        }
+    }
 }

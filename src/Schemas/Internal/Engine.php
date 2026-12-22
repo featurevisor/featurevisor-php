@@ -120,6 +120,9 @@ final class Engine
         // The field's title, so a message can say {title} is required.
         $title = $at->lookup->title ?? $at->listTitle;
         if ($title !== null) $params['title'] = $title;
+        // An open object's value's key, so a message can name which, never over a key of the issue's own.
+        $valueKey = $at->valueKey();
+        if ($valueKey !== null && !array_key_exists('key', $params)) $params['key'] = $valueKey;
         $message = Messages::choose($code, $params, $at, $run->sources, $own);
         $run->issues[] = new SchemaIssue($message, $at->path, $code, Values::native($params), $run->schema);
     }
@@ -1043,8 +1046,10 @@ final class Engine
             $node = $current instanceof \stdClass ? $current : new \stdClass();
             // Which variant it is, is always asked for, and a variant can ask for its own fields.
             $variants = Variants::of($node, $resolver);
-            if ($variants !== null && $variants['key'] === $key) $at[] = 'oneOf';
-            elseif (!$asks($node) && self::branchWith($node, $asks) !== null) array_push($at, 'oneOf', self::ANY_BRANCH, ...$list);
+            // Which variant it is, is always asked for while there are variants, so only a change to which branches there are
+            // is about it, never one inside a branch. A variant can ask for its own fields.
+            if ($variants !== null && $variants['key'] === $key) return [[...$at, 'oneOf', self::ANY_BRANCH], false];
+            if (!$asks($node) && self::branchWith($node, $asks) !== null) array_push($at, 'oneOf', self::ANY_BRANCH, ...$list);
             else array_push($at, ...$list);
         } elseif ($code === 'additionalProperties') {
             array_push($at, 'properties', $path[count($path) - 1]);
@@ -1068,6 +1073,8 @@ final class Engine
     private static function asksFor(\stdClass $operation, array $rule, string $code, array $params): bool
     {
         if ($code !== 'required') return true;
+        // A change to which branches there are is about the field that tells them apart, whatever it does.
+        if ($rule !== [] && $rule[count($rule) - 1] === self::ANY_BRANCH) return true;
         if (Values::has($operation, 'own')) {
             $own = $operation->own;
             return Values::isList($own) && in_array($params['dependentOn'] ?? $params['key'] ?? null, $own, true);

@@ -229,6 +229,13 @@ final class Keywords
             $value = self::readSource($source, $read, $around);
             if ($value === $absent || $value === null) {
                 $missing = Values::get($source, 'ifMissing');
+                // A form not filled in yet has no value for a field a lookup is keyed by, which is no fault of the
+                // schema's, so the limit waits for it, as an entry waits, and says nothing. A value `ifMissing` gives is
+                // what the author said to use without one.
+                if (!$missing instanceof \stdClass && self::waitsForKey($source, $around)) {
+                    unset($rules->{$keyword});
+                    continue;
+                }
                 if ($missing === 'skip') {
                     $resolved['skipped'][] = ['keyword' => $keyword, 'read' => self::describe($source)];
                     unset($rules->{$keyword});
@@ -247,6 +254,20 @@ final class Keywords
             $rules->{$keyword} = $value;
         }
         return $resolved;
+    }
+
+    /**
+     * Whether a source is a lookup keyed by a field of the object around, which has no value yet.
+     *
+     * @param mixed $around
+     */
+    private static function waitsForKey(\stdClass $source, $around): bool
+    {
+        $lookup = $source->lookup ?? null;
+        $key = $source->key ?? null;
+        if (!$lookup instanceof \stdClass || !$key instanceof \stdClass || !is_string($key->input ?? null)) return false;
+        $value = self::readInput($around, $key->input);
+        return $value === Values::absent() || $value === null;
     }
 
     /**

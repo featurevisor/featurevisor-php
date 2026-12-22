@@ -274,12 +274,28 @@ final class Variants
         return self::settledAt($node, $entry, $index, $resolver);
     }
 
+    /** @var \WeakMap<\stdClass, true>|null The nodes of variants no value has chosen yet, which take any key only until one is chosen. */
+    private static ?\WeakMap $unchosen = null;
+
+    /**
+     * Whether a node is a variant no value has chosen, whose `additionalProperties` says only that nobody can tell an
+     * extra key yet, not that any key is a field.
+     */
+    public static function isUnchosen(\stdClass $node): bool
+    {
+        return self::$unchosen !== null && isset(self::$unchosen[$node]);
+    }
+
     /** @param array<string, mixed> $entry */
     private static function settledAt(\stdClass $node, array $entry, int $index, Store $resolver): \stdClass
     {
         if (!isset($entry['settled'][$index])) {
             $entry['settled'][$index] = self::settle($node, $entry['found'], $index, $resolver);
             self::$known[$node] = $entry;
+            if ($index === -1) {
+                self::$unchosen ??= new \WeakMap();
+                self::$unchosen[$entry['settled'][$index]] = true;
+            }
         }
         return $entry['settled'][$index];
     }

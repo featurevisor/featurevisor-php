@@ -80,8 +80,13 @@ final class Derived
         return false;
     }
 
-    /** @param array<int, mixed>|null $values */
-    private static function isBooleanChoice(?array $values): bool
+    /**
+     * Whether choices are a box to tick: booleans, null aside, with one answer, such as `const: true` for accepting
+     * terms. Two answers, `true` and `false`, are a yes or no question, which no unticked box can answer.
+     *
+     * @param array<int, mixed>|null $values
+     */
+    private static function isBox(?array $values): bool
     {
         if ($values === null) return false;
         $boolean = false;
@@ -92,19 +97,19 @@ final class Derived
                 return false;
             }
         }
-        return $boolean;
+        return $boolean && (!in_array(true, $values, true) || !in_array(false, $values, true));
     }
 
     private static function emptyFails(\stdClass $rules, Store $resolver): bool
     {
         $type = Values::get($rules, 'type');
-        if ($type === 'boolean') return false;
         if ($type === 'array') {
             $minItems = Values::get($rules, 'minItems');
             return Values::isNumber($minItems) && $minItems > 0;
         }
         $values = self::valuesOf($rules, $resolver);
-        return !self::isBooleanChoice($values) || !in_array(false, $values ?? [], true);
+        if ($values === null) return $type !== 'boolean';
+        return !self::isBox($values) || !in_array(false, $values, true);
     }
 
     /**
@@ -186,11 +191,12 @@ final class Derived
             $required = Values::isList(Values::get($current, 'required')) ? $current->required : [];
             foreach (get_object_vars($properties) as $key => $child) {
                 $key = (string) $key;
-                $path = $prefix.$key;
+                // A key a path would read otherwise is quoted, as a handle's path writes it.
+                $path = Paths::joinKey($prefix, $key);
                 $found = $read($child, in_array($key, $required, true));
                 if ($found !== null) $result[$path] = $found;
                 $resolved = self::rulesOf($child, $resolver);
-                if ($resolved !== null && self::isObjectNode($resolved)) $collect($resolved, $path.'.', $seen);
+                if ($resolved !== null && self::isObjectNode($resolved)) $collect($resolved, $path, $seen);
             }
         };
         $resolved = self::rulesOf($node, $resolver);
@@ -334,7 +340,7 @@ final class Derived
         if ($resolved === null || in_array($resolved, $seen, true)) return null;
         $seen[] = $resolved;
         if (Values::isList(Values::get($resolved, 'enum')) || Values::has($resolved, 'const') || Engine::isConstList($resolved, $resolver)) {
-            return self::isBooleanChoice(self::valuesOf($resolved, $resolver)) ? RenderAs::BOOLEAN : RenderAs::SELECT;
+            return self::isBox(self::valuesOf($resolved, $resolver)) ? RenderAs::BOOLEAN : RenderAs::SELECT;
         }
         if (Values::isList(Values::get($resolved, 'oneOf'))) {
             // A nullable field is what its other branch is.

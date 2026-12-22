@@ -69,6 +69,9 @@ final class Store
     {
         $this->f = $f;
         $this->compiled = new \WeakMap();
+        // Any value of an open object that allows any is valid, whatever its type.
+        $this->compiled[self::anyValue()] = static function ($value, Run $run, Position $at): void {
+        };
         self::$named ??= new \WeakMap();
         $takesName = !isset(self::$named[$f]);
         if ($takesName) self::$named[$f] = true;
@@ -314,7 +317,7 @@ final class Store
         $found = $name === 'static' ? Views::isStatic($node, $this)
             : ($name === 'values' ? Views::readsValues($node, $this)
             : ($name === 'input' ? Reading::readsInput($node, $this)
-            : ($name === 'always' ? Views::alwaysChanges($node, $this) : ($name === 'entries' ? Views::holdsEntries($node, $this) : ($name === 'mutations' ? Views::holdsMutations($node, $this) : ($name === 'contextMutates' ? Views::contextMutates($node, $this) : Views::followsContext($node, $this)))))));
+            : ($name === 'always' ? Views::alwaysChanges($node, $this) : ($name === 'entries' ? Views::holdsEntries($node, $this) : ($name === 'formAgain' ? Views::readsFormAgain($node, $this) : ($name === 'contextMutates' ? Views::contextMutates($node, $this) : Views::followsContext($node, $this)))))));
         return $this->facts[$name][$key] = $found;
     }
 
@@ -367,10 +370,10 @@ final class Store
     }
 
     /** Whether a schema has mutations at any depth, which a form read once may bring fields for. */
-    public function holdsMutations(string $key): bool
+    public function readsFormAgain(string $key): bool
     {
         $this->sync();
-        return $this->facts['mutations'][$key] ?? $this->know('mutations', $key);
+        return $this->facts['formAgain'][$key] ?? $this->know('formAgain', $key);
     }
 
     /** Whether a schema has `issues` entries, which a view's field judges on the whole input. */
@@ -553,6 +556,7 @@ final class Store
         $dependentOn = null;
         $around = null;
         $excluded = false;
+        $readOnly = false;
         $open = $walk === null || $walk->open;
         foreach ($steps as $index => $step) {
             $inView = $walk !== null && $index >= $walk->start;
@@ -564,6 +568,8 @@ final class Store
             // A nullable branch can lead back to the node it is in, which no path goes through.
             $passed = [];
             $resolved = $adjust !== null ? $adjust($node, $value) : $node;
+            // An object that is read only makes every field inside it read only, as `excluded` reaches them.
+            $readOnly = $readOnly || Values::get(Engine::annotationsOf($node, $resolver), 'readOnly') === true || Values::get(Values::get($resolved, 'annotations'), 'readOnly') === true;
             while (true) {
                 // Variants of variants are new objects each time, so the count stops them too.
                 if (!$resolved instanceof \stdClass || in_array($resolved, $passed, true) || count($passed) > Engine::MAX_REFERENCE_DEPTH) return null;
@@ -611,8 +617,8 @@ final class Store
                     // the field does not apply, and it is judged rather than let through.
                     $excluded = $excluded || (Values::get($node, 'excluded') === true && ($walk === null || $index >= $walk->start));
                     $mpath[] = $name;
-                } elseif (Values::get($resolved, 'additionalProperties') instanceof \stdClass) {
-                    $node = $resolved->additionalProperties;
+                } elseif (($values = self::valuesNode($resolved)) !== null) {
+                    $node = $values;
                     $mpath[] = '*';
                 } else {
                     return null;
@@ -622,8 +628,9 @@ final class Store
                     $value = Values::child($value, $name);
                 }
             } elseif ($step->kind === PathStep::VALUES) {
-                if (!Values::get($resolved, 'additionalProperties') instanceof \stdClass) return null;
-                $node = $resolved->additionalProperties;
+                $values = self::valuesNode($resolved);
+                if ($values === null) return null;
+                $node = $values;
                 $mpath[] = '*';
                 // * names no one value.
                 $open = true;
@@ -640,13 +647,34 @@ final class Store
                 if ($inView) $value = $step->kind === PathStep::INDEX && is_array($value) && Values::isList($value) ? ($value[$step->index] ?? $absent) : $absent;
             }
         }
-        return new Location($node, $mpath, $scopes, $value, $required, $dependentOn, $around, $excluded, $open);
+        $location = new Location($node, $mpath, $scopes, $value, $required, $dependentOn, $around, $excluded, $open);
+        $location->readOnly = $readOnly;
+        return $location;
     }
 
     /** Whether an object lists a field. */
     private static function hasField(\stdClass $node, string $key): bool
     {
         return Values::has(Values::get($node, 'properties'), $key);
+    }
+
+    /** The value of an open object that allows any value, `additionalProperties: true`, which no rule judges. */
+    private static ?\stdClass $anyValue = null;
+
+    private static function anyValue(): \stdClass
+    {
+        return self::$anyValue ??= new \stdClass();
+    }
+
+    /**
+     * The node of an open object's values: its `additionalProperties` schema, or any value where it is `true`, though
+     * not in variants no value has chosen, whose `true` only says nobody can tell an extra key yet.
+     */
+    private static function valuesNode(\stdClass $node): ?\stdClass
+    {
+        $additional = Values::get($node, 'additionalProperties');
+        if ($additional instanceof \stdClass) return $additional;
+        return $additional === true && !Variants::isUnchosen($node) ? self::anyValue() : null;
     }
 
     private static function stringItems(): \stdClass

@@ -21,6 +21,8 @@ final class Position
     private bool $made = false;
     /** For a list's item without a title of its own, the list's, which its issues carry instead. */
     public ?string $listTitle = null;
+    /** For a field's handle's own place, the key of the open object's value it validates. */
+    public ?string $openKey = null;
     /** @var string|int */
     private $key = '';
     private string $mkey = '';
@@ -64,6 +66,12 @@ final class Position
         $place->mkey = $mkey;
         $place->listTitle = $listTitle;
         return $place;
+    }
+
+    /** For a value of an open object, its key, which every issue about the value carries in its params. */
+    public function valueKey(): ?string
+    {
+        return $this->openKey ?? ($this->mkey === '*' ? (string) $this->key : null);
     }
 
     /**

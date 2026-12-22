@@ -46,13 +46,16 @@ final class Reading
      * @var array<int, array<string, array{0: mixed, 1: mixed, 2: mixed}>>
      */
     private array $taken = [];
+    /** Whether excluded fields, and those of variants the value is not, stay, so what is left out is only what holds no value, as a saved record is judged. */
+    private bool $keepExcluded;
     private bool $differs = false;
     private bool $settling = false;
 
-    public function __construct(Closure $adjust, Store $resolver)
+    public function __construct(Closure $adjust, Store $resolver, bool $keepExcluded = false)
     {
         $this->adjust = $adjust;
         $this->resolver = $resolver;
+        $this->keepExcluded = $keepExcluded;
     }
 
     /** Whether a node is left out of its object, whatever its value is. */
@@ -209,7 +212,7 @@ final class Reading
                 $field = $additional;
             }
             if (!$field instanceof \stdClass) continue;
-            $absent = ($field->excluded ?? null) === true
+            $absent = (!$this->keepExcluded && ($field->excluded ?? null) === true)
                 || (Values::isBlank($given) && Values::get(Engine::resolveNode($field, $this->resolver), 'blank') === 'absent');
             if (!$absent && ($given === null || is_scalar($given)) && !isset($field->schema, $field->oneOf, $field->mutations)) {
                 // Text, a number or a boolean under a node without references, branches or mutations is read as given, or trimmed.
@@ -244,7 +247,7 @@ final class Reading
             $variant = Variants::variantFor($rules, $value, $this->resolver);
             if ($variant !== null) {
                 // Fields of a variant the value is not are left over from another choice, as an excluded one is.
-                $stray = Variants::strayFields($rules, $value, $this->resolver);
+                $stray = $this->keepExcluded ? [] : Variants::strayFields($rules, $value, $this->resolver);
                 $own = $value;
                 if ($stray !== []) {
                     $own = clone $value;

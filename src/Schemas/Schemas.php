@@ -230,9 +230,16 @@ final class Schemas
      */
     public function listen(callable $callback): callable
     {
-        $stop = $this->store->f->on('datafile_set', static function () use ($callback): void {
-            $callback();
-        });
+        // Every datafile the instance accepts, and every change of its context or sticky values.
+        $stops = [];
+        foreach (['datafile_set', 'context_set', 'sticky_features_set', 'sticky_variables_set'] as $event) {
+            $stops[] = $this->store->f->on($event, static function () use ($callback): void {
+                $callback();
+            });
+        }
+        $stop = static function () use ($stops): void {
+            foreach ($stops as $each) $each();
+        };
         $id = $this->nextListener++;
         $this->listeners[$id] = $stop;
         return function () use ($id): void {

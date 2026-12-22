@@ -202,7 +202,7 @@ final class Messages
     /** @param array<int, string|int> $path */
     private static function subject(array $path): string
     {
-        return $path === [] ? 'Value' : 'Value at '.Values::quote(implode('.', $path));
+        return $path === [] ? 'Value' : 'Value at '.Values::quote(Paths::join($path));
     }
 
     /**

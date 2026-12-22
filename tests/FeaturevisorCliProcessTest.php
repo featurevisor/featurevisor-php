@@ -194,7 +194,7 @@ PHP;
 $args = array_slice($argv, 2);
 if ($args[0] === 'config') echo '{"environments":false,"sets":false}';
 elseif ($args[0] === 'list' && in_array('--tests', $args, true)) echo json_encode(['kind' => 'featurevisor.test-execution', 'schemaVersion' => 1, 'tests' => [
-    ['feature' => 'ready', 'assertions' => [['description' => 'The ${{ row.plan }} plan', 'at' => 50, 'expectedToBeEnabled' => true, '_case' => ['id' => 'a', 'assertionIndex' => 0]], ['at' => 60, 'expectedToBeEnabled' => true, '_case' => ['id' => 'b', 'assertionIndex' => 1]]],
+    ['feature' => 'ready', 'assertions' => [['description' => 'The ${{ row.plan }} plan', 'at' => 50, 'expectedToBeEnabled' => true, '_case' => ['id' => 'a', 'assertionIndex' => 0, 'refusal' => [['path' => ['assertions', 0, 'description'], 'message' => 'Unknown matrix value "row.plan"']]]], ['at' => 60, 'expectedToBeEnabled' => true, '_case' => ['id' => 'b', 'assertionIndex' => 1, 'refusal' => [['path' => ['assertions', 1], 'message' => 'Not run, since lint refuses this spec at assertions.0.description']]]]],
         '_test' => ['source' => 'tests/features/ready.spec.yml', 'set' => null, 'entityType' => 'feature', 'refusal' => [
             ['path' => ['assertions', 0, 'description'], 'message' => 'Unknown matrix value "row.plan"'], ['path' => [], 'message' => 'Not a spec']]]],
     ['feature' => 'other', 'assertions' => [['at' => 50, 'expectedToBeEnabled' => true, '_case' => ['id' => 'c', 'assertionIndex' => 0]]], '_test' => ['source' => 'tests/features/other.spec.yml', 'set' => null, 'entityType' => 'feature']],
@@ -217,14 +217,13 @@ PHP;
             [$refused, $other] = $report['results'];
             self::assertFalse($refused['passed']);
             self::assertCount(2, $refused['cases']);
-            foreach ($refused['cases'] as $case) {
-                self::assertFalse($case['passed']);
-                self::assertSame(
-                    ['tests/features/ready.spec.yml, assertions.0.description: Unknown matrix value "row.plan"', 'tests/features/ready.spec.yml: Not a spec'],
-                    array_map(static fn(array $error): string => $error['message'], $case['errors'])
-                );
-                self::assertSame('invalid_test_spec', $case['errors'][0]['details']['code']);
-            }
+            [$first, $second] = $refused['cases'];
+            // Each case carries the refusals of its own, and one with none falls back to the spec's.
+            self::assertFalse($first['passed']);
+            self::assertSame(['tests/features/ready.spec.yml, assertions.0.description: Unknown matrix value "row.plan"'], array_map(static fn(array $error): string => $error['message'], $first['errors']));
+            self::assertSame('invalid_test_spec', $first['errors'][0]['details']['code']);
+            self::assertFalse($second['passed']);
+            self::assertSame(['tests/features/ready.spec.yml, assertions.1: Not run, since lint refuses this spec at assertions.0.description'], array_map(static fn(array $error): string => $error['message'], $second['errors']));
             self::assertTrue($other['passed'], $output);
         } finally {
             putenv('PATH='.$oldPath);

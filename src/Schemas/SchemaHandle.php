@@ -129,9 +129,21 @@ final class SchemaHandle
         return $result->value;
     }
 
-    /** The handle for a field at a path, such as "address.city", "items[].name" or "labels.*". */
-    public function field(string $path): self
+    /**
+     * The handle for a field at a path, such as "address.city", "items[].name" or "labels.*", or a row's index as a whole
+     * number.
+     *
+     * @param string|int $path
+     */
+    public function field($path): self
     {
+        // A row's index, as a path writes it, which every SDK holds in a 32 bit integer.
+        if (is_int($path)) {
+            if ($path < 0 || $path > 999999999) throw new \TypeError("field takes a path as text, or a row's index as a whole number from 0 to 999999999, not ".$path.'.');
+            $path = (string) $path;
+        } elseif (!is_string($path)) {
+            throw new \TypeError("field takes a path as text, or a row's index as a whole number, not ".(is_object($path) ? get_class($path) : gettype($path)).'.');
+        }
         return $this->handle($path, static fn(): array => Paths::parse($path));
     }
 
@@ -241,12 +253,14 @@ final class SchemaHandle
     {
         $index = $this->derive('dependents', fn(): array => Views::dependentsOf($this->written(), $this->store()), false) ?? [];
         ['path' => $read, 'indexes' => $indexes] = Views::canonicalRead(Paths::parse($path));
-        $found = $index[$read] ?? [];
-        // What a check in code or an option source reads makes its field one to validate again.
+        $found = array_map(static fn(string $dependent): string => Views::placeIndexes($dependent, $read, $indexes), $index[$read] ?? []);
+        // What a check in code or an option source reads makes its field one to validate again. A check reads every row
+        // its reads name, so its field stays every row's, and one that reads its own field across rows, such as a unique
+        // email, makes the other rows' fields dependents.
         foreach ($this->checkReads() as $each) {
-            if ($each['read'] === $read && $each['target'] !== $read && !in_array($each['target'], $found, true)) $found[] = $each['target'];
+            if ($each['read'] === $read && ($each['target'] !== $read || str_contains($each['target'], '[]')) && !in_array($each['target'], $found, true)) $found[] = $each['target'];
         }
-        return array_map(static fn(string $dependent): string => Views::placeIndexes($dependent, $read, $indexes), $found);
+        return $found;
     }
 
     /**
@@ -262,13 +276,13 @@ final class SchemaHandle
             $root = $store->resolve($this->key);
             if ($root === null) return new SchemaProgress();
             $view = $this->view;
-            return $store->read($this->key, $view !== null ? $view->context : [], function (array $context, Closure $match) use ($store, $root, $view): SchemaProgress {
+            return $store->read($this->key, $view !== null ? $view->context : [], function (array $context, Closure $match, callable $read) use ($store, $root, $view): SchemaProgress {
                 $matching = Views::adjuster($match);
                 $adjust = $view !== null ? Views::adjustOnce($matching, $this->sharedOf($view)->adjusted) : $matching;
                 $walk = $view !== null ? new Walk($this->valuesOf($view, $root[0], $adjust), $view->start, $adjust) : null;
                 $field = Store::locate($store, $root[0], $this->steps, [], [], $walk);
                 if ($field === null) return new SchemaProgress();
-                $result = Views::progressOf($field->node, $view !== null ? $field->value : new \stdClass(), $adjust, $store);
+                $result = Views::progressOf($field->node, $view !== null ? $field->value : new \stdClass(), $adjust, $store, $read);
                 return new SchemaProgress($result['required'], $result['missing']);
             });
         }, false);
@@ -384,7 +398,10 @@ final class SchemaHandle
         $constraints = $this->fieldConstraints();
         $keep = function (string $key, $value) use ($values, $above, $written, $absent, $constraints): void {
             $optional = !(isset($constraints[$key]) && $constraints[$key]->required);
-            $own = $value === null ? $absent : $this->child($key)->start($value, $above, $written, $optional);
+            $child = $this->child($key);
+            // An optional object saved with no value, as a form keeps an untouched group, starts as one nothing was saved for.
+            $saved = $optional && $child->readsAsNothing($value) ? $absent : $value;
+            $own = $saved === null ? $absent : $child->start($saved, $above, $written, $optional);
             if ($own !== $absent) $values->{$key} = $own;
         };
         $keys = $field['keys'];
@@ -396,6 +413,23 @@ final class SchemaHandle
             }
         }
         return $given instanceof \stdClass || (!$optional && get_object_vars($values) !== []) ? $values : $absent;
+    }
+
+    /**
+     * Whether a saved value is an object that holds no value, as an untouched group does: empty, or with every value
+     * blank as reading reads it. An excluded field's value is a value, since it starts with it for when it applies.
+     *
+     * @param mixed $saved
+     */
+    private function readsAsNothing($saved): bool
+    {
+        if (!$saved instanceof \stdClass) return false;
+        if (get_object_vars($saved) === []) return true;
+        $store = $this->store();
+        if (!$store->readsInput($this->key)) return false;
+        $node = $this->derive('node', static fn($described) => $described);
+        $read = (new Reading(static fn($node) => $node, $store, true))->read($node, $saved);
+        return $read instanceof \stdClass && get_object_vars($read) === [];
     }
 
     /**
@@ -421,7 +455,11 @@ final class SchemaHandle
      */
     public function annotations(): array
     {
-        return $this->derive('annotations', fn($node): array => Derived::annotations($node, $this->store())) ?? [];
+        // With `readOnly` where an object it sits in is read only.
+        return $this->derive('annotations', function ($node, bool $required, ?array $described): array {
+            $own = Derived::annotations($node, $this->store());
+            return $described !== null && ($described['readOnly'] ?? false) && ($own['readOnly'] ?? null) !== true ? $own + ['readOnly' => true] : $own;
+        }) ?? [];
     }
 
     /**
@@ -530,45 +568,44 @@ final class SchemaHandle
             }
             if (!$list) throw new \InvalidArgumentException('Form data is the raw body as a string, an array of names with texts, or a list of [name, value] pairs of strings');
         }
-        $value = ($context !== [] ? $this->inContext($context) : $this)->readForm($entries);
-        // Mutations can bring fields a form posts, such as a variant for business accounts, so it is read again under a
-        // view of what it read, until two readings agree.
-        if (!$this->store()->holdsMutations($this->key)) return $value;
+        // It starts from no input at its own place, whatever a view holds there, so a body reads the same however it is
+        // reached. Around a field of a view, the view's input stays.
+        $reading = $this->viewing(Values::absent(), $context)->readForm($entries);
+        // Mutations can bring fields a form posts, such as a variant for business accounts, and the variant a value chooses
+        // says how a field several share reads, so it is read again under a view of what it read, until a reading comes
+        // back. Readings that go round stop at the first one seen again.
+        if (!$this->store()->readsFormAgain($this->key)) return Values::result($reading['value']);
+        $seen = [Values::textOf($reading['value'])];
         for ($round = 1; $round < self::MAX_STARTING_ROUNDS; $round++) {
-            $next = $this->withInput($value, $context)->readForm($entries);
-            if (Values::same($next, $value)) break;
-            $value = $next;
+            $reading = $this->viewing($reading['value'], $context)->readForm($entries, $reading['rows']);
+            $text = Values::textOf($reading['value']);
+            if (in_array($text, $seen, true)) break;
+            $seen[] = $text;
         }
-        return $value;
+        return Values::result($reading['value']);
     }
 
     /**
-     * What a form posted, read by this handle's node, with every variant's fields.
+     * What a form posted, read in this handle's view, whose input is the last reading: each name is found as validating
+     * walks to it, under the mutations that match the last reading and the context, in the variant it chooses. `$rows`
+     * says where the last reading's rows sit.
      *
      * @param array<int, array{0: string, 1: string}> $entries
-     * @return mixed
+     * @param array<string, mixed>|null $rows
+     * @return array{value: mixed, rows: array<string, mixed>|null}
      */
-    private function readForm(array $entries)
+    private function readForm(array $entries, ?array $rows = null): array
     {
-        // The data says which variant it is, whatever a view's values do.
-        $node = $this->derive('form', function (): mixed {
-            $described = $this->describe($this->view, $this->store()->readsValues($this->key), true);
-            return $described['node'] ?? null;
-        }, false);
-        return Values::result(FormData::read($node, $entries, $this->store()));
-    }
-
-    /**
-     * The same handle under a context: a view of its own values, or of nothing outside one.
-     *
-     * @param array<string, mixed> $context
-     */
-    private function inContext(array $context): self
-    {
+        $store = $this->store();
+        $root = $store->resolve($this->key);
         $view = $this->view;
-        return new self($this->schemas, $this->key, $this->options, $this->steps, $view !== null
-            ? new View($view->values, array_merge($view->context, $context), $view->start)
-            : new View(Values::absent(), $context, count($this->steps)));
+        if ($root === null || $view === null) return ['value' => new \stdClass(), 'rows' => null];
+        return $store->read($this->key, $view->context, function (array $context, Closure $match, callable $read) use ($store, $root, $view, $entries, $rows): array {
+            $adjust = Views::adjustOnce(Views::adjuster($match), $this->sharedOf($view)->adjusted);
+            $field = Store::locate($store, $root[0], $this->steps, [], [], new Walk($this->valuesOf($view, $root[0], $adjust), $view->start, $adjust));
+            if ($field === null) return ['value' => new \stdClass(), 'rows' => null];
+            return FormData::read($field->node, $entries, $store, ['value' => $field->value, 'adjust' => $adjust, 'rows' => $rows, 'read' => $store->readsValues($this->key) ? $read : null]);
+        });
     }
 
     /** Whether an option source suggests choices for this field. */
@@ -636,10 +673,11 @@ final class SchemaHandle
      */
     public function subscribe(callable $listener): callable
     {
-        $store = $this->store();
-        $version = $store->version($this->key);
-        return $this->schemas->listen(function () use (&$version, $store, $listener): void {
-            $current = $store->version($this->key);
+        // Calls back when the handle's version changes: with a datafile that changes the schema, and with a change of the
+        // context or sticky values its rules read.
+        $version = $this->version();
+        return $this->schemas->listen(function () use (&$version, $listener): void {
+            $current = $this->version();
             if ($current === $version) return;
             $version = $current;
             $listener();
@@ -921,7 +959,7 @@ final class SchemaHandle
      * whether the object it sits in requires it. With `$open`, it keeps every variant, whichever one the
      * view's values say.
      *
-     * @return array{node: mixed, required: bool, excluded: bool, value?: mixed}|null
+     * @return array{node: mixed, required: bool, excluded: bool, readOnly: bool, value?: mixed}|null
      */
     private function describe(?View $view, bool $reads = false, bool $open = false): ?array
     {
@@ -933,11 +971,12 @@ final class SchemaHandle
                 $walk = $this->plainWalk($match);
                 $field = Store::locate($store, $root[0], $this->steps, [], [], $walk);
                 if ($field === null) return null;
-                if (!$reads && $walk === null) return ['node' => $field->node, 'required' => $field->required, 'excluded' => $field->excluded, 'value' => $field->value];
+                if (!$reads && $walk === null) return ['node' => $field->node, 'required' => $field->required, 'excluded' => $field->excluded, 'readOnly' => $field->readOnly, 'value' => $field->value];
                 return [
                     'node' => Views::resolveTree($field->node, Values::absent(), $walk !== null ? $walk->adjust : static fn($node) => $node, $store, $read, null, true),
                     'required' => $field->required,
                     'excluded' => $field->excluded,
+                    'readOnly' => $field->readOnly,
                 ];
             };
             // What its keywords read, and the mutations that read the context alone, follow the context around it, with
@@ -954,6 +993,7 @@ final class SchemaHandle
                 'node' => Views::resolveTree($field->node, $field->value, $adjust, $store, $reads ? $read : null, $field->around, $open || $field->open),
                 'required' => $field->required,
                 'excluded' => $field->excluded,
+                'readOnly' => $field->readOnly,
                 'value' => $field->value,
             ];
         });
@@ -1095,14 +1135,25 @@ final class SchemaHandle
                 foreach ($ruleIssues as $issue) {
                     if (Paths::isAtOrInside($issue->path, $targetPath)) continue 2;
                 }
+                // A check runs only for a field the value's rules have now, so none runs in a variant the context does not offer.
+                if ($targetPath !== []) {
+                    $applies = Store::locate($this->store(), $located->node, Paths::stepsOf($targetPath), $located->mpath, $located->scopes, new Walk($located->value, 0, Views::adjuster($run->match)));
+                    if ($applies === null || $applies->excluded) continue;
+                }
                 $given = null;
                 try {
                     $answer = ($check->callable)(Values::native($target), $info);
                     $passes = $check->kind === Check::REFINE ? $answer === true : self::isFound($answer);
                     $code = $passes ? null : ($check->kind === Check::REFINE ? 'refine' : 'enum');
                     // A refinement fails with false, or with ['params' => [...]] for its message.
-                    if (!$passes && $check->kind === Check::REFINE && is_array($answer) && is_array($answer['params'] ?? null)) $given = $answer['params'];
+                    if (!$passes && $check->kind === Check::REFINE && is_array($answer) && is_array($answer['params'] ?? null)) {
+                        $given = $answer['params'];
+                        // An issue's params hold JSON values only, so every SDK and a server's response can carry them.
+                        $stray = self::notJson($given);
+                        if ($stray !== null) throw new \TypeError('Check "'.$check->key.'" gave params that hold more than JSON values, at '.$stray.'.');
+                    }
                 } catch (\Throwable $error) {
+                    $given = null;
                     // A check that throws fails closed, and says why once per datafile.
                     $this->store()->fail(['code' => 'schema_check_error', 'schema' => $this->key, 'check' => $check->key, 'path' => $check->path, 'error' => $error]);
                     $code = 'refineError';
@@ -1143,6 +1194,26 @@ final class SchemaHandle
             array_push($found, ...$this->expand($value->{$step->key}, $rest, [...$path, (string) $step->key]));
         }
         return $found;
+    }
+
+    /**
+     * Where a check's params hold more than JSON values, such as an object of a class, a closure or NAN, as a path from
+     * the params, or null where they hold JSON values only.
+     *
+     * @param mixed $value
+     */
+    private static function notJson($value, string $at = '', int $depth = 0): ?string
+    {
+        if ($value === null || is_string($value) || is_bool($value) || is_int($value)) return null;
+        if (is_float($value)) return is_finite($value) ? null : $at;
+        if ($depth > 64) return $at;
+        if ($value instanceof \stdClass) $value = get_object_vars($value);
+        if (!is_array($value)) return $at;
+        foreach ($value as $key => $item) {
+            $found = self::notJson($item, $at === '' ? (string) $key : $at, $depth + 1);
+            if ($found !== null) return $found;
+        }
+        return null;
     }
 
     /**
@@ -1237,6 +1308,9 @@ final class SchemaHandle
         } else {
             $position = new Position([], Engine::lookup($located->mpath, $located->scopes), $located->around);
             $position->listTitle = $located->listTitle;
+            // A value of an open object carries its key in its issues, as validating the whole value does.
+            $last = $this->steps === [] ? null : $this->steps[count($this->steps) - 1];
+            if ($last !== null && $last->kind === PathStep::KEY && $located->mpath !== [] && $located->mpath[count($located->mpath) - 1] === '*') $position->openKey = (string) $last->key;
             ($located->validate)($located->value, $run, $position);
         }
         if ($located !== null && !$located->excluded && $located->whole !== null) $this->entriesAround($located->whole, $run);

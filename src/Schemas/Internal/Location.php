@@ -28,6 +28,8 @@ final class Location
     public bool $excluded;
     /** Whether the path names no one value, outside a view or past [] or *, so any variant can be there. */
     public bool $open;
+    /** Whether an object the field sits in is read only, which makes the field read only too. */
+    public bool $readOnly = false;
 
     /**
      * @param mixed $node

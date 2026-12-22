@@ -32,7 +32,12 @@ final class Paths
      */
     public static function join(array $path): string
     {
-        return implode('.', array_map('strval', $path));
+        if (count($path) === 1 && is_string($path[0]) && self::readsAsKey($path[0])) return $path[0];
+        $text = '';
+        foreach ($path as $part) {
+            $text = is_int($part) ? ($text === '' ? (string) $part : $text.'.'.$part) : self::joinKey($text, (string) $part);
+        }
+        return $text;
     }
 
     /**
@@ -75,6 +80,13 @@ final class Paths
             } elseif ($character === '[') {
                 if ($key !== '') $steps[] = self::step($key);
                 $key = '';
+                // A key in quotes in brackets is that key, whatever it holds.
+                $quoted = $index + 1 < $length && ($path[$index + 1] === '"' || $path[$index + 1] === "'") ? self::readQuoted($path, $index + 1) : null;
+                if ($quoted !== null) {
+                    $steps[] = new PathStep(PathStep::KEY, $quoted[0]);
+                    $index = $quoted[1] + 1;
+                    continue;
+                }
                 $finish = strpos($path, ']', $index);
                 $inside = $finish === false ? substr($path, $index + 1) : substr($path, $index + 1, $finish - $index - 1);
                 if ($inside === '') {
@@ -96,10 +108,67 @@ final class Paths
         return $steps;
     }
 
-    /** @param array<int, PathStep> $steps */
+    /**
+     * The text of a key quoted in brackets, from the quote at `$start`, and where the bracket after it closes, or null
+     * where no bracket follows the closing quote. A backslash escapes the next character, and double quotes read as
+     * JSON reads them.
+     *
+     * @return array{0: string, 1: int}|null
+     */
+    private static function readQuoted(string $path, int $start): ?array
+    {
+        $quote = $path[$start];
+        $length = strlen($path);
+        for ($index = $start + 1; $index < $length; $index++) {
+            $character = $path[$index];
+            if ($character === '\\') {
+                $index++;
+                continue;
+            }
+            if ($character !== $quote) continue;
+            if (($path[$index + 1] ?? '') !== ']') return null;
+            $inside = substr($path, $start + 1, $index - $start - 1);
+            $key = preg_replace('/\\\\(.)/su', '$1', $inside) ?? $inside;
+            if ($quote === '"') {
+                $decoded = json_decode('"'.$inside.'"');
+                // An escape JSON does not know stands for the character after it.
+                if (is_string($decoded)) $key = $decoded;
+            }
+            return [$key, $index + 1];
+        }
+        return null;
+    }
+
+    /** A path with a key after it: by a dot, or quoted in brackets where a path would read the key otherwise. */
+    public static function joinKey(string $at, string $key): string
+    {
+        if (!self::readsAsKey($key)) return $at.'['.json_encode($key, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE).']';
+        return $at === '' ? $key : $at.'.'.$key;
+    }
+
+    /** Two paths as one, the second written from where the first ends, which may start with a bracket. */
+    public static function joinPaths(string $at, string $path): string
+    {
+        if ($at === '' || $path === '') return $at.$path;
+        return $path[0] === '[' ? $at.$path : $at.'.'.$path;
+    }
+
+    /**
+     * A path as a handle writes it, the one writer of paths: keys by dots, each quoted in brackets where a path would
+     * read it otherwise, such as `labels["member.joined"]`, indexes by dots, `[]` for every item and `*` for every value.
+     *
+     * @param array<int, PathStep> $steps
+     */
     public static function format(array $steps): string
     {
-        return str_replace('.[]', '[]', implode('.', array_map(static fn(PathStep $step): string => $step->part(), $steps)));
+        $text = '';
+        foreach ($steps as $step) {
+            if ($step->kind === PathStep::KEY) $text = self::joinKey($text, (string) $step->key);
+            elseif ($step->kind === PathStep::INDEX) $text = $text === '' ? (string) $step->index : $text.'.'.$step->index;
+            elseif ($step->kind === PathStep::ITEMS) $text .= '[]';
+            else $text = $text === '' ? '*' : $text.'.*';
+        }
+        return $text;
     }
 
     /**
