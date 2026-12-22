@@ -140,4 +140,80 @@ final class SchemasApiTest extends TestCase
             self::assertSame($before[$name] ?? 0, $after[$name] ?? 0, $name);
         }
     }
+
+    private static function segmentDatafile(string $revision, string $country): string
+    {
+        $conditions = json_encode([['attribute' => 'country', 'operator' => 'equals', 'value' => $country]]);
+        return json_encode([
+            'schemaVersion' => '4', 'revision' => $revision,
+            'segments' => ['isNl' => ['conditions' => $conditions]],
+            'features' => new \stdClass(), 'variables' => new \stdClass(),
+            'schemas' => ['form' => [
+                'hash' => 'form', 'type' => 'object',
+                'properties' => ['vat' => ['type' => 'string', 'minLength' => 2], 'n' => ['type' => 'string']],
+                'mutations' => [['key' => 'm', 'conditions' => 'isNl', 'operations' => [['op' => 'appendUnique', 'path' => ['required'], 'value' => 'vat']]]],
+            ]],
+        ]);
+    }
+
+    public function testADatafileSetWithTheSameRevisionIsNotStale(): void
+    {
+        $f = Featurevisor::createFeaturevisor(['datafile' => self::segmentDatafile('1', 'nl'), 'logLevel' => 'fatal', 'context' => ['country' => 'nl']]);
+        $form = Schemas::create($f)->get('form');
+        $view = $form->withInput(['n' => 'x']);
+        self::assertSame(['vat'], $view->progress()->required);
+        self::assertTrue($view->field('vat')->constraints()->required);
+        $f->setDatafile(self::segmentDatafile('1', 'de'));
+        self::assertTrue($form->validate(['n' => 'x'])->isValid());
+        self::assertSame([], $view->progress()->required);
+        self::assertFalse($view->field('vat')->constraints()->required);
+    }
+
+    public function testInvalidUtf8InFormDataReadsAsTheReplacementCharacter(): void
+    {
+        $form = self::schemas()->get('signUp');
+        $read = $form->fromFormData('username=%C3%28&password=ab%FFcd&%C3%28=1');
+        self::assertSame("\u{FFFD}(", $read['username']);
+        self::assertSame("ab\u{FFFD}cd", $read['password']);
+        self::assertNotFalse(json_encode($read));
+        $pairs = $form->fromFormData([['username', "a\xC3("]]);
+        self::assertNotFalse(json_encode($pairs));
+    }
+
+    public function testWhatAReferencedSchemaSaysIsDecidedPerCall(): void
+    {
+        $file = static fn(string $revision, array $c2): string => json_encode([
+            'schemaVersion' => '4', 'revision' => $revision, 'segments' => new \stdClass(), 'features' => new \stdClass(), 'variables' => new \stdClass(),
+            'schemas' => [
+                'pick' => ['hash' => 'pick', 'oneOf' => [['schema' => 'c1'], ['schema' => 'c2']]],
+                'c1' => ['hash' => 'c1', 'const' => 'a'],
+                'c2' => ['hash' => 'c2'] + $c2,
+            ],
+        ]);
+        $f = Featurevisor::createFeaturevisor(['datafile' => $file('1', ['const' => 'b']), 'logLevel' => 'fatal']);
+        $pick = Schemas::create($f)->get('pick');
+        self::assertSame('enum', $pick->validate('z')->issues[0]->code);
+        // A partial update that changes only the referenced schema keeps the entry that references it.
+        $partial = json_decode($file('2', ['type' => 'string']));
+        unset($partial->schemas->pick, $partial->schemas->c1);
+        $f->setDatafile(json_encode($partial));
+        self::assertTrue($pick->validate('z')->isValid());
+        self::assertSame('oneOf', $pick->validate(5)->issues[0]->code);
+        self::assertSame('oneOf', $pick->validate('a')->issues[0]->code);
+    }
+
+    public function testAFarIndexInAFieldPathCostsNothing(): void
+    {
+        $datafile = json_encode([
+            'schemaVersion' => '4', 'revision' => '1', 'segments' => new \stdClass(), 'features' => new \stdClass(), 'variables' => new \stdClass(),
+            'schemas' => ['f' => ['hash' => 'f', 'type' => 'object', 'properties' => ['items' => ['type' => 'array', 'items' => ['type' => 'object', 'properties' => ['name' => ['type' => 'string', 'minLength' => 3]]]]]]],
+        ]);
+        $view = Schemas::create(Featurevisor::createFeaturevisor(['datafile' => $datafile, 'logLevel' => 'fatal']))->get('f')->withInput(['items' => [['name' => 'abc']]]);
+        $before = memory_get_peak_usage();
+        $result = $view->field('items.399999999.name')->validate('x');
+        self::assertSame(['minLength'], array_map(fn($issue) => $issue->code, $result->issues));
+        self::assertLessThan(8 * 1024 * 1024, memory_get_peak_usage() - $before);
+        self::assertSame([], $view->field('items.0.name')->validate('abcd')->issues);
+        self::assertSame(['minLength'], array_map(fn($issue) => $issue->code, $view->field('items.1000.name')->validate('x')->issues));
+    }
 }

@@ -48,7 +48,7 @@ final class SchemaHandle
     private ?View $view;
     /** @var array<string, SchemaHandle> */
     private array $handles = [];
-    /** @var array{version: string|null, revision: string, context: int|null, made: array<string, mixed>, described?: array<string, mixed>|null}|null */
+    /** @var array{version: string|null, revision: int, context: int|null, made: array<string, mixed>, described?: array<string, mixed>|null}|null */
     private ?array $memo = null;
 
     /**
@@ -489,7 +489,7 @@ final class SchemaHandle
                     $list = false;
                     break;
                 }
-                $entries[] = [$pair[0], $pair[1]];
+                $entries[] = [FormData::clean($pair[0]), FormData::clean($pair[1])];
             }
             if (!$list) throw new \InvalidArgumentException('Form data is the raw body as a string, or a list of [name, value] pairs of strings');
         }
@@ -772,7 +772,8 @@ final class SchemaHandle
             : ($run->always ? new Walk(Values::absent(), 0, Views::always(), true) : null));
         if ($field === null) return null;
         // A path that names one place in a view has been read there. Any other is read alone.
-        $placed = $view !== null && array_reduce($inside, static fn(bool $all, PathStep $step): bool => $all && ($step->kind === PathStep::KEY || $step->kind === PathStep::INDEX), true);
+        $placed = $view !== null && Views::placeable($view->values, $inside)
+            && array_reduce($inside, static fn(bool $all, PathStep $step): bool => $all && ($step->kind === PathStep::KEY || $step->kind === PathStep::INDEX), true);
         $read = $reading === null ? $value : ($placed ? $field->value : $this->readAlone($field->node, $value, $reading));
         $located = new Located($store->compile($field->node), $field->node, $read);
         $located->input = $this->isRootView() ? $values : $read;
@@ -847,7 +848,7 @@ final class SchemaHandle
     {
         $store = $this->store();
         $entry = $store->entry($this->key);
-        $version = $store->contextVersion().' '.($store->api['getRevision'])();
+        $version = $store->contextVersion().' '.$store->generation();
         if ($view->shared === null || $view->shared->entry !== $entry || $view->shared->version !== $version) $view->shared = new ViewShared($entry, $version);
         return $view->shared;
     }
@@ -882,7 +883,7 @@ final class SchemaHandle
         $store = $this->store();
         if ($store->entry($this->key) === null) return null;
         $version = $store->version($this->key);
-        $revision = (string) ($store->api['getRevision'])();
+        $revision = $store->generation();
         // A view's mutations, and keywords that read, depend on the context and sticky values, so what is derived is kept until they change too.
         $context = $this->view !== null || $store->readsValues($this->key) ? $store->contextVersion() : null;
         if ($this->memo === null || $this->memo['version'] !== $version || $this->memo['revision'] !== $revision || $this->memo['context'] !== $context) {

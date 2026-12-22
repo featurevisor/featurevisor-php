@@ -46,7 +46,7 @@ final class Store
     private \WeakMap $compiled;
     /** The items of an array without items, which are strings, as one object so its validator is kept. */
     private static ?\stdClass $stringItems = null;
-    /** @var array<string, bool> What was reported for the datafile of $revision, dropped for a new one. */
+    /** @var array<string, bool> What was reported for the datafile held, dropped for a new one. */
     private array $reported = [];
     /** @var array<string, array{0: bool, 1: bool}> What every validation asks of a schema, by its key, dropped with a datafile. */
     public array $shapes = [];
@@ -55,7 +55,6 @@ final class Store
     /** @var array<string, array{0: \stdClass, 1: Closure, 2: array{reason: string, details: array<string, mixed>}}> What resolve answered for each key the datafile has, dropped with a datafile. */
     private array $resolved = [];
     private int $generation = 0;
-    private ?string $revision = null;
     /** How many times the instance's context or sticky values changed, counted from the first view's use. */
     private int $contextChanges = 0;
     private bool $watchesContext = false;
@@ -119,6 +118,14 @@ final class Store
         $this->shapes = [];
         $this->starts = [];
         $this->resolved = [];
+        $this->reported = [];
+    }
+
+    /** A number that moves whenever a datafile is set, whatever its revision, for what a handle keeps. */
+    public function generation(): int
+    {
+        $this->sync();
+        return $this->generation;
     }
 
     /** @return mixed The entry as the datafile holds it, or null. */
@@ -276,14 +283,7 @@ final class Store
      */
     private function fresh(): void
     {
-        $revision = (string) ($this->api['getRevision'])();
-        if ($revision === $this->revision) return;
-        $this->revision = $revision;
-        $this->reported = [];
-        $this->facts = [];
-        $this->shapes = [];
-        $this->starts = [];
-        $this->resolved = [];
+        $this->sync();
     }
 
     /** Whether an id is new for the current datafile, and notes it. */

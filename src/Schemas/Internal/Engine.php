@@ -399,8 +399,20 @@ final class Engine
 
     private static function compileOneOf(\stdClass $node, Store $resolver): Closure
     {
-        if (self::isConstList($node, $resolver)) return self::compileConstList($node, $resolver);
+        $self = self::weak($node);
+        $viaReference = false;
+        foreach ($node->oneOf as $branch) $viaReference = $viaReference || ($branch instanceof \stdClass && is_string(Values::get($branch, 'schema')));
+        if (!$viaReference) return self::isConstList($node, $resolver) ? self::compileConstList($node, $resolver) : self::compileBranches($node, $resolver);
+        // What a referenced schema says can change while this node stays, so whether these are choices is asked per call.
+        $constants = self::compileConstList($node, $resolver);
+        $branches = self::compileBranches($node, $resolver);
+        return static function ($value, Run $run, Position $at) use ($self, $resolver, $constants, $branches): void {
+            (self::isConstList($self(), $resolver) ? $constants : $branches)($value, $run, $at);
+        };
+    }
 
+    private static function compileBranches(\stdClass $node, Store $resolver): Closure
+    {
         $self = self::weak($node);
         $variants = self::mayHaveVariants($node);
         $branchNodes = $node->oneOf;

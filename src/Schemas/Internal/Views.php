@@ -364,6 +364,7 @@ final class Views
      */
     public static function place($values, array $steps, $value)
     {
+        if (!self::placeable($values, $steps)) return $values;
         if ($steps === []) return $value;
         $step = $steps[0];
         $rest = array_slice($steps, 1);
@@ -382,6 +383,32 @@ final class Views
             return $list;
         }
         return $values;
+    }
+
+    /** How far past the end of a list a value can be placed, so an index from a request costs nothing in time or memory. */
+    public const PLACE_BEYOND = 1024;
+
+    /**
+     * Whether the value a path names can be placed in a view's values: no index goes past a list's length by more
+     * than PLACE_BEYOND. A value for any other is validated on its own.
+     *
+     * @param mixed $values
+     * @param array<int, PathStep> $steps
+     */
+    public static function placeable($values, array $steps): bool
+    {
+        foreach ($steps as $step) {
+            if ($step->kind === PathStep::KEY) {
+                $values = Values::child($values, (string) $step->key);
+            } elseif ($step->kind === PathStep::INDEX) {
+                $list = is_array($values) && Values::isList($values) ? $values : [];
+                if ((int) $step->index > count($list) + self::PLACE_BEYOND) return false;
+                $values = $list[(int) $step->index] ?? Values::absent();
+            } else {
+                return true;
+            }
+        }
+        return true;
     }
 
     /** A field path joined as readsOf writes them: dots between keys. */

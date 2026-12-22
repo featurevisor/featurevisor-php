@@ -30,10 +30,24 @@ final class FormData
             if ($pair === '') continue;
             $at = strpos($pair, '=');
             $entries[] = $at === false
-                ? [urldecode($pair), '']
-                : [urldecode(substr($pair, 0, $at)), urldecode(substr($pair, $at + 1))];
+                ? [self::clean(urldecode($pair)), '']
+                : [self::clean(urldecode(substr($pair, 0, $at))), self::clean(urldecode(substr($pair, $at + 1)))];
         }
         return $entries;
+    }
+
+    /**
+     * Text with each invalid UTF-8 sequence read as U+FFFD, one for each maximal bad part, as URLSearchParams reads
+     * it in JavaScript, so what is read can always be written as JSON.
+     */
+    public static function clean(string $text): string
+    {
+        if (preg_match('//u', $text) === 1) return $text;
+        return (string) preg_replace_callback(
+            '/([\x00-\x7F]|[\xC2-\xDF][\x80-\xBF]|\xE0[\xA0-\xBF][\x80-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]{2}|\xED[\x80-\x9F][\x80-\xBF]|\xF0[\x90-\xBF][\x80-\xBF]{2}|[\xF1-\xF3][\x80-\xBF]{3}|\xF4[\x80-\x8F][\x80-\xBF]{2})|\xE0[\xA0-\xBF]|[\xE1-\xEC\xEE\xEF][\x80-\xBF]|\xED[\x80-\x9F]|\xF0[\x90-\xBF][\x80-\xBF]?|[\xF1-\xF3][\x80-\xBF]{1,2}|\xF4[\x80-\x8F][\x80-\xBF]?|[\x80-\xFF]/',
+            static fn(array $match): string => ($match[1] ?? '') !== '' ? $match[1] : "\u{FFFD}",
+            $text
+        );
     }
 
     /** @param mixed $value */
