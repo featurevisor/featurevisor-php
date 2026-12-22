@@ -7,8 +7,8 @@ use Featurevisor\Schemas\Refinement;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
 
-/** What the tutorial loop's second round changed, which the shared fixtures do not pin. */
-final class SchemasRoundTwoTest extends TestCase
+/** What the shared fixtures cannot hold of a handle: when its checks run, dependents and subscribers. */
+final class SchemasHandleTest extends TestCase
 {
     /**
      * @param array<string, mixed> $schemas

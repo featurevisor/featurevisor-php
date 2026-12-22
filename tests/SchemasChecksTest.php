@@ -9,8 +9,8 @@ use Featurevisor\Schemas\SchemaIssue;
 use Featurevisor\Schemas\Schemas;
 use PHPUnit\Framework\TestCase;
 
-/** What the tutorial loop's first round changed, which the shared fixtures do not pin. */
-final class SchemasRoundOneTest extends TestCase
+/** What the shared fixtures cannot hold of checks in code, versions and what fails closed. */
+final class SchemasChecksTest extends TestCase
 {
     /**
      * @param array<string, mixed> $schemas
