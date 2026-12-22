@@ -745,22 +745,22 @@ Every issue has a `message`, a `path` of object keys and list indices, the `code
 
 Validation reports every issue it finds, so a form can mark every field at once. An issue about a field with a [title](https://featurevisor.com/docs/schemas/#title-the-fields) carries it in `params["title"]`, and one whose rule a [mutation](https://featurevisor.com/docs/schemas/#mutations) set names it in `mutation`.
 
-| Code                                         | Raised when                                                                    |
-| -------------------------------------------- | ------------------------------------------------------------------------------ |
-| `type`                                       | The value has another type                                                     |
-| `const`, `enum`                              | The value is not one allowed                                                   |
-| `minimum`, `maximum`                         | A number is out of range                                                       |
-| `exclusiveMinimum`, `exclusiveMaximum`       | A number is at or past a limit it must stay within                             |
-| `multipleOf`                                 | An integer is not a whole multiple                                             |
-| `minLength`, `maxLength`                     | A string is too short or too long                                              |
-| `pattern`, `format`                          | A string has the wrong shape                                                   |
-| `minItems`, `maxItems`                       | A list has too few or too many items                                           |
-| `uniqueItems`                                | A list repeats an item                                                         |
-| `required`, `additionalProperties`           | A key is missing, or there is one it does not allow                            |
-| `oneOf`                                      | No branch matches, or more than one does                                       |
-| `refine`                                     | An `issues` entry matches, or a [check in code](#check-in-code) fails          |
-| `refineError`                                | A check in code throws, a limit has no value, or the schema cannot be applied  |
-| `schemaNotFound`                             | The datafile has no such schema or field                                       |
+| Code                                   | Raised when                                                                   |
+| -------------------------------------- | ----------------------------------------------------------------------------- |
+| `type`                                 | The value has another type                                                    |
+| `const`, `enum`                        | The value is not one allowed                                                  |
+| `minimum`, `maximum`                   | A number is out of range                                                      |
+| `exclusiveMinimum`, `exclusiveMaximum` | A number is at or past a limit it must stay within                            |
+| `multipleOf`                           | An integer is not a whole multiple                                            |
+| `minLength`, `maxLength`               | A string is too short or too long                                             |
+| `pattern`, `format`                    | A string has the wrong shape                                                  |
+| `minItems`, `maxItems`                 | A list has too few or too many items                                          |
+| `uniqueItems`                          | A list repeats an item                                                        |
+| `required`, `additionalProperties`     | A key is missing, or there is one it does not allow                           |
+| `oneOf`                                | No branch matches, or more than one does                                      |
+| `refine`                               | An `issues` entry matches, or a [check in code](#check-in-code) fails         |
+| `refineError`                          | A check in code throws, a limit has no value, or the schema cannot be applied |
+| `schemaNotFound`                       | The datafile has no such schema or field                                      |
 
 The three formats are `date`, such as `2026-12-24`, `date-time` and `semver`. Any other shape of text, such as an email address, is a `pattern`. A `required` issue's path is the missing key's, and its params name the key that [brings it](https://featurevisor.com/docs/schemas/#require-keys-together) in `dependentOn`, when another does.
 
@@ -799,10 +799,10 @@ A handle is stable, and reads the current datafile whenever it is used, so keep 
 | `withInput($input, $context)`                   | The same handle with an [input](#follow-the-values-typed-so-far)                                                    |
 | `excluded()`                                    | Whether the field [does not apply](#leave-out-what-does-not-apply) now                                              |
 | `payload()`                                     | With an input, that input [as the rules read it](#leave-out-what-does-not-apply)                                    |
-| `progress()`                                    | The fields required now, and those [without a value](#show-what-is-left)                                           |
+| `progress()`                                    | The fields required now, and those [without a value](#show-what-is-left)                                            |
 | `reads()`                                       | The fields its rules' conditions read                                                                               |
 | `dependents($path)`                             | The fields to [validate again](#validate-again-at-the-right-time) when one changes                                  |
-| `version()`, `hash()`                           | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time), and the hash    |
+| `version()`, `hash()`                           | Text that changes when the same value could [validate otherwise](#validate-again-at-the-right-time), and the hash   |
 | `subscribe($listener)`                          | A call when a [new datafile](#listen-for-changes) changes the schema                                                |
 | `key()`, `path()`, `name()`                     | The schema's key, and the field's path and own name                                                                 |
 
@@ -1048,20 +1048,20 @@ $signUp->fromFormData([["displayName", "Ada"], ["accountType", "personal"]]);
 
 Anything else, such as `$_POST` itself, throws an `InvalidArgumentException`. A body in `multipart/form-data` has no urlencoded form to read, so pass its fields as pairs.
 
-| Form data                                      | Value                                    |
-| ---------------------------------------------- | ---------------------------------------- |
-| Names such as `address.city` or `items.0.name` | Nested arrays                            |
-| `items[1][name]`, as PHP forms write them      | The same, read from the raw body         |
-| A name given several times, or `tags[]`        | A list, for a list field                 |
-| An empty string                                | Missing, or `null` for a nullable field  |
-| An `integer` or `number` field                 | The number its text spells, or the text  |
-| A number too large to hold, such as an ID      | The text, which the field's type refuses |
-| `on` or `true` in a `boolean` field            | `true`                                   |
-| `false`, or a box left unchecked               | `false`, as a checkbox sends nothing     |
-| A name the schema does not describe            | Left out, such as a submit button's      |
-| A required list with nothing chosen            | `[]`, as a multiple select sends nothing |
+| Form data                                      | Value                                          |
+| ---------------------------------------------- | ---------------------------------------------- |
+| Names such as `address.city` or `items.0.name` | Nested arrays                                  |
+| `items[1][name]`, as PHP forms write them      | The same, read from the raw body               |
+| A name given several times, or `tags[]`        | A list, for a list field                       |
+| An empty string                                | Missing, or `null` for a nullable field        |
+| An `integer` or `number` field                 | The number its text spells, or the text        |
+| A number too large to hold, such as an ID      | The text, which the field's type refuses       |
+| `on` or `true` in a `boolean` field            | `true`                                         |
+| `false`, or a box left unchecked               | `false`, as a checkbox sends nothing           |
+| A name the schema does not describe            | Left out, such as a submit button's            |
+| A required list with nothing chosen            | `[]`, as a multiple select sends nothing       |
 | A row of objects with every input empty        | An empty row, so later rows keep their indices |
-| An index not below the number of entries       | Left out                                 |
+| An index not below the number of entries       | Left out                                       |
 
 Unchecked boxes and empty required lists read this way at every depth, even inside an object no input names. An optional object no input names is filled in only when that is all it requires, so an optional address that needs a city stays absent rather than failing. Text a field cannot take, such as `yes` for a boolean, stays text, and validation reports its `type`. An index must be below the number of entries the form data holds, so a form of three entries that names `invites.5000.name` reads no such row, and one field cannot build a list of thousands.
 
