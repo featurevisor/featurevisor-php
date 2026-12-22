@@ -49,7 +49,7 @@ final class Store
     /** @var array<string, bool> What was reported for the datafile of $revision, dropped for a new one. */
     private array $reported = [];
     /** @var array<string, array{0: bool, 1: bool}> What every validation asks of a schema, by its key, dropped with a datafile. */
-    private array $shapes = [];
+    public array $shapes = [];
     /** @var array<string, array<string, bool>> What a schema's rules say of it, by what it is and the schema's key, dropped with a datafile. */
     private array $facts = [];
     private ?string $revision = null;
@@ -95,6 +95,7 @@ final class Store
         $this->watching[] = $f->on('datafile_set', function (): void {
             $this->facts = [];
             $this->shapes = [];
+            $this->starts = [];
         });
     }
 
@@ -263,6 +264,7 @@ final class Store
         $this->reported = [];
         $this->facts = [];
         $this->shapes = [];
+        $this->starts = [];
     }
 
     /** Whether an id is new for the current datafile, and notes it. */
@@ -286,9 +288,10 @@ final class Store
         // A key the datafile lacks is asked for by whoever names it, so nothing is kept for it.
         if ($node === null) return false;
         if (count($this->facts[$name] ?? []) >= self::REMEMBERED_LIMIT) $this->facts[$name] = [];
-        $found = $name === 'values' ? Views::readsValues($node, $this)
+        $found = $name === 'static' ? Views::isStatic($node, $this)
+            : ($name === 'values' ? Views::readsValues($node, $this)
             : ($name === 'input' ? Reading::readsInput($node, $this)
-            : ($name === 'always' ? Views::alwaysChanges($node, $this) : Views::followsContext($node, $this)));
+            : ($name === 'always' ? Views::alwaysChanges($node, $this) : Views::followsContext($node, $this))));
         return $this->facts[$name][$key] = $found;
     }
 
@@ -306,6 +309,23 @@ final class Store
         if (count($this->shapes) >= self::REMEMBERED_LIMIT) $this->shapes = [];
         return $this->shapes[$key] = $shape;
     }
+
+    /**
+     * Whether a schema's rules cannot differ between values, rows or contexts: nothing in it has mutations,
+     * variants or a keyword that reads. What describes one field is then the same for every row.
+     */
+    public function isStatic(string $key): bool
+    {
+        return $this->facts['static'][$key] ?? $this->know('static', $key);
+    }
+
+    /**
+     * What starting a field takes, kept by the schema and the field's path with `[]` for every row, for a
+     * schema that is static, and dropped with a datafile.
+     *
+     * @var array<string, array<string, array<string, mixed>>>
+     */
+    public array $starts = [];
 
     /** Whether a schema's keywords read values, at any node and through references, so its description follows the context. */
     public function readsValues(string $key): bool

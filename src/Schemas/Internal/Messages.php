@@ -98,13 +98,13 @@ final class Messages
     /** @param mixed $count */
     private static function characters($count): string
     {
-        return Values::isNumber($count) && (float) $count === 1.0 ? 'character' : 'characters';
+        return $count === 1 || $count === 1.0 ? 'character' : 'characters';
     }
 
     /** @param mixed $count */
     private static function items($count): string
     {
-        return Values::isNumber($count) && (float) $count === 1.0 ? 'item' : 'items';
+        return $count === 1 || $count === 1.0 ? 'item' : 'items';
     }
 
     /**
@@ -197,8 +197,10 @@ final class Messages
     {
         // A schema's own title names the whole form, not a field in it.
         $title = $params['title'] ?? null;
-        $titled = $position->lookup->mpath !== [] && is_string($title) ? self::titledMessage($title, $code, $params) : null;
-        if ($titled !== null) return $titled;
+        if ($title !== null && is_string($title) && $position->lookup->mpath !== []) {
+            $titled = self::titledMessage($title, $code, $params);
+            if ($titled !== null) return $titled;
+        }
         $at = self::subject($position->path);
         switch ($code) {
             case 'type':

@@ -302,19 +302,30 @@ final class SchemaHandle
     private function start($saved, array $above, bool $written = false)
     {
         $absent = Values::absent();
-        // What it takes to start the field, worked out together, since each field is asked once for every round.
-        $field = $this->derive('start', function ($node): array {
-            $store = $this->store();
-            $renderAs = Derived::renderAs($node, $store);
-            $object = $renderAs === 'object';
-            return [
-                'references' => Views::referencesOf($node, $store),
-                'default' => Values::child(Engine::annotationsOf($node, $store), 'default'),
-                'renderAs' => $renderAs,
-                'keys' => $object ? Derived::fieldKeys($node, $store) : [],
-                'open' => $object && Derived::allowsOtherKeys($node, $store),
-            ];
-        }) ?? ['references' => [], 'default' => $absent, 'renderAs' => null, 'keys' => [], 'open' => false];
+        // What it takes to start the field, worked out together, since each field is asked once for every round,
+        // and once for every row of a schema whose rules cannot differ between rows.
+        $store = $this->store();
+        $static = $store->isStatic($this->key);
+        $canonical = $static ? Views::canonicalRead($this->steps)['path'] : '';
+        $field = $static ? ($store->starts[$this->key][$canonical] ?? null) : null;
+        if ($field === null) {
+            $field = $this->derive('start', function ($node): array {
+                $store = $this->store();
+                $renderAs = Derived::renderAs($node, $store);
+                $object = $renderAs === 'object';
+                return [
+                    'references' => Views::referencesOf($node, $store),
+                    'default' => Values::child(Engine::annotationsOf($node, $store), 'default'),
+                    'renderAs' => $renderAs,
+                    'keys' => $object ? Derived::fieldKeys($node, $store) : [],
+                    'open' => $object && Derived::allowsOtherKeys($node, $store),
+                ];
+            }) ?? ['references' => [], 'default' => $absent, 'renderAs' => null, 'keys' => [], 'open' => false];
+            if ($static && $store->entry($this->key) !== null) {
+                if (count($store->starts[$this->key] ?? []) >= 1024) $store->starts[$this->key] = [];
+                $store->starts[$this->key][$canonical] = $field;
+            }
+        }
         $references = $field['references'];
         if (($written || $saved === $absent) && array_intersect($references, $above) !== []) return $saved;
         if (count($above) >= Engine::MAX_REFERENCE_DEPTH) return $saved;
@@ -662,7 +673,7 @@ final class SchemaHandle
         $info = new MessageInfo(static fn(): array => $context);
         $run = new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match);
         $run->read = $read;
-        [$reads, $run->always] = $store->shape($this->key);
+        [$reads, $run->always] = $store->shapes[$this->key] ?? $store->shape($this->key);
         $run->reading = $reads ? new Reading(Views::adjuster($match, true), $store) : null;
         return $run;
     }

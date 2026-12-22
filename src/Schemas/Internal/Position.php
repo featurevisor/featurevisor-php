@@ -3,7 +3,9 @@
 namespace Featurevisor\Schemas\Internal;
 
 /**
- * Where a validator is in the value, and how issues there are worded.
+ * Where a validator is in the value, and how issues there are worded. A place made for a field or an
+ * item keeps its parent and its own key, and builds its path and its lookup the first time they are
+ * read, which a value that passes never does.
  *
  * @internal
  */
@@ -14,6 +16,11 @@ final class Position
     public Lookup $lookup;
     /** @var mixed The object the field sits in, whose fields a lookup's key can read. */
     public $around;
+    private ?Position $parent = null;
+    /** @var string|int */
+    private $key = '';
+    private string $mkey = '';
+    private static ?Lookup $none = null;
 
     /**
      * @param array<int, string|int> $path
@@ -24,5 +31,35 @@ final class Position
         $this->path = $path;
         $this->lookup = $lookup;
         $this->around = $around;
+    }
+
+    /**
+     * The place of a field, or of an item with `[]`, or of the value of an open object with `*`, under a place.
+     *
+     * @param string|int $key
+     * @param mixed $around
+     */
+    public static function under(Position $parent, $key, string $mkey, $around): self
+    {
+        $place = new self([], self::$none ??= new Lookup(), $around);
+        unset($place->path, $place->lookup);
+        $place->parent = $parent;
+        $place->key = $key;
+        $place->mkey = $mkey;
+        return $place;
+    }
+
+    /** @return array<int, string|int>|Lookup */
+    public function __get(string $name)
+    {
+        if ($name === 'path') {
+            $this->path = [...$this->parent->path, $this->key];
+            return $this->path;
+        }
+        if ($name !== 'lookup') throw new \LogicException('No property '.$name);
+        $above = $this->parent->lookup;
+        $this->lookup = new Lookup([...$above->mpath, $this->mkey], $above->scopes);
+        // The parent is not needed once both are built.
+        return $this->lookup;
     }
 }

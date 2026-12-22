@@ -587,9 +587,8 @@ final class Engine
             if ($maxItems !== null && $count > $maxItems) self::report($run, $at, 'maxItems', ['maxItems' => $maxItems, 'count' => $count]);
             $repeated = $unique ? self::repeatedAt($value) : -1;
             if ($repeated !== -1) self::report($run, $at, 'uniqueItems', ['index' => $repeated]);
-            $mpath = [...$at->lookup->mpath, '[]'];
             foreach ($value as $index => $item) {
-                $position = new Position([...$at->path, $index], self::lookup($mpath, $at->lookup->scopes), $at->around);
+                $position = Position::under($at, $index, '[]', $at->around);
                 if ($items !== null) {
                     $items($item, $run, $position);
                 } elseif (!is_string($item)) {
@@ -674,11 +673,11 @@ final class Engine
             foreach (get_object_vars($value) as $key => $child) {
                 $key = (string) $key;
                 if (array_key_exists($key, $compiled)) {
-                    $compiled[$key]($child, $run, new Position([...$at->path, $key], self::lookup([...$at->lookup->mpath, $key], $at->lookup->scopes), $value));
+                    $compiled[$key]($child, $run, Position::under($at, $key, $key, $value));
                 } elseif ($additional === true) {
                     continue;
                 } elseif ($compiledAdditional !== null) {
-                    $compiledAdditional($child, $run, new Position([...$at->path, $key], self::lookup([...$at->lookup->mpath, '*'], $at->lookup->scopes), $value));
+                    $compiledAdditional($child, $run, Position::under($at, $key, '*', $value));
                 } elseif ($properties !== null || $closed) {
                     // An extra key has no field of its own, so the object that rejects it words its issue, without a title.
                     self::report($run, self::untitled($at, $key), 'additionalProperties', ['key' => $key]);

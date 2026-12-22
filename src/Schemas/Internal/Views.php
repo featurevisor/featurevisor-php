@@ -273,6 +273,18 @@ final class Views
     }
 
     /**
+     * Whether nothing under a node, through references, has mutations or variants or reads a keyword, so
+     * what describes it is the same whatever the values and the context.
+     *
+     * @param mixed $node
+     */
+    public static function isStatic($node, Store $resolver): bool
+    {
+        return !self::someNode($node, $resolver, static fn(\stdClass $each): bool => Engine::hasMutations($each)
+            || Variants::of($each, $resolver) !== null || self::holdsReads($each));
+    }
+
+    /**
      * Whether any keyword of a node, at any depth and through references, or any `default` beside them,
      * is read rather than written, or can be once a mutation matches, so what describes the node
      * depends on the context.
