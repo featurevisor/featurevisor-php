@@ -689,7 +689,7 @@ Schemas are experimental, so their API may change in a minor release, as in Java
 
 The examples validate `signUp` as [Test the rules](https://featurevisor.com/docs/schemas/mutations/#test-the-rules) shows it whole. It words a few issues itself and gives no field a title. Where an example reads annotations or choices, it adds those of [Schema annotations](https://featurevisor.com/docs/schemas/annotations/), and says so.
 
-Some members are this SDK's own conveniences, which JavaScript does not have: `$issue->field()`, `$result->flatten()`, `$constraints->attributes()`, `$option->title` and `$info->read($path)`. They are named where they appear.
+Some members are this SDK's own conveniences, which JavaScript does not have: `$issue->field()`, `$result->flattened()`, `$constraints->attributes()`, `$option->title` and `$info->read($path)`. They are named where they appear.
 
 ### Create a schemas instance
 
@@ -725,26 +725,26 @@ if (!$result->isValid()) {
 }
 ```
 
-- `$s->validate($key, $value)` returns a `ValidationResult` with its `issues` and, when there are none, its `value`: what was checked. It never coerces, fills defaults or strips keys the schema allows. `json_encode($result)` gives Standard Schema's one shape, `{"value": ...}` when it passes and `{"issues": [...]}` when it fails, and nothing else.
+- `$s->validate($key, $value)` returns a `SchemaResult` with its `issues` and, when there are none, its `value`: what was checked. It never coerces, fills defaults or strips keys the schema allows. `json_encode($result)` gives Standard Schema's one shape, `{"value": ...}` when it passes and `{"issues": [...]}` when it fails, and nothing else.
 - `value` is [what was checked](https://featurevisor.com/docs/schemas/#send-what-was-checked), the value as the rules [read it](https://featurevisor.com/docs/schemas/#read-what-people-enter): without what is empty or left out, and with text trimmed. A value they read as it is comes back as you gave it, an object from your request included. One they change comes back as arrays and lists, and the value you gave never changes.
 - `$s->isValid($key, $value)` returns a boolean, where you need no value back.
-- `$s->parse($key, $value)` returns that same `value`, or throws `Featurevisor\Schemas\ValidationException`, for a controller or a script that wants a value or a stop.
+- `$s->parse($key, $value)` returns that same `value`, or throws `Featurevisor\Schemas\SchemaException`, for a controller or a script that wants a value or a stop.
 - All three take `array $context = []` as a third argument, merged over the instance's, for the [conditions](https://featurevisor.com/docs/schemas/mutations/#read-the-context) a schema's rules read.
 - A validation runs as the schema's own evaluation, through every [module](#modules) phase, with `type` `schema` and the schema's `key`. Context a module adds reaches every condition, as it does for flags. Its `reason` is `valid`, `invalid` or `schema_not_found`, and its `details` hold `valid`, the schema's `hash` and each issue by its `path`, `code` and `mutation`, never a value or a message. The validation follows what `afterEvaluation` returns: `valid` passes the value, and `error`, or another reason with no issue to show, fails it closed with one `refineError`. A condition that cannot be answered, such as one reading a dependency cycle, fails the value closed too. Describing a field, its constraints and choices, is a read that nothing observes.
 - `$s->keys()` lists the schemas the datafile has, in name order by Unicode code point, and `$s->has($key)` says whether it has one.
 
 A key the datafile does not have [fails closed](https://featurevisor.com/docs/schemas/#when-validation-fails-closed): every value fails, with one `schemaNotFound` issue, and a `schema_not_found` [diagnostic](#diagnostics) at `warn`, once per key. A target that forgot to deliver a schema is noticed rather than letting everything through. A field that a schema in the datafile lacks reports only its `schemaNotFound` issue.
 
-A `ValidationException` has the schema's key from `getSchema()`, its issues from `getIssues()`, and `flatten()`, the issues by field, so one handler answers every bad request:
+A `SchemaException` has the schema's key from `getSchema()`, its issues from `getIssues()`, and `getFlattened()`, the issues by field, so one handler answers every bad request:
 
 ```php
-use Featurevisor\Schemas\ValidationException;
+use Featurevisor\Schemas\SchemaException;
 
 Route::post("/sign-up", function (Request $request) use ($s) {
   try {
     $value = $s->parse("signUp", $request->all());
-  } catch (ValidationException $error) {
-    return response()->json($error->flatten(), 400);
+  } catch (SchemaException $error) {
+    return response()->json($error->getFlattened(), 400);
   }
 
   return createAccount($value);
@@ -790,10 +790,10 @@ The three formats are `date`, such as `2026-12-24`, `date-time` and `semver`. An
 
 The codes are constants too, such as `IssueCode::MIN_LENGTH` and `IssueCode::REQUIRED`, which are the strings above, so a `match` on `$issue->code` has no typo to make.
 
-`$result->flatten()` groups the messages by field, in the shape of Zod's `flattenError`, for showing them without a form library. It serializes to JSON as `formErrors` and `fieldErrors`, and `flatten()` on a `ValidationException` does the same, for an error response:
+`$result->flattened()` groups the messages by field, in the shape of Zod's `flattenError`, for showing them without a form library. It serializes to JSON as `formErrors` and `fieldErrors`, and `getFlattened()` on a `SchemaException` does the same, for an error response:
 
 ```php
-$result->flatten();
+$result->flattened();
 // {
 //   "formErrors": [],
 //   "fieldErrors": {
@@ -810,13 +810,13 @@ $signUp = $s->get("signUp");
 $first = Schemas::orderIssues($result->issues, $signUp)[0] ?? null;
 ```
 
-Both take any issue with a `path`, as an object or as an array, so one your server answers with, under a code of its own, goes beside its field like the rest. `Issue::of($path, $code, $message)` builds one, with empty `params` and `schema`, and `FlattenedIssues::of($issues)` flattens any list of them:
+Both take any issue with a `path`, as an object or as an array, so one your server answers with, under a code of its own, goes beside its field like the rest. `SchemaIssue::of($path, $code, $message)` builds one, with empty `params` and `schema`, and `Schemas::flattenIssues($issues)` flattens any list of them:
 
 ```php
-$taken = Issue::of(["email"], "taken", "That email is registered");
+$taken = SchemaIssue::of(["email"], "taken", "That email is registered");
 $all = Schemas::orderIssues([...$result->issues, $taken], $signUp);
 
-return response()->json(FlattenedIssues::of($all), 422);
+return response()->json(Schemas::flattenIssues($all), 422);
 ```
 
 Give `orderIssues` the handle `withInput` makes for the value when mutations bring some of the fields.
@@ -1196,14 +1196,14 @@ Unchecked boxes and empty required lists read this way at every depth, even insi
 
 ### Validate on the server
 
-`parse` answers a request with a value or a `ValidationException`, whose `flatten()` gives the issues by field, as [Validate a value](#validate-a-value) shows. A form post reads the raw body first, and answers with what was checked:
+`parse` answers a request with a value or a `SchemaException`, whose `getFlattened()` gives the issues by field, as [Validate a value](#validate-a-value) shows. A form post reads the raw body first, and answers with what was checked:
 
 ```php
 Route::post("/sign-up", function (Request $request) use ($signUp) {
   $result = $signUp->validate($signUp->fromFormData($request->getContent()));
 
   if (!$result->isValid()) {
-    return response()->json($result->flatten(), 422);
+    return response()->json($result->flattened(), 422);
   }
 
   return createAccount($result->value);
