@@ -1187,7 +1187,7 @@ In the array, a name that holds a list of texts is a name given several times, a
 | Names such as `address.city` or `items.0.name`               | Nested arrays and lists                                       |
 | `items[1][name]`, as PHP forms write them                    | The same, read from the raw body                              |
 | A name given several times, or `tags[]`                      | A list, for a list field                                      |
-| An empty string                                              | Missing, or `null` for a nullable field                       |
+| An empty string                                              | Missing, or `null` for a nullable field that is no list       |
 | An `integer` field                                           | The number its sign and digits spell, or the text             |
 | A `number` field                                             | The number its decimal, point and exponent spell, or the text |
 | A number too large to hold, such as an ID                    | The text, which the field's type refuses                      |
