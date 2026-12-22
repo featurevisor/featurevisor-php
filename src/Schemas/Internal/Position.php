@@ -20,7 +20,8 @@ final class Position
     /** @var string|int */
     private $key = '';
     private string $mkey = '';
-    private static ?Lookup $none = null;
+    /** A place with no path or lookup yet, which every place under another is cloned from. */
+    private static ?Position $unbuilt = null;
 
     /**
      * @param array<int, string|int> $path
@@ -41,8 +42,15 @@ final class Position
      */
     public static function under(Position $parent, $key, string $mkey, $around): self
     {
-        $place = new self([], self::$none ??= new Lookup(), $around);
-        unset($place->path, $place->lookup);
+        if (self::$unbuilt === null) {
+            $unbuilt = new self([], new Lookup());
+            // Unset, not just unassigned, so that reading either asks __get, in every clone too.
+            unset($unbuilt->path, $unbuilt->lookup);
+            self::$unbuilt = $unbuilt;
+        }
+        // A clone costs less than the constructor and two unsets, once for every field and item.
+        $place = clone self::$unbuilt;
+        $place->around = $around;
         $place->parent = $parent;
         $place->key = $key;
         $place->mkey = $mkey;
@@ -59,7 +67,6 @@ final class Position
         if ($name !== 'lookup') throw new \LogicException('No property '.$name);
         $above = $this->parent->lookup;
         $this->lookup = new Lookup([...$above->mpath, $this->mkey], $above->scopes);
-        // The parent is not needed once both are built.
         return $this->lookup;
     }
 }

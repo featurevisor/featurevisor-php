@@ -101,8 +101,9 @@ final class SchemaHandle
         $checks = $located !== null ? $this->checks() : [];
         $issues = $checks === [] ? $run->issues : $this->runChecks($run, $located, $checks, $context);
         if ($issues !== []) return new ValidationResult($value, $issues);
-        $absent = Values::absent();
-        return new ValidationResult($read === $input ? $value : ($read === $absent ? null : Values::result($read)), []);
+        // Most values are read as given, so the value given goes back as it is.
+        if ($read === $input) return new ValidationResult($value, []);
+        return new ValidationResult($read === Values::absent() ? null : Values::result($read), []);
     }
 
     /**
@@ -615,7 +616,7 @@ final class SchemaHandle
         $evaluation = $store->evaluate($this->key, $context, function (array $context, Closure $match, callable $reads) use ($store, $value, &$run, &$located, &$read): array {
             // Resolved once, for the rules and the hash.
             $root = $store->resolve($this->key);
-            $run = $this->run($context, $match, $reads);
+            $run = $this->run($context, $match, $reads, $store);
             $located = $this->applyRules($value, $run, $root);
             if ($located !== null && $run->reading !== null) $read = $run->reading->settled($located->node, $located->value);
             return $this->validationAnswer($run, $root);
@@ -667,9 +668,9 @@ final class SchemaHandle
      *
      * @param array<string, mixed> $context
      */
-    private function run(array $context, Closure $match, ?callable $read): Run
+    private function run(array $context, Closure $match, ?callable $read, ?Store $store = null): Run
     {
-        $store = $this->store();
+        $store ??= $this->store();
         $info = new MessageInfo(static fn(): array => $context);
         $run = new Run($this->key, new Sources($this->form, $this->schemas->appMessages(), $info), $this->schemas->translator(), $match);
         $run->read = $read;
@@ -1081,7 +1082,7 @@ final class SchemaHandle
             Engine::report($run, new Position([], Engine::lookup()), 'schemaNotFound', $params);
         } elseif ($located->excluded) {
             // Whatever it holds, what does not apply is not judged.
-        } elseif ($located->value === Values::absent() && $this->steps !== []) {
+        } elseif ($this->steps !== [] && $located->value === Values::absent()) {
             // A field validated alone, as form libraries' field validators do, is absent, and fails only if required.
             if ($located->required) {
                 Engine::report($run, Engine::missingField([], $located->mpath, $located->scopes, $located->node, $store), 'required', Engine::missingParams($this->name(), $located->dependentOn));

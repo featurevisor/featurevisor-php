@@ -264,12 +264,21 @@ final class Values
                 return array_map(static fn($item) => self::plain($item, $depth + 1), $value);
             }
             $object = new \stdClass();
-            foreach ($value as $key => $item) $object->{self::name($key)} = self::plain($item, $depth + 1);
+            foreach ($value as $key => $item) {
+                // As name() does, inlined, since every key of every value passes here.
+                $name = (string) $key;
+                if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
+                $object->{$name} = self::plain($item, $depth + 1);
+            }
             return $object;
         }
         if ($value instanceof \stdClass) {
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) $object->{self::name($key)} = self::plain($item, $depth + 1);
+            foreach (get_object_vars($value) as $key => $item) {
+                $name = (string) $key;
+                if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
+                $object->{$name} = self::plain($item, $depth + 1);
+            }
             return $object;
         }
         if ($value instanceof \JsonSerializable) return self::plain($value->jsonSerialize(), $depth + 1);
@@ -280,7 +289,11 @@ final class Values
         }
         if (is_object($value)) {
             $object = new \stdClass();
-            foreach (get_object_vars($value) as $key => $item) $object->{self::name($key)} = self::plain($item, $depth + 1);
+            foreach (get_object_vars($value) as $key => $item) {
+                $name = (string) $key;
+                if ($name !== '' && $name[0] === "\0") $name = "\x01".$name;
+                $object->{$name} = self::plain($item, $depth + 1);
+            }
             return $object;
         }
         return $value;
